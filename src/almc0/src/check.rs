@@ -39,6 +39,7 @@ use crate::ast::*;
 use crate::library;
 use crate::load::Loaded;
 use crate::resolve::{SymbolKind, Symbols};
+use crate::rounding;
 use crate::types::{TypeId, TypeKind, Types};
 
 /// What kind of number a value is, for the arithmetic rules of [7.4].
@@ -134,6 +135,7 @@ pub fn check(
     symbols: &Symbols,
     types: &Types,
     consts: &crate::consts::Consts,
+    options: &alm_core::options::Options,
     diags: &mut Diagnostics,
 ) {
     for m in &loaded.modules {
@@ -163,6 +165,7 @@ pub fn check(
                     symbols,
                     types,
                     consts,
+                    options,
                     locals,
                     diags,
                 };
@@ -179,6 +182,7 @@ struct Checker<'a, 'd> {
     symbols: &'a Symbols,
     types: &'a Types,
     consts: &'a crate::consts::Consts,
+    options: &'a alm_core::options::Options,
     /// Parameters and locals of the procedure being checked.
     locals: BTreeMap<String, TypeId>,
     diags: &'d mut Diagnostics,
@@ -196,6 +200,9 @@ impl Checker<'_, '_> {
                 let from = self.expr(value);
                 if self.is_variable(target) {
                     self.assign(into, from, *rounded, target.span, value.span);
+                }
+                if *rounded {
+                    self.one_rounding(value);
                 }
             }
             StmtKind::Call { call, .. } | StmtKind::Defer { call, .. } => {
@@ -273,13 +280,16 @@ impl Checker<'_, '_> {
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Designator(d) => self.designator(d),
             ExprKind::Call { call, selectors } => {
-                for a in &call.args {
-                    self.expr(a);
-                }
-                // A call's result type needs the signature table, which is the next
-                // slice; the selectors on it are then checkable too [6].
+                let result = self.call(call);
+                // Selectors on a call result need a result type to select from, which
+                // the built-ins above never have (they return numbers and strings), so
+                // the check waits for user signatures [6].
                 let _ = selectors;
-                Typed::Unknown
+                if selectors.is_empty() {
+                    result
+                } else {
+                    Typed::Unknown
+                }
             }
             ExprKind::New(_) | ExprKind::NewArray { .. } => Typed::Unknown,
             ExprKind::Not(inner) => {
@@ -711,6 +721,352 @@ impl Checker<'_, '_> {
         Typed::Unknown
     }
 
+    /// Does this `rounded` assignment round once, as its author probably expects?
+    ///
+    /// [7.4]'s single rounding applies only when the right-hand side **is** the
+    /// rounding step; a step anywhere else rounds at its own scale and the assignment
+    /// then rounds again, "which can differ from rounding once". `justification.md` §3
+    /// records this as a known weakness of the design, with "make the multi-step case a
+    /// compile error" as a candidate that was not adopted. Until that is decided, the
+    /// compiler says so rather than either rejecting the statement or staying silent —
+    /// see QUESTIONS.md.
+    fn one_rounding(&mut self, value: &Expr) {
+        let steps = rounding::steps(value, &|c| self.rounding_step(c));
+        if steps.is_empty() || rounding::single(value, &|c| self.rounding_step(c)).is_some() {
+            return;
+        }
+        let mut d = Diagnostic::warning(
+            value.span,
+            format!(
+                "this `rounded` assignment rounds {} times: once at each rounding step \
+                 on the right-hand side, and again at the assignment [7.4]",
+                steps.len() + 1
+            ),
+        );
+        for step in &steps {
+            d = d.note(step.span, format!("{} rounds here", step.kind.describe()));
+        }
+        self.diags.push(
+            d.note(
+                value.span,
+                "[7.4] rounds once only when the right-hand side is a single division, or a \
+             single `strFixed`, `divide` or `rescale` call without a mode; split the \
+             statement to round once per step deliberately"
+                    .to_owned(),
+            ),
+        );
+    }
+
+    /// The library name a call reaches, if it reaches one.
+    ///
+    /// `std::name` always reaches the library [4.1]; an unqualified name reaches it
+    /// unless a local, a parameter or one of the module's own declarations hides it;
+    /// any other qualification is another module's.
+    fn library_call(&self, q: &QIdent) -> Option<&'static str> {
+        match q.module.as_ref().map(|m| m.text.as_str()) {
+            Some("std") => {}
+            Some(_) => return None,
+            None => {
+                if self.locals.contains_key(&q.name.text) {
+                    return None;
+                }
+                if self
+                    .symbols
+                    .modules
+                    .get(self.module)
+                    .is_some_and(|names| names.by_name.contains_key(&q.name.text))
+                {
+                    return None;
+                }
+            }
+        }
+        library::lookup(&q.name.text).map(|l| l.name)
+    }
+
+    /// Is this call a rounding step [7.4]? See `crate::rounding`.
+    fn rounding_step(&self, call: &Call) -> Option<rounding::Kind> {
+        match (self.library_call(&call.callee)?, call.args.len()) {
+            ("strFixed", 2) => Some(rounding::Kind::StrFixed),
+            // "A call with a mode rounds as the mode says, never raises
+            // `LostPrecision`, and is not affected by `rounded`" [7.4].
+            ("divide", 3) => Some(rounding::Kind::Divide),
+            ("rescale", 2) => Some(rounding::Kind::Rescale),
+            _ => None,
+        }
+    }
+
+    /// A call: its arguments, and its result type when the compiler knows it.
+    ///
+    /// [9] makes sixteen library names "polymorphic built-ins checked by the compiler".
+    /// The numeric ones are checked here, because [7.4]'s rounding rules are written in
+    /// terms of them. The rest — `len`, the task, handle and view calls — and every
+    /// user procedure wait for the signature table.
+    fn call(&mut self, call: &Call) -> Typed {
+        let args: Vec<Typed> = call.args.iter().map(|a| self.expr(a)).collect();
+        let Some(name) = self.library_call(&call.callee) else {
+            return Typed::Unknown;
+        };
+        let span = call.span;
+        match name {
+            // `divide(a, b, k)` and `divide(a, b, k, mode)`: "the quotient of `a` and
+            // `b` as a `fixed` of scale `k`, rounded once" [9.5].
+            "divide" => {
+                if !self.arity(
+                    call,
+                    &[3, 4],
+                    "`divide(a, b, k)`, or four arguments with a rounding mode",
+                ) {
+                    return Typed::Unknown;
+                }
+                self.number_arg(call, &args, 0, name);
+                self.number_arg(call, &args, 1, name);
+                if call.args.len() == 4 {
+                    self.rounding_mode(&call.args[3], name);
+                }
+                self.scale_arg(call, 2, name)
+                    .map_or(Typed::Unknown, |k| Typed::number(Num::Fixed { scale: k }))
+            }
+            // `rescale(x, k)`, `rescale(x, k, mode)` [9.5].
+            "rescale" => {
+                if !self.arity(
+                    call,
+                    &[2, 3],
+                    "`rescale(x, k)`, or three arguments with a rounding mode",
+                ) {
+                    return Typed::Unknown;
+                }
+                self.number_arg(call, &args, 0, name);
+                if call.args.len() == 3 {
+                    self.rounding_mode(&call.args[2], name);
+                }
+                self.scale_arg(call, 1, name)
+                    .map_or(Typed::Unknown, |k| Typed::number(Num::Fixed { scale: k }))
+            }
+            // `strFixed(s, k)`: "the number written in `s` as an exact `fixed` of scale
+            // `k`, a constant expression" [9.2]. The string argument waits for the
+            // library's signatures, since `String` has no declaration to point at yet.
+            "strFixed" => {
+                if !self.arity(call, &[2], "`strFixed(s, k)`") {
+                    return Typed::Unknown;
+                }
+                self.scale_arg(call, 1, name)
+                    .map_or(Typed::Unknown, |k| Typed::number(Num::Fixed { scale: k }))
+            }
+            // `fromUnits(n, k)`: "the exact `fixed` of scale `k` (a constant) whose
+            // value is `n` divided by 10 to the power `k`" [9.5].
+            "fromUnits" => {
+                if !self.arity(call, &[2], "`fromUnits(n, k)`") {
+                    return Typed::Unknown;
+                }
+                self.int_arg(call, &args, 0, name);
+                self.scale_arg(call, 1, name)
+                    .map_or(Typed::Unknown, |k| Typed::number(Num::Fixed { scale: k }))
+            }
+            // `units(x)`, `floor(x)`, `ceiling(x)`, `truncate(x)`, `sign(x)` and
+            // `scaleOf(x)` all give an `int` [9.5].
+            "units" | "floor" | "ceiling" | "truncate" | "sign" | "scaleOf" => {
+                if !self.arity(call, &[1], &format!("`{name}(x)`")) {
+                    return Typed::Unknown;
+                }
+                self.number_arg(call, &args, 0, name);
+                Typed::number(Num::Int)
+            }
+            // `abs(x)`: "on `int` or `fixed`" [9.5], keeping the scale. Untagged, like
+            // every operation other than `+`, `-` and `_` [7.4].
+            "abs" => {
+                if !self.arity(call, &[1], "`abs(x)`") {
+                    return Typed::Unknown;
+                }
+                match self.number_arg(call, &args, 0, name) {
+                    Some(n) => Typed::number(n.num),
+                    None => Typed::Unknown,
+                }
+            }
+            // `min(a, b)`, `max(a, b)`: "For `fixed` the result has the larger scale of
+            // its operands" [9.5].
+            "min" | "max" => {
+                if !self.arity(call, &[2], &format!("`{name}(a, b)`")) {
+                    return Typed::Unknown;
+                }
+                let a = self.number_arg(call, &args, 0, name);
+                let b = self.number_arg(call, &args, 1, name);
+                match (a, b) {
+                    (Some(a), Some(b)) if a.num == Num::Int && b.num == Num::Int => {
+                        Typed::number(Num::Int)
+                    }
+                    (Some(a), Some(b)) => Typed::number(Num::Fixed {
+                        scale: a.scale().max(b.scale()),
+                    }),
+                    _ => Typed::Unknown,
+                }
+            }
+            // `power(b, e)`: "For an `int` base the result is an `int` ... For a
+            // `fixed` base, `e` must be a constant expression; the result is exact, its
+            // scale is the scale of `b` times `e`, and `power(b, 0)` is the `int` 1"
+            // [9.5].
+            "power" => {
+                if !self.arity(call, &[2], "`power(b, e)`") {
+                    return Typed::Unknown;
+                }
+                let base = self.number_arg(call, &args, 0, name);
+                match base.map(|n| n.num) {
+                    Some(Num::Int) => {
+                        self.int_arg(call, &args, 1, name);
+                        Typed::number(Num::Int)
+                    }
+                    Some(Num::Fixed { scale }) => {
+                        let Some(e) = self.constant_count(&call.args[1], name, "the exponent")
+                        else {
+                            return Typed::Unknown;
+                        };
+                        if e == 0 {
+                            // "`power(b, 0)` is the `int` 1."
+                            return Typed::number(Num::Int);
+                        }
+                        match u32::try_from(u64::from(scale) * u64::from(e)) {
+                            Ok(scale) if u64::from(scale) <= self.options.max_digits => {
+                                Typed::number(Num::Fixed { scale })
+                            }
+                            _ => {
+                                let max = self.options.max_digits;
+                                self.diags.error(
+                                    span,
+                                    format!(
+                                        "the result of this `power` has a scale of {} \
+                                         digits, and this compiler accepts up to {max}; \
+                                         raise `--max-digits` if you need more",
+                                        u64::from(scale) * u64::from(e)
+                                    ),
+                                );
+                                Typed::Unknown
+                            }
+                        }
+                    }
+                    None => Typed::Unknown,
+                }
+            }
+            // Every other library name: its signature is ordinary library code, or one
+            // of the task, handle and view built-ins, both of which are later slices.
+            _ => Typed::Unknown,
+        }
+    }
+
+    /// Check a built-in's argument count. `shape` completes "takes ...".
+    fn arity(&mut self, call: &Call, allowed: &[usize], shape: &str) -> bool {
+        if allowed.contains(&call.args.len()) {
+            return true;
+        }
+        self.diags.error(
+            call.span,
+            format!(
+                "`{}` takes {shape}, and this call has {} [9]",
+                call.callee.name.text,
+                match call.args.len() {
+                    1 => "one argument".to_owned(),
+                    n => format!("{n} arguments"),
+                }
+            ),
+        );
+        false
+    }
+
+    /// An argument that must be a number [7.4].
+    fn number_arg(&mut self, call: &Call, args: &[Typed], at: usize, name: &str) -> Option<NumVal> {
+        let got = args[at];
+        if let Some(n) = self.numeric(got) {
+            return Some(n);
+        }
+        if got != Typed::Unknown {
+            self.diags.error(
+                call.args[at].span,
+                format!(
+                    "`{name}` works on numbers, and {} is not one [9.5]",
+                    self.describe(got)
+                ),
+            );
+        }
+        None
+    }
+
+    /// An argument that must be an `int`.
+    fn int_arg(&mut self, call: &Call, args: &[Typed], at: usize, name: &str) {
+        if let Some(n) = self.number_arg(call, args, at, name)
+            && n.num != Num::Int
+        {
+            self.diags.error(
+                call.args[at].span,
+                format!("`{name}` takes an `int` here, and this is a `fixed` value [9.5]"),
+            );
+        }
+    }
+
+    /// The `k` of `divide`, `rescale`, `strFixed` and `fromUnits`: "a constant
+    /// expression of 0 or more" [7.4].
+    fn scale_arg(&mut self, call: &Call, at: usize, name: &str) -> Option<u32> {
+        self.constant_count(&call.args[at], name, "the scale")
+    }
+
+    /// A constant `int` argument of 0 or more, within this compiler's digit limit.
+    fn constant_count(&mut self, e: &Expr, name: &str, what: &str) -> Option<u32> {
+        let value = crate::consts::evaluate_expr(self.module, self.consts, e, self.diags)?;
+        let Some(n) = value.as_int() else {
+            self.diags.error(
+                e.span,
+                format!(
+                    "{what} of `{name}` is a constant `int`, and this is {} [7.4]",
+                    value.describe()
+                ),
+            );
+            return None;
+        };
+        if n < 0 {
+            self.diags.error(
+                e.span,
+                format!("{what} of `{name}` is 0 or more, and this is {n} [7.4]"),
+            );
+            return None;
+        }
+        let max = self.options.max_digits;
+        if n as u64 > max {
+            self.diags.error(
+                e.span,
+                format!(
+                    "{what} of `{name}` asks for {n} digits, and this compiler accepts \
+                     up to {max}; raise `--max-digits` if you need more ([7.4] sets no \
+                     limit of its own)"
+                ),
+            );
+            return None;
+        }
+        Some(n as u32)
+    }
+
+    /// The mode argument of `divide` or `rescale`: "a constant naming a mode" [7.4].
+    fn rounding_mode(&mut self, e: &Expr, name: &str) {
+        const MODES: [&str; 6] = [
+            "RoundHalfAway",
+            "RoundHalfEven",
+            "RoundDown",
+            "RoundUp",
+            "RoundFloor",
+            "RoundCeiling",
+        ];
+        if let ExprKind::Designator(d) = &e.kind
+            && d.selectors.is_empty()
+            && let Some(reached) = self.library_call(&d.base)
+            && MODES.contains(&reached)
+        {
+            return;
+        }
+        self.diags.push(
+            Diagnostic::error(
+                e.span,
+                format!("the mode of `{name}` is a constant naming a rounding mode [7.4]"),
+            )
+            .note(e.span, format!("the modes are {} [9.5]", MODES.join(", "))),
+        );
+    }
+
     /// Can this designator be assigned to at all?
     ///
     /// Only a variable can: a parameter, a local, or a field or element reached from
@@ -1006,7 +1362,7 @@ mod tests {
                 .map(|d| d.render(&sources))
                 .collect::<Vec<_>>()
         );
-        check(&loaded, &symbols, &types, &consts, &mut diags);
+        check(&loaded, &symbols, &types, &consts, &options, &mut diags);
         let out = diags.items().iter().map(|d| d.render(&sources)).collect();
         let _ = std::fs::remove_dir_all(&dir);
         out
@@ -1576,6 +1932,189 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    // ---- the numeric built-ins [7.4], [9.2], [9.5] -----------------------------
+
+    fn with_numbers(body: &str) -> Vec<String> {
+        check_one(&format!(
+            "proc start()\n  \
+             var a: fixed(9,2);\n  var b: fixed(9,2);\n  var w: fixed(9,4);\n  \
+             var n: int;\n  var ok: bool;\n  var s: String;\nbegin\n{body}end;\n"
+        ))
+    }
+
+    #[test]
+    fn divide_and_rescale_give_the_scale_they_are_asked_for() {
+        // [11]: "`a` is `0v125`, `b` is `2v68`, `c` is `0v3333`" — the scales are 3, 2
+        // and 4, from the `k` argument and not from the operands.
+        assert!(
+            check_one(
+                "proc start()\n  var a: fixed(7,3);\n  var b: fixed(7,2);\n  \
+                 var c: fixed(7,4);\nbegin\n  \
+                 a := divide(1v0, 8v0, 3);\n  \
+                 b := rescale(2v675, 2, RoundHalfEven);\n  \
+                 c := divide(1v00, 3v00, 4, RoundHalfAway);\nend;\n"
+            )
+            .is_empty()
+        );
+        // The scale is the `k`, so a narrower destination is a mismatch of scales,
+        // which is `LostPrecision` at run time [7.4] — not an error here. What is an
+        // error is asking for a scale that is not a constant `int` of 0 or more.
+        let d = with_numbers("  w := divide(a, b, _1);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(d[0].contains("is 0 or more, and this is -1"), "{}", d[0]);
+    }
+
+    #[test]
+    fn a_scale_argument_is_a_constant_expression() {
+        let d = with_numbers("  w := rescale(a, n);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("is not a constant") || d[0].contains("constant"),
+            "say that it must be constant: {}",
+            d[0]
+        );
+        // A named constant is one [4].
+        assert!(
+            check_one(
+                "const Places is 4;\nproc start()\n  var a: fixed(9,2);\n  \
+                 var w: fixed(9,4);\nbegin\n  w := rescale(a, Places);\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_rounding_mode_is_one_of_the_six() {
+        let d = with_numbers("  w := rescale(a, 4, n);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("constant naming a rounding mode")
+                && d[0].contains("RoundHalfAway, RoundHalfEven"),
+            "list them: {}",
+            d[0]
+        );
+        for mode in [
+            "RoundHalfAway",
+            "RoundHalfEven",
+            "RoundDown",
+            "RoundUp",
+            "RoundFloor",
+            "RoundCeiling",
+        ] {
+            assert!(
+                with_numbers(&format!("  w := rescale(a, 4, {mode});\n")).is_empty(),
+                "{mode} is a mode [7.4]"
+            );
+        }
+    }
+
+    #[test]
+    fn the_whole_part_and_unit_built_ins_give_an_int() {
+        assert!(
+            with_numbers(
+                "  n := floor(a);\n  n := ceiling(a);\n  n := truncate(a);\n  \
+                 n := sign(a);\n  n := units(a);\n  n := scaleOf(a);\n  \
+                 w := fromUnits(1250, 4);\n  w := abs(a);\n  w := min(a, w);\n  \
+                 n := max(n, 1);\n"
+            )
+            .is_empty()
+        );
+        let d = with_numbers("  ok := floor(a);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(d[0].contains("cannot be assigned to bool"), "{}", d[0]);
+    }
+
+    #[test]
+    fn power_of_a_fixed_base_multiplies_the_scale() {
+        // [9.5]: "its scale is the scale of `b` times `e` ... `power(1v10, 2)` is
+        // `1v2100`" — scale 2 times 2.
+        assert!(
+            check_one(
+                "proc start()\n  var x: fixed(9,4);\n  var n: int;\nbegin\n  \
+                 x := power(1v10, 2);\n  n := power(2, 10);\n  \
+                 n := power(1v10, 0);\nend;\n"
+            )
+            .is_empty(),
+            "`power(b, 0)` is the `int` 1 [9.5]"
+        );
+        // "For a `fixed` base, `e` must be a constant expression."
+        let d = with_numbers("  w := power(a, n);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(d[0].contains("constant"), "{}", d[0]);
+    }
+
+    #[test]
+    fn a_built_in_reports_its_argument_count_and_its_operands() {
+        let d = with_numbers("  w := divide(a, b);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains(
+                "`divide` takes `divide(a, b, k)`, or four arguments with a \
+                           rounding mode, and this call has 2 arguments"
+            ),
+            "{}",
+            d[0]
+        );
+        let d = with_numbers("  w := divide(ok, b, 2);\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(d[0].contains("`divide` works on numbers"), "{}", d[0]);
+    }
+
+    #[test]
+    fn a_module_may_hide_a_built_in() {
+        // [4.1]: a top-level declaration hides a library name, and `divide` is not on
+        // the unhidable list. So this `divide` is the module's own, with its own
+        // signature, and the built-in rules do not apply to it.
+        assert!(
+            check_one(
+                "proc divide(a: int, b: int): int\nbegin\n  return a div b;\nend;\n\
+                 proc start()\n  var n: int;\nbegin\n  n := divide(7, 2);\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    // ---- single rounding [7.4] -------------------------------------------------
+
+    #[test]
+    fn a_rounded_assignment_that_rounds_once_says_nothing() {
+        for body in [
+            "  a := rounded b / 2v00;\n",
+            "  a := rounded (b / 2v00);\n",
+            "  a := rounded divide(b, 2v00, 4);\n",
+            "  a := rounded strFixed(s, 4);\n",
+            "  a := rounded b * 3v00;\n",
+            "  a := rounded rescale(b, 4, RoundHalfEven);\n",
+        ] {
+            assert!(
+                with_numbers(body).is_empty(),
+                "{body} rounds once [7.4]: {:#?}",
+                with_numbers(body)
+            );
+        }
+    }
+
+    #[test]
+    fn a_rounded_assignment_that_rounds_twice_says_so() {
+        let d = with_numbers("  a := rounded b / 2v00 + 1v00;\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("warning") && d[0].contains("rounds 2 times"),
+            "{}",
+            d[0]
+        );
+        assert!(
+            d[0].contains("a division rounds here"),
+            "point at it: {}",
+            d[0]
+        );
+        let d = with_numbers("  a := rounded (b / 2v00) / 3v00;\n");
+        assert!(d[0].contains("rounds 3 times"), "{}", d[0]);
+        // Without `rounded` there is nothing to say: losing a digit raises
+        // `LostPrecision` at run time, which is loud enough [7.4].
+        assert!(with_numbers("  a := b / 2v00 + 1v00;\n").is_empty());
     }
 
     #[test]

@@ -10,5 +10,6 @@ pub mod library;
 pub mod load;
 pub mod parse;
 pub mod resolve;
+pub mod rounding;
 pub mod token;
 pub mod types;

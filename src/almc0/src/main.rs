@@ -74,7 +74,7 @@ fn main() -> ExitCode {
             let consts = evaluate(&program, &mut diags);
             let types = build(&program, &consts, &options, &mut diags);
             if !diags.has_errors() {
-                check(&program, &symbols, &types, &consts, &mut diags);
+                check(&program, &symbols, &types, &consts, &options, &mut diags);
             }
         }
     }

@@ -1,0 +1,49 @@
+# [7.4]: "`divide(a, b, k)` and `rescale(x, k)` give an exact `fixed` of scale `k`, a
+# constant expression of 0 or more ... `divide` takes a fourth argument and `rescale` a
+# third: a constant naming a mode."
+#
+# "**Rounding steps** are the places where digits can be lost: a division, a call of
+# `strFixed` (9.2), a call of `divide` or `rescale` without a mode, and the final
+# assignment."
+#
+# The steps themselves are counted by `almc0::rounding`, whose unit tests pin the
+# single-rounding rule; a multi-step `rounded` assignment is a warning, not an error,
+# so it is not written here (see QUESTIONS.md). This test pins the errors.
+const Places is 4;
+
+proc start()
+  var a: fixed(9,2);
+  var b: fixed(9,2);
+  var w: fixed(9,4);
+  var n: int;
+  var ok: bool;
+begin
+  # Legal, so the test pins what is accepted too.
+  w := divide(a, b, 4);
+  w := divide(a, b, 4, RoundHalfAway);
+  w := rescale(a, 4);
+  w := rescale(a, Places, RoundHalfEven);
+  w := rescale(a, 4, RoundDown);
+  w := rescale(a, 4, RoundUp);
+  w := rescale(a, 4, RoundFloor);
+  w := rescale(a, 4, RoundCeiling);
+  w := fromUnits(1250, 4);
+  w := abs(a);
+  w := min(a, w);
+  w := power(1v10, 2);
+  n := power(2, 10);
+  n := floor(a) + ceiling(a) + truncate(a) + sign(a) + units(a) + scaleOf(a);
+  a := rounded b / 2v00;
+  a := rounded divide(b, 2v00, 4);
+
+  w := divide(a, b);              #!error: takes `divide(a, b, k)`
+  w := rescale(a);                #!error: takes `rescale(x, k)`
+  w := rescale(a, 4, 7);          #!error: constant naming a rounding mode
+  w := rescale(a, n);             #!error: constant
+  w := rescale(a, _1);            #!error: is 0 or more
+  w := rescale(a, 1v5);           #!error: constant `int`
+  w := divide(ok, b, 2);          #!error: works on numbers
+  w := power(a, n);               #!error: constant
+  n := fromUnits(1v5, 2);         #!error: takes an `int` here
+  ok := floor(a);                 #!error: cannot be assigned to bool
+end;

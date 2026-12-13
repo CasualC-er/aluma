@@ -121,3 +121,60 @@ second opinion, since the alternative reading is that a constant simply rounds.
   `StackOverflow` a checked exception rather than letting the machine stack decide: the
   loader recurses per module, and a 20,000-module chain aborted the compiler. A
   diagnostic beats a signal.
+
+## 7. A `rounded` assignment that rounds more than once is a warning
+
+[7.4] rounds once when the right-hand side *is* a single division or a single
+`strFixed`, `divide` or `rescale` call without a mode, and otherwise rounds at every
+step and again at the assignment, "which can differ from rounding once".
+`justification.md` §3 lists this as a known weakness and records that making the
+multi-step case a compile error "was not adopted; it is listed as a candidate".
+
+So the statement is legal and surprising. I report a **warning** naming each step, with
+a note saying how to round once deliberately:
+
+```
+x := rounded a / b + 1v00;
+    ^ warning: this `rounded` assignment rounds 2 times: once at each rounding step on
+      the right-hand side, and again at the assignment [7.4]
+```
+
+Three reasons for a warning rather than silence or an error. Silence hides the one thing
+the design is known to get wrong, in the language built for money. An error would reject
+a program the reference permits, which is not mine to do. And a warning costs nothing to
+withdraw if the candidate in `justification.md` §3 is adopted: it becomes an error, and
+the test that pins it changes one word.
+
+The conformance harness has no `#!warning` annotation, so this is pinned by
+`check.rs::a_rounded_assignment_that_rounds_twice_says_so` rather than by a test under
+`tests/conformance/`. If you want warnings in the harness, that is a small addition to
+`almtest::manifest` and I will make it when something else needs one.
+
+## 8. `scaleOf` cannot supply a scale, which is all it is for
+
+[9.5] says `scaleOf(x)` gives "the scale of the `fixed` expression `x`, as a constant
+`int`". Amendment A-004 — your ruling, in your words, that "constants would have to rely
+on running data that way" — says no call folds. The two meet badly, because the only
+places a scale is wanted are exactly the places that demand a constant:
+
+```
+w := rescale(a, scaleOf(b));     # rejected today: `scaleOf(b)` is a call
+const Places is scaleOf(1v50);   # rejected today, same reason
+```
+
+Current behaviour: `scaleOf(a)` is an `int` wherever an `int` may be written, and is
+rejected wherever a *constant* is required. So it type-checks and is nearly useless.
+
+I did not fold it, because A-004 is a decision of yours and this is not the obvious
+exception to it. But I think it is the exception, for the reason A-004 itself gives. A
+constant must be fixed by the program text; `scaleOf(x)` is fixed by the program text,
+because it reads `x`'s **type**, which the compiler knows without executing anything. It
+is a query about the program, not a call into the library — closer to a `sizeof` than to
+`power(2, 10)`. `almc` and `almc0` can agree on it without agreeing about any library
+code, which was A-004's other reason.
+
+If you agree, the change is: `consts.rs` folds `scaleOf` of a constant expression (it
+has the scale already, on `ConstValue::Fixed`), and folding `scaleOf` of a *variable*
+additionally needs the type graph, which the constant evaluator runs before — so that
+half is a reordering and should be a separate decision. Say which of the two you want
+and I will write it up as an amendment to A-004 rather than a reversal of it.
