@@ -49,8 +49,8 @@ enumerate those, and rows are added here as each is implemented.
 | [4.3] | a type group cannot contain a cycle of containment by value; an alias loop | — | todo |
 | [4.4] | instantiations nest at most 32 deep | — | todo |
 | [5] | calling a function as a plain statement; `void` on a procedure with no result | — | todo |
-| [7.4] | `/` with two `int` operands | — | todo |
-| [7.4] | two different tags in `+`, `-` or a comparison | — | todo |
+| [7.4] | `/` with two `int` operands | `check.rs::slash_on_two_ints_is_rejected_in_an_expression`, `tests/conformance/check-number-rules` | tested |
+| [7.4] | two different tags in `+`, `-` or a comparison | `check.rs::two_different_tags_do_not_mix_under_plus_or_minus`, `check.rs::the_comparisons_take_the_tag_rule_too`, `tests/conformance/check-assignment-and-tags` | tested |
 | [10] | relations do not chain | `parse.rs::relations_do_not_chain`, `tests/conformance/parse-relations-do-not-chain` | tested |
 | [10] | every other shape of syntax error | `parse.rs::a_negative_test_for_each_shape_of_syntax_error` | partial |
 
@@ -173,7 +173,14 @@ enumerate those, and rows are added here as each is implemented.
 | two numbers compare with `=` whatever their scales [7.4] | `check.rs::two_numbers_compare_with_equals_whatever_their_scales` | tested |
 | calls: argument count, types, and the exact match of a procedure parameter [7.2] | — | todo |
 | `void` required and forbidden [5] | — | todo |
-| the assignment rules of [7.4], `rounded`, and single rounding | — | todo |
+| what may be assigned to what: underlying type and declared name (amendment A-005) | `check.rs::two_declared_types_with_one_underlying_type_do_not_mix`, `check.rs::an_unnamed_value_goes_into_a_variable_of_a_named_type`, `check.rs::an_unrelated_type_is_not_assignable`, `check.rs::a_record_variable_does_not_take_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
+| a tagged value does not go into a differently tagged variable; an untagged one goes either way [7.4] | `check.rs::a_tagged_value_does_not_go_into_a_differently_tagged_variable`, `check.rs::an_untagged_value_goes_either_way`, `tests/conformance/check-assignment-and-tags` | tested |
+| `+` and `-` keep a tag; every other operation gives an untagged result; `_` keeps it (amendment A-006) [7.4] | `check.rs::a_tag_mixes_with_an_untagged_value_and_keeps_the_tag`, `check.rs::every_other_operation_gives_an_untagged_result`, `check.rs::negation_keeps_the_tag`, `tests/conformance/check-assignment-and-tags` | tested |
+| `nil` goes only where `nil` is the zero value [3.3]; `=` is not defined on it [7.1] | `check.rs::nil_goes_only_where_nil_is_the_zero_value`, `check.rs::equality_is_not_defined_on_nil`, `tests/conformance/check-assignment-and-tags` | tested |
+| only a variable is assigned to: not a constant, enumeration name, procedure or shared value [4], [4.1], [4.2] | `check.rs::a_constant_an_enumeration_name_and_a_procedure_are_not_variables`, `check.rs::a_shared_value_is_not_a_variable`, `tests/conformance/check-assignment-and-tags` | tested |
+| `rounded` is written on an assignment of a number [7.4] | `check.rs::rounded_rounds_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
+| a constant and an enumeration name are numbers in an expression [4], [4.1] | `check.rs::a_constant_and_an_enumeration_name_are_numbers` | tested |
+| the rounding-step set, and single rounding [7.4] | — | todo |
 | selectors on a call result [6] | — | todo (needs call result types) |
 
 ## Other semantics [4.2]–[4.4], [7] — Phase 2

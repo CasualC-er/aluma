@@ -189,6 +189,32 @@ impl Types {
         }
     }
 
+    /// The tag of a value of this type as a type id, if it has one [7.4].
+    ///
+    /// `tag` renders a tag for a message; this one compares two of them. Two tags are
+    /// the same tag when they are the same declared type, which is what [3.5] means by
+    /// compatibility by name: `type Dollars is fixed(12,2);` and
+    /// `type Euros is fixed(12,2);` are two tags, and so are `type A is Dollars;` and
+    /// `Dollars` itself.
+    pub fn tag_id(&self, id: TypeId) -> Option<TypeId> {
+        self.tag(id).map(|_| id)
+    }
+
+    /// The declared name a value of this type carries, if any.
+    ///
+    /// This is `tag_id` without [7.4]'s restriction to numbers: it answers "was this
+    /// value's type written as `type Name is ...`?" for every type, which is what the
+    /// assignment rule of amendment A-005 needs. An *unnamed* type — `fixed(9,2)`,
+    /// `ref array of char`, the type of `new(array of char, n)` — gives `None`, and a
+    /// value of such a type may be assigned to a variable of a named type whose
+    /// underlying type it matches.
+    pub fn named_id(&self, id: TypeId) -> Option<TypeId> {
+        match self.kind(id) {
+            TypeKind::Named { .. } => Some(id),
+            _ => None,
+        }
+    }
+
     /// The zero value [3.3].
     pub fn zero(&self, id: TypeId) -> Zero {
         match self.kind(id) {

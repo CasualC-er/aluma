@@ -12,11 +12,18 @@
 //! - that `and`, `or`, `not` and the conditions of `if`, `elsif` and `while` are
 //!   `bool`.
 //!
-//! What it does not do yet: calls and their arguments [7.2], the assignment rules of
-//! [7.4] with `rounded` and single rounding, and the tag rules in arithmetic. Those are
-//! the next slices, and until they land an expression whose type this part cannot
-//! determine is `Unknown`, which silences everything downstream of it rather than
-//! guessing.
+//! - the tag rules of [7.4]: `+`, `-` and the comparisons take two values with the
+//!   same tag or one tagged and one untagged, every other operation gives an untagged
+//!   result, and two different tags are a compile error;
+//! - what may be assigned to what: that the target is a variable at all, that a named
+//!   type takes its own name or no name (amendment A-005, which generalises the tag
+//!   rule), that `nil` goes only where a `nil` is the zero value [3.3], and that
+//!   `rounded` is written only on an assignment of a number [7.4].
+//!
+//! What it does not do yet: calls and their arguments [7.2], and the rounding-step set
+//! with its single-rounding rule [7.4]. Those are the next slices, and until they land
+//! an expression whose type this part cannot determine is `Unknown`, which silences
+//! everything downstream of it rather than guessing.
 //!
 //! The library's procedures are the main source of `Unknown`: `std` has no source to
 //! read a signature from, and [9] makes sixteen of its names polymorphic built-ins that
@@ -68,6 +75,27 @@ impl Num {
     }
 }
 
+/// A number together with its tag [7.4].
+///
+/// The tag is the *declared type* the value carries, as a type id, so that two tags
+/// are the same tag exactly when they are the same declared type [3.5]. A literal, and
+/// the result of any operation other than `+`, `-` and `_`, has no tag.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NumVal {
+    pub num: Num,
+    pub tag: Option<TypeId>,
+}
+
+impl NumVal {
+    const fn untagged(num: Num) -> Self {
+        Self { num, tag: None }
+    }
+
+    const fn scale(self) -> u32 {
+        self.num.scale()
+    }
+}
+
 /// The type of an expression, or `Unknown` when this part cannot say.
 ///
 /// `Unknown` is not an error: it means "not determined yet", and every check treats it
@@ -76,9 +104,13 @@ impl Num {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Typed {
     Known(TypeId),
-    /// A number with no declared type: a literal, or the result of arithmetic. Carries
-    /// its scale, and its tag once [7.4]'s named number types are checked.
-    Number(Num),
+    /// A number with no declared type: a literal, or the result of arithmetic, with
+    /// its scale and its tag [7.4].
+    Number(NumVal),
+    /// `nil`, which "has no type of its own: it is a value of every reference type"
+    /// [3.3]. What it may be assigned to, or compared with, is decided by the other
+    /// side.
+    Nil,
     Unknown,
 }
 
@@ -86,8 +118,12 @@ impl Typed {
     fn id(self) -> Option<TypeId> {
         match self {
             Typed::Known(id) => Some(id),
-            Typed::Number(_) | Typed::Unknown => None,
+            Typed::Number(_) | Typed::Nil | Typed::Unknown => None,
         }
+    }
+
+    const fn number(num: Num) -> Self {
+        Typed::Number(NumVal::untagged(num))
     }
 }
 
@@ -126,6 +162,7 @@ pub fn check(
                     module: &m.name,
                     symbols,
                     types,
+                    consts,
                     locals,
                     diags,
                 };
@@ -141,6 +178,7 @@ struct Checker<'a, 'd> {
     module: &'a str,
     symbols: &'a Symbols,
     types: &'a Types,
+    consts: &'a crate::consts::Consts,
     /// Parameters and locals of the procedure being checked.
     locals: BTreeMap<String, TypeId>,
     diags: &'d mut Diagnostics,
@@ -149,9 +187,16 @@ struct Checker<'a, 'd> {
 impl Checker<'_, '_> {
     fn stmt(&mut self, stmt: &Stmt) {
         match &stmt.kind {
-            StmtKind::Assign { target, value, .. } => {
-                self.designator(target);
-                self.expr(value);
+            StmtKind::Assign {
+                target,
+                value,
+                rounded,
+            } => {
+                let into = self.designator(target);
+                let from = self.expr(value);
+                if self.is_variable(target) {
+                    self.assign(into, from, *rounded, target.span, value.span);
+                }
             }
             StmtKind::Call { call, .. } | StmtKind::Defer { call, .. } => {
                 for a in &call.args {
@@ -217,14 +262,14 @@ impl Checker<'_, '_> {
             // string literal is a `String`, which is `ref array of char` [3.4, 9].
             // A literal has no tag [7.4], and a `fixed` literal's scale is the digits
             // after `v` [2].
-            ExprKind::Int { .. } => Typed::Number(Num::Int),
-            ExprKind::Fixed { scale, .. } => Typed::Number(Num::Fixed { scale: *scale }),
+            ExprKind::Int { .. } => Typed::number(Num::Int),
+            ExprKind::Fixed { scale, .. } => Typed::number(Num::Fixed { scale: *scale }),
             ExprKind::Char(_) => self.predefined("char"),
             ExprKind::Bool(_) => self.predefined("bool"),
             ExprKind::Str(_) => Typed::Unknown,
             // `nil` has no type of its own: it is a value of every reference type
             // [3.3], so what it may be compared with is decided by the other operand.
-            ExprKind::Nil => Typed::Unknown,
+            ExprKind::Nil => Typed::Nil,
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Designator(d) => self.designator(d),
             ExprKind::Call { call, selectors } => {
@@ -241,7 +286,8 @@ impl Checker<'_, '_> {
                 self.condition(inner, "`not`");
                 self.predefined("bool")
             }
-            // `_` negates a number and changes nothing else [2, 7.4].
+            // `_` negates a number and changes nothing else [2, 7.4] — including the
+            // tag, which it keeps; see amendment A-006.
             ExprKind::Negate(inner) => {
                 let inner_type = self.expr(inner);
                 match self.numeric(inner_type) {
@@ -312,24 +358,87 @@ impl Checker<'_, '_> {
             BinOp::Add | BinOp::Subtract | BinOp::Multiply | BinOp::Divide => {
                 self.arithmetic(op, l, r, left, right, whole)
             }
+            // `div` and `mod` are among the operations that "accept any tags and give
+            // an untagged result" [7.4].
             BinOp::Div | BinOp::Mod => {
                 self.int_only(op, l, left);
                 self.int_only(op, r, right);
-                Typed::Number(Num::Int)
+                Typed::number(Num::Int)
             }
         }
     }
 
     /// The numeric view of a type, if it is a number [7.4].
-    fn numeric(&self, t: Typed) -> Option<Num> {
+    ///
+    /// A variable of a named number type brings its tag with it: the tag is the
+    /// declared type, so `var price: Dollars;` reads as a scale-2 number tagged
+    /// `Dollars`.
+    fn numeric(&self, t: Typed) -> Option<NumVal> {
         match t {
             Typed::Number(n) => Some(n),
-            Typed::Unknown => None,
-            Typed::Known(id) => match self.types.kind(self.types.underlying(id)) {
-                TypeKind::Int => Some(Num::Int),
-                TypeKind::Fixed { scale, .. } => Some(Num::Fixed { scale: *scale }),
-                _ => None,
-            },
+            Typed::Nil | Typed::Unknown => None,
+            Typed::Known(id) => {
+                let num = match self.types.kind(self.types.underlying(id)) {
+                    TypeKind::Int => Num::Int,
+                    TypeKind::Fixed { scale, .. } => Num::Fixed { scale: *scale },
+                    _ => return None,
+                };
+                Some(NumVal {
+                    num,
+                    tag: self.types.tag_id(id),
+                })
+            }
+        }
+    }
+
+    /// How to name a value in a diagnostic, whatever the checker knows about it.
+    fn describe(&self, t: Typed) -> String {
+        match t {
+            Typed::Known(id) => self.types.describe(id),
+            Typed::Number(n) => n.num.describe().to_owned(),
+            Typed::Nil => "`nil`".to_owned(),
+            Typed::Unknown => "this".to_owned(),
+        }
+    }
+
+    /// The name of a tag, for a diagnostic.
+    fn tag_name(&self, tag: Option<TypeId>) -> String {
+        match tag {
+            Some(id) => format!("`{}`", self.types.describe(id)),
+            None => "untagged".to_owned(),
+        }
+    }
+
+    /// [7.4]: "`+`, `-` and the comparisons accept two values with the same tag, or
+    /// one tagged and one untagged value. Two different tags are a compile error."
+    ///
+    /// Returns the tag the result carries — "the result of `+` or `-` has the tag, if
+    /// there is one" — and reports when the two disagree.
+    fn tags_agree(&mut self, op: BinOp, a: NumVal, b: NumVal, whole: Span) -> Option<TypeId> {
+        match (a.tag, b.tag) {
+            (Some(x), Some(y)) if x != y => {
+                self.diags.push(
+                    Diagnostic::error(
+                        whole,
+                        format!(
+                            "`{}` accepts two values with the same tag, or one tagged and \
+                             one untagged, and these are {} and {} [7.4]",
+                            op.text(),
+                            self.tag_name(a.tag),
+                            self.tag_name(b.tag)
+                        ),
+                    )
+                    .note(
+                        whole,
+                        "named number types do not mix: convert through an untagged \
+                         value if that is what you mean [7.4]"
+                            .to_owned(),
+                    ),
+                );
+                None
+            }
+            (Some(x), _) => Some(x),
+            (_, tag) => tag,
         }
     }
 
@@ -338,10 +447,7 @@ impl Checker<'_, '_> {
         if self.numeric(side).is_some() || side == Typed::Unknown {
             return false;
         }
-        let described = side
-            .id()
-            .map(|id| self.types.describe(id))
-            .unwrap_or_else(|| "this".to_owned());
+        let described = self.describe(side);
         self.diags.error(
             expr.span,
             format!(
@@ -354,7 +460,7 @@ impl Checker<'_, '_> {
 
     /// `div` and `mod` take two `int` values [7.3].
     fn int_only(&mut self, op: BinOp, side: Typed, expr: &Expr) {
-        match self.numeric(side) {
+        match self.numeric(side).map(|n| n.num) {
             Some(Num::Int) | None => {}
             Some(other) => {
                 self.diags.error(
@@ -383,7 +489,10 @@ impl Checker<'_, '_> {
         if self.want_number(op, l, left) || self.want_number(op, r, right) {
             return;
         }
-        let _ = whole;
+        // "`+`, `-` and the comparisons accept two values with the same tag" [7.4].
+        if let (Some(a), Some(b)) = (self.numeric(l), self.numeric(r)) {
+            let _ = self.tags_agree(op, a, b, whole);
+        }
     }
 
     /// `+` `-` `*` `/` and their scale rules [7.4].
@@ -405,21 +514,26 @@ impl Checker<'_, '_> {
         match op {
             // "Addition and subtraction are exact, with the larger of the two scales."
             // Two `int`s stay an `int`; an `int` mixed with a `fixed` is scale 0.
+            // These two are also the operators that keep a tag [7.4].
             BinOp::Add | BinOp::Subtract => {
-                if a == Num::Int && b == Num::Int {
-                    Typed::Number(Num::Int)
+                let tag = self.tags_agree(op, a, b, whole);
+                let num = if a.num == Num::Int && b.num == Num::Int {
+                    Num::Int
                 } else {
-                    Typed::Number(Num::Fixed {
+                    Num::Fixed {
                         scale: a.scale().max(b.scale()),
-                    })
-                }
+                    }
+                };
+                Typed::Number(NumVal { num, tag })
             }
-            // "Multiplication is exact, and the scales add."
+            // "Multiplication is exact, and the scales add." Multiplication is one of
+            // the operations that "accept any tags and give an untagged result" [7.4],
+            // which is why `fare := total * 1;` compiles — see justification.md §3.
             BinOp::Multiply => {
-                if a == Num::Int && b == Num::Int {
-                    Typed::Number(Num::Int)
+                if a.num == Num::Int && b.num == Num::Int {
+                    Typed::number(Num::Int)
                 } else {
-                    Typed::Number(Num::Fixed {
+                    Typed::number(Num::Fixed {
                         scale: a.scale().saturating_add(b.scale()),
                     })
                 }
@@ -427,14 +541,14 @@ impl Checker<'_, '_> {
             // "`/` with two `int` operands is a compile error; use `div`." Otherwise
             // "division `/` gives the quotient at the sum of the two scales".
             BinOp::Divide => {
-                if a == Num::Int && b == Num::Int {
+                if a.num == Num::Int && b.num == Num::Int {
                     self.diags.error(
                         whole,
                         "`/` with two `int` operands is a compile error; use `div` [7.4]",
                     );
                     return Typed::Unknown;
                 }
-                Typed::Number(Num::Fixed {
+                Typed::number(Num::Fixed {
                     scale: a.scale().saturating_add(b.scale()),
                 })
             }
@@ -447,9 +561,27 @@ impl Checker<'_, '_> {
     /// files. It is not defined on those types." [7.1]
     fn check_equality(&mut self, l: Typed, r: Typed, left: &Expr, right: &Expr, whole: Span) {
         // Two numbers compare by value whatever their scales [7.4], so neither the
-        // equality blocker nor the same-type rule below applies to them.
-        if self.numeric(l).is_some() && self.numeric(r).is_some() {
+        // equality blocker nor the same-type rule below applies to them — but the tag
+        // rule does, because [7.4] names the comparisons alongside `+` and `-`.
+        if let (Some(a), Some(b)) = (self.numeric(l), self.numeric(r)) {
+            let _ = self.tags_agree(BinOp::Equal, a, b, whole);
             return;
+        }
+        // `=` is not defined on references [7.1], and `nil` is one.
+        for (side, expr) in [(l, left), (r, right)] {
+            if side == Typed::Nil {
+                self.diags.push(
+                    Diagnostic::error(
+                        expr.span,
+                        "`=` is not defined on `nil`, which is a reference [7.1]",
+                    )
+                    .note(
+                        whole,
+                        "use `~` to ask whether a reference is `nil` [7.1]".to_owned(),
+                    ),
+                );
+                return;
+            }
         }
         for (side, expr) in [(l, left), (r, right)] {
             let Some(id) = side.id() else { continue };
@@ -539,9 +671,6 @@ impl Checker<'_, '_> {
         {
             return Typed::Known(*id);
         }
-        // A module-level name: a `share` has a type, a constant has one too, but
-        // neither is reachable without the signature table of the next slice. The
-        // library's names are unknown for the same reason.
         let module = q
             .module
             .as_ref()
@@ -549,13 +678,218 @@ impl Checker<'_, '_> {
             .unwrap_or(self.module);
         if let Some(names) = self.symbols.modules.get(module)
             && let Some(symbol) = names.by_name.get(&q.name.text)
-            && symbol.kind == SymbolKind::Type
         {
-            // Resolution already reports a type used as a value.
-            return Typed::Unknown;
+            match symbol.kind {
+                // A constant has the type of its value, and no tag: a `const`
+                // declaration names no type [4, 7.4].
+                SymbolKind::Const => {
+                    return match self.consts.get(module, &q.name.text) {
+                        Some(crate::consts::ConstValue::Int(_)) => Typed::number(Num::Int),
+                        Some(crate::consts::ConstValue::Fixed(d)) => {
+                            Typed::number(Num::Fixed { scale: d.scale() })
+                        }
+                        Some(crate::consts::ConstValue::Bool(_)) => self.predefined("bool"),
+                        Some(crate::consts::ConstValue::Char(_)) => self.predefined("char"),
+                        // A constant whose expression did not evaluate: already
+                        // reported, so say nothing more about it.
+                        None => Typed::Unknown,
+                    };
+                }
+                // "`enum A, B, C;` declares the `int` constants 0, 1 and 2" [4.1].
+                SymbolKind::EnumName => return Typed::number(Num::Int),
+                // Resolution already reports a type used as a value.
+                SymbolKind::Type => return Typed::Unknown,
+                // A `share` has a declared type, which needs the signature table of
+                // the next slice to read; what cannot be done with it is checked by
+                // `is_variable` below [4.2].
+                _ => return Typed::Unknown,
+            }
         }
+        // The library's names: `std` has no source, so a signature needs the
+        // polymorphic built-in table of a later slice [9].
         let _ = library::lookup(&q.name.text);
         Typed::Unknown
+    }
+
+    /// Can this designator be assigned to at all?
+    ///
+    /// Only a variable can: a parameter, a local, or a field or element reached from
+    /// one. [4] has no top-level variables, [4.1] makes a qualified name "never
+    /// assigned to", and [4.2] says of a shared value that it "is not a variable and
+    /// cannot be assigned to".
+    fn is_variable(&mut self, d: &Designator) -> bool {
+        let q = &d.base;
+        if q.module.is_none() && self.locals.contains_key(&q.name.text) {
+            return true;
+        }
+        let module = q
+            .module
+            .as_ref()
+            .map(|m| m.text.as_str())
+            .unwrap_or(self.module);
+        let Some(symbol) = self
+            .symbols
+            .modules
+            .get(module)
+            .and_then(|names| names.by_name.get(&q.name.text))
+        else {
+            // Not a name this module has: resolution reported it, or it is a library
+            // name, which is never a variable either. Either way, nothing to add.
+            return false;
+        };
+        let (what, rule) = match symbol.kind {
+            SymbolKind::Const | SymbolKind::GenericConst => ("a constant", "[4]"),
+            SymbolKind::EnumName => ("an enumeration name, which is an `int` constant", "[4.1]"),
+            SymbolKind::Share => (
+                "a shared value, which is read-only data and not a variable",
+                "[4.2]",
+            ),
+            SymbolKind::Proc | SymbolKind::GenericProc => ("a procedure", "[4]"),
+            SymbolKind::Exception => ("an exception", "[5.1]"),
+            SymbolKind::Module => ("an imported module's name", "[4.1]"),
+            // Resolution reports a type used as a value.
+            SymbolKind::Type | SymbolKind::GenericType => return false,
+        };
+        let span = symbol.span;
+        self.diags.push(
+            Diagnostic::error(
+                d.span,
+                format!(
+                    "`{}` is {what}, so it cannot be assigned to {rule}",
+                    q.name.text
+                ),
+            )
+            .note(span, "declared here".to_owned()),
+        );
+        false
+    }
+
+    /// What may be assigned to what.
+    ///
+    /// The number rules are [7.4]'s: an untagged value, or one with the same tag, goes
+    /// into a variable of a named type; a tagged value goes into an untagged variable;
+    /// a tagged value may not go into a variable with a different tag. Amendment A-005
+    /// reads that as one rule for every type, numbers included: **the underlying types
+    /// must match, and a value that carries a declared name must carry the variable's
+    /// own name.** Range and precision are not checked here: [7.4] makes those
+    /// `Overflow` and `LostPrecision` at run time, and nothing a legal program writes
+    /// is rejected for them.
+    fn assign(&mut self, into: Typed, from: Typed, rounded: bool, target: Span, value: Span) {
+        let Some(id) = into.id() else { return };
+        let target_num = self.numeric(into);
+        // "`x := rounded e`" rounds a number [7.4]; on anything else it is meaningless.
+        if rounded && target_num.is_none() {
+            self.diags.error(
+                target,
+                format!(
+                    "`rounded` rounds a number as it is assigned, and this assigns to {} [7.4]",
+                    self.types.describe(id)
+                ),
+            );
+        }
+        match (target_num, from) {
+            // Two numbers: scales mix freely, tags do not.
+            (Some(t), _) if self.numeric(from).is_some() => {
+                let v = self.numeric(from).expect("just checked");
+                if let (Some(want), Some(got)) = (t.tag, v.tag)
+                    && want != got
+                {
+                    self.diags.push(
+                        Diagnostic::error(
+                            value,
+                            format!(
+                                "a value tagged {} cannot be assigned to a variable \
+                                 tagged {} [7.4]",
+                                self.tag_name(v.tag),
+                                self.tag_name(t.tag)
+                            ),
+                        )
+                        .note(
+                            target,
+                            "named number types do not mix: `+` and `-` take one tag, \
+                             and every other operation gives an untagged result [7.4]"
+                                .to_owned(),
+                        ),
+                    );
+                }
+            }
+            // `nil` is "a value of every reference type" [3.3] and of nothing else.
+            (_, Typed::Nil) => {
+                if self.types.zero(id) != crate::types::Zero::Nil {
+                    self.diags.error(
+                        value,
+                        format!(
+                            "`nil` can be assigned only where `nil` is the zero value — a \
+                             reference, mailbox, reply, view, publisher, task, `File` or \
+                             `Listener` — and this is {} [3.3]",
+                            self.types.describe(id)
+                        ),
+                    );
+                }
+            }
+            // Nothing known about the value: say nothing about it.
+            (_, Typed::Unknown) => {}
+            // A number into something that is not one.
+            (None, Typed::Number(_)) => {
+                self.diags.error(
+                    value,
+                    format!(
+                        "{} cannot be assigned to {} [3.5]",
+                        self.describe(from),
+                        self.types.describe(id)
+                    ),
+                );
+            }
+            // A number variable taking something that is not a number.
+            (Some(_), Typed::Known(v)) => {
+                self.diags.error(
+                    value,
+                    format!(
+                        "{} is not a number, so it cannot be assigned to {} [3.5]",
+                        self.types.describe(v),
+                        self.types.describe(id)
+                    ),
+                );
+            }
+            // Neither side is a number: the underlying types must match, and a named
+            // type takes its own name or no name at all (A-005).
+            (None, Typed::Known(v)) => {
+                if self.types.underlying(id) != self.types.underlying(v) {
+                    self.diags.error(
+                        value,
+                        format!(
+                            "{} cannot be assigned to {}: assignment needs two values of \
+                             one type [3.5]",
+                            self.types.describe(v),
+                            self.types.describe(id)
+                        ),
+                    );
+                } else if let (Some(want), Some(got)) =
+                    (self.types.named_id(id), self.types.named_id(v))
+                    && want != got
+                {
+                    self.diags.push(
+                        Diagnostic::error(
+                            value,
+                            format!(
+                                "`{}` and `{}` are different declared types, so a value \
+                                 of one cannot be assigned to a variable of the other \
+                                 [3.5]",
+                                self.types.describe(v),
+                                self.types.describe(id)
+                            ),
+                        )
+                        .note(
+                            value,
+                            "they have the same underlying type, but compatibility is by \
+                             name [3.5]"
+                                .to_owned(),
+                        ),
+                    );
+                }
+            }
+            (Some(_), Typed::Number(_)) => unreachable!("the numeric arm covers it"),
+        }
     }
 
     /// Indexing: the operand must be an array, and the result is its element type.
@@ -984,6 +1318,261 @@ mod tests {
             check_one(
                 "type Money is fixed(9, 2);\n\
                  proc start()\n  var a: Money;\n  var x: fixed(9, 4);\n  var n: int;\n                   var b: bool;\nbegin\n                   b := a = x;\n  b := a = n;\n  b := n = 1;\n  b := 1v5 = 1v50;\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    // ---- the tag rules of [7.4] ------------------------------------------------
+
+    const TAGS: &str = "type Dollars is fixed(12,2);\n\
+         type Euros is fixed(12,2);\n";
+
+    fn with_tags(body: &str) -> Vec<String> {
+        check_one(&format!(
+            "{TAGS}proc start()\n  \
+             var price: Dollars;\n  var tax: Dollars;\n  var total: Dollars;\n  \
+             var fare: Euros;\n  var plain: fixed(12,2);\n  var n: int;\n  \
+             var ok: bool;\nbegin\n{body}end;\n"
+        ))
+    }
+
+    #[test]
+    fn two_different_tags_do_not_mix_under_plus_or_minus() {
+        let d = with_tags("  total := price + fare;\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("`+` accepts two values with the same tag")
+                && d[0].contains("`Main::Dollars`")
+                && d[0].contains("`Main::Euros`"),
+            "name both tags: {}",
+            d[0]
+        );
+    }
+
+    #[test]
+    fn a_tag_mixes_with_an_untagged_value_and_keeps_the_tag() {
+        // "`+`, `-` and the comparisons accept two values with the same tag, or one
+        // tagged and one untagged value ... The result of `+` or `-` has the tag."
+        assert!(
+            with_tags(
+                "  total := price + plain;\n  \
+                 total := price + 1v00;\n  \
+                 total := price + n;\n  \
+                 total := price - tax;\n  \
+                 plain := price + tax;\n"
+            )
+            .is_empty(),
+            "all of these are legal [7.4]"
+        );
+    }
+
+    #[test]
+    fn the_comparisons_take_the_tag_rule_too() {
+        for body in [
+            "  ok := price < fare;\n",
+            "  ok := price >= fare;\n",
+            "  ok := price = fare;\n",
+        ] {
+            let d = with_tags(body);
+            assert_eq!(d.len(), 1, "{body}: {d:#?}");
+            assert!(
+                d[0].contains("the same tag") && d[0].contains("[7.4]"),
+                "{body}: {}",
+                d[0]
+            );
+        }
+    }
+
+    #[test]
+    fn every_other_operation_gives_an_untagged_result() {
+        // "Every other operation (`*`, `/`, `div`, `mod`, ...) accepts any tags and
+        // gives an untagged result." So this compiles, and justification.md §3 records
+        // it as the known weakness of tags rather than a bug here.
+        assert!(
+            with_tags("  fare := total * 1;\n  fare := price / tax;\n").is_empty(),
+            "an untagged result goes anywhere [7.4]"
+        );
+    }
+
+    #[test]
+    fn negation_keeps_the_tag() {
+        // Amendment A-006.
+        assert!(with_tags("  total := _price;\n").is_empty());
+        let d = with_tags("  fare := _price;\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("cannot be assigned to a variable"),
+            "{}",
+            d[0]
+        );
+    }
+
+    #[test]
+    fn a_tagged_value_does_not_go_into_a_differently_tagged_variable() {
+        let d = with_tags("  total := fare;\n");
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("tagged `Main::Euros`") && d[0].contains("tagged `Main::Dollars`"),
+            "{}",
+            d[0]
+        );
+    }
+
+    #[test]
+    fn an_untagged_value_goes_either_way() {
+        // "An untagged value, or a value with the same tag, can be assigned to a
+        // variable of the named type. A tagged value can be assigned to an untagged
+        // variable." [7.4]
+        assert!(with_tags("  total := plain;\n  plain := total;\n  total := 1v00;\n").is_empty());
+    }
+
+    #[test]
+    fn a_constant_and_an_enumeration_name_are_numbers() {
+        assert!(
+            check_one(
+                "const Rate is 0v19;\nenum Get, Put;\n\
+                 proc start()\n  var x: fixed(9,4);\n  var k: int;\nbegin\n  \
+                 x := 1v00 * Rate;\n  k := Put + 1;\nend;\n"
+            )
+            .is_empty()
+        );
+        // And a constant's scale is its own: 0v19 is scale 2, so this product is
+        // scale 4 and does not fit a scale-2 variable without `rounded`... which is a
+        // run-time check [7.4], not this one. What is checked is that it is a number.
+        let d = only(
+            "const Rate is 0v19;\n\
+             proc start()\n  var ok: bool;\nbegin\n  ok := Rate;\nend;\n",
+            "cannot be assigned to bool",
+        );
+        assert!(d.contains("[3.5]"), "{d}");
+    }
+
+    // ---- what may be assigned to what ------------------------------------------
+
+    #[test]
+    fn nil_goes_only_where_nil_is_the_zero_value() {
+        let good = "type Node is record key: int; end;\n\
+             proc start()\n  var r: ref Node;\n  var q: task;\nbegin\n  \
+             r := nil;\n  q := nil;\nend;\n";
+        assert!(check_one(good).is_empty(), "{:#?}", check_one(good));
+        let d = only(
+            "proc start()\n  var n: int;\nbegin\n  n := nil;\nend;\n",
+            "`nil` can be assigned only where `nil` is the zero value",
+        );
+        assert!(d.contains("[3.3]"), "{d}");
+    }
+
+    #[test]
+    fn equality_is_not_defined_on_nil() {
+        let d = only(
+            "type Node is record key: int; end;\n\
+             proc start()\n  var r: ref Node;\n  var ok: bool;\nbegin\n  \
+             ok := r = nil;\nend;\n",
+            "`=` is not defined on `nil`",
+        );
+        assert!(d.contains("use `~`"), "point at the right glyph: {d}");
+    }
+
+    #[test]
+    fn two_declared_types_with_one_underlying_type_do_not_mix() {
+        // Amendment A-005: the underlying types match, so this is not a structural
+        // mismatch, but compatibility is by name [3.5].
+        let d = only(
+            "type Node is record key: int; end;\n\
+             type P is ref Node;\n\
+             type Q is ref Node;\n\
+             proc start()\n  var p: P;\n  var q: Q;\nbegin\n  p := q;\nend;\n",
+            "different declared types",
+        );
+        assert!(d.contains("compatibility is by name"), "{d}");
+    }
+
+    #[test]
+    fn an_unnamed_value_goes_into_a_variable_of_a_named_type() {
+        // The other half of A-005, and what the `concat` example of [11] relies on:
+        // `r := new(array of char, n);` assigns an unnamed `ref array of char` to a
+        // variable of the named type `String`.
+        assert!(
+            check_one(
+                "type Node is record key: int; end;\n\
+                 type P is ref Node;\n\
+                 proc start()\n  var p: P;\n  var r: ref Node;\nbegin\n  \
+                 p := r;\n  r := p;\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_unrelated_type_is_not_assignable() {
+        let d = only(
+            "type Node is record key: int; end;\n\
+             type Leaf is record key: int; end;\n\
+             proc start()\n  var a: ref Node;\n  var b: ref Leaf;\nbegin\n  \
+             a := b;\nend;\n",
+            "assignment needs two values of one type",
+        );
+        assert!(d.contains("[3.5]"), "{d}");
+    }
+
+    #[test]
+    fn a_record_variable_does_not_take_a_number() {
+        only(
+            "type Node is record key: int; end;\n\
+             proc start()\n  var n: Node;\nbegin\n  n := 1;\nend;\n",
+            "an `int` cannot be assigned to Main::Node",
+        );
+    }
+
+    // ---- only a variable is assigned to ----------------------------------------
+
+    #[test]
+    fn a_constant_an_enumeration_name_and_a_procedure_are_not_variables() {
+        for (source, wanted) in [
+            (
+                "const Size is 100;\nproc start()\nbegin\n  Size := 1;\nend;\n",
+                "`Size` is a constant, so it cannot be assigned to [4]",
+            ),
+            (
+                "enum Get, Put;\nproc start()\nbegin\n  Get := 1;\nend;\n",
+                "an enumeration name",
+            ),
+            (
+                "proc helper()\nbegin\nend;\nproc start()\nbegin\n  helper := 1;\nend;\n",
+                "`helper` is a procedure",
+            ),
+        ] {
+            let d = only(source, wanted);
+            assert!(d.contains("declared here"), "point at it: {d}");
+        }
+    }
+
+    #[test]
+    fn a_shared_value_is_not_a_variable() {
+        let d = only(
+            "private proc make(): ref array of int\nbegin\n  \
+             return new(array of int, 4);\nend;\n\
+             share Table: ref array of int is make();\n\
+             proc start()\nbegin\n  Table := nil;\nend;\n",
+            "read-only data and not a variable",
+        );
+        assert!(d.contains("[4.2]"), "{d}");
+    }
+
+    #[test]
+    fn rounded_rounds_a_number() {
+        let d = only(
+            "proc start()\n  var ok: bool;\nbegin\n  ok := rounded true;\nend;\n",
+            "`rounded` rounds a number as it is assigned",
+        );
+        assert!(d.contains("[7.4]"), "{d}");
+        // And on a number it says nothing, whatever the scales: losing digits is
+        // `LostPrecision` at run time [7.4].
+        assert!(
+            check_one(
+                "proc start()\n  var x: fixed(9,2);\nbegin\n  \
+                 x := rounded 1v00 / 3v00;\nend;\n"
             )
             .is_empty()
         );

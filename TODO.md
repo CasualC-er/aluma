@@ -83,17 +83,17 @@ is what makes "alongside" checkable.
 - [x] Zero values for every type [3.3]
 - [x] Constant expression evaluator: `const`, `enum`, sizes, `fixed(p,s)` arguments, unbounded decimal — *calls do not fold; see QUESTIONS.md 4*
 - [x] `fixed` scale rules: `+ -` max scale, `*` sum, `/` sum, `int` as scale 0, `int/int` rejected [7.4] — *an intermediate carries a scale and no precision, because [7.4] makes intermediates exact and checks precision only at an assignment*
-- [ ] Assignment checks: `Overflow`, `LostPrecision`, `rounded` [7.4]
+- [x] Assignment checks: `Overflow`, `LostPrecision`, `rounded` [7.4] — *the two exceptions are raised at run time, so what Phase 2 checks is what may be assigned to what (amendment A-005, generalising the tag rule to every named type), that only a variable is assigned to, and that `rounded` is written on an assignment of a number*
 - [ ] The rounding-step set and the single-rounding special case (syntactic) [7.4]
 - [ ] `divide`/`rescale` with and without a mode; the six rounding modes [7.4]
-- [ ] Named number types and tags: `+ -` and comparison rules, everything else untagged, assignment and argument rules [7.4]
+- [x] Named number types and tags: `+ -` and comparison rules, everything else untagged, assignment and argument rules [7.4] — *`_` keeps the tag, amendment A-006; the argument rules wait on calls, item below*
 - [x] `=` only on reference-free values; `~` only on refs/mailboxes/views [7.1]
 - [ ] Parameter rules: all by reference, variable arguments match exactly, non-variable arguments become temporaries [7.2]
 - [ ] Procedure parameters: `proc(T,...):T` types, exact match, second-class [7.2]
 - [ ] Statement checks: `void` required and forbidden cases, `exit`/`next` inside `while` only, `defer` not inside `while`, nameless handler last [5]
 - [ ] Message-type reachability: no `inbox`/`mailbox`/`publisher`/`task`/`File`/`Listener` [8.2]
 - [ ] `spawn` argument rules: exact types for `mailbox`/`File`/`Listener`/`publisher`, no `inbox`/`task` [8.1]
-- [ ] `share` type restrictions and the no-assignment rule [4.2]
+- [ ] `share` type restrictions [4.2] — *the no-assignment rule is done, with the rest of the assignment-target rules; what is left is which types a `share` may hold*
 - [ ] Published-type restrictions [8.12]
 - [ ] `start` in the main module only, in one of the four forms [9.1]
 - [ ] Builtin signature checking for the polymorphic set (`len`, `fixedStr`, `strFixed`, `abs`, `min`, `max`, `scaleOf`, `power`, `floor`, `ceiling`, `truncate`, `sign`, `units`, `fromUnits`, `divide`, `rescale` + task/handle/view calls) [9]
