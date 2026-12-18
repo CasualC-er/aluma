@@ -108,7 +108,7 @@ is what makes "alongside" checkable.
 
 ## Phase 3 — IR and lowering (`almc0`, `alm-core`)
 
-- [ ] IR types; `documentation/ir.md` filled in
+- [x] IR types; `documentation/ir.md` filled in — *§2 (types) and §3 (instructions) are normative; the Phase 5 and Phase 6 groups reserve their opcodes*
 - [ ] Textual IR form (for debugging) and binary form (the artifact)
 - [ ] Canonical serialization (D8): first-occurrence ordering, no timestamps, no host paths
 - [ ] `--max-digits`' **maximum** stated normatively in `documentation/ir.md`, not left to the host type — a scale in `almc` is an Alúma `int` [7.3] and in `almc0` a `u32`, so two compilers capping by their host's width would accept different programs from the same source (QUESTIONS §6)

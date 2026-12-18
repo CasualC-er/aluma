@@ -451,7 +451,7 @@ Condition evaluation costs a step so that an empty `while true do end` still use
 | fixed-length array of `n` elements of `T` | n × size(T) |
 | `ref array of T` | 1 + n × size(T) |
 
-A task's live size is the sum over distinct objects of its own heap reachable from its roots (objects in the shared region are not counted, and a reference to one is 1 unit), counted once however many references point to them, together with the versions it can reach (8.12). For example, a tree node with a key and two children is 4 units, and a 1000-character string is 1001.
+A task's live size is the units of the objects it **owns**, plus the storage of its frames, plus its queued messages, plus the versions it can reach (8.12), counted as 8.5 describes. Objects in the shared region are not counted, and a reference to one is 1 unit. An object has exactly one owner (7.6), so nothing is counted twice and no reachability question arises; a `tap` adds nothing to what it points at. For example, a tree node with a key and two children is 4 units, and a 1000-character string is 1001.
 
 ### 8.5 Determinism rules
 

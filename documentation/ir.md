@@ -5,7 +5,8 @@ is the self-hosting boundary (plan §0): the fixpoint test of M7 and the
 `almc0`-vs-`almc` differential (ADR-013) are byte comparisons on a file in this format,
 so anything underspecified here is a source of spurious diffs.
 
-Status: skeleton. Sections marked *(Phase 3)* are filled in as lowering is written.
+Status: sections 1–8 are written. Instruction groups marked *(Phase 5)* and *(Phase 6)*
+reserve their opcodes now and are defined when the runtime that gives them meaning is.
 
 Bracketed section numbers point into `language_reference.md`.
 
@@ -26,10 +27,191 @@ A **place** is a tagged reference to one of:
 All parameters are places [7.2]. A non-variable argument materialises a caller
 temporary and passes a place to it.
 
-## 2. Types *(Phase 3)*
+## 2. Types
 
 Name-equivalent [7.1], so a type is an identifier into the type table, not a structure.
 The table is written in first-occurrence order (ADR-008).
+
+Two declared types with identical layout are **different entries**, because [3.5] makes
+them different types and because both the size accounting of [8.4] and the reports of
+[7.5] key on the entry. The entry therefore carries the declaring module and name when
+it has one.
+
+| Entry | Carries | Units [8.4] |
+|---|---|---|
+| `int` | — | 1 |
+| `bool` | — | 1 |
+| `char` | — | 1 |
+| `byte` | — | 1 alone or as a field; ⌈n/8⌉ for an array of `n` |
+| `fixed p s` | precision, scale | ⌈p/18⌉ |
+| `record` | module, fields (name, type, offset) | 1 + Σ fields |
+| `array n t` | length, element | n × size(t) |
+| `ref t`, `tap t` | pointee | 1 |
+| `refarray t`, `taparray t` | element | 1 + n × size(t) for the object |
+| `inbox t`, `mailbox t`, `reply t`, `view t`, `publisher t` | message type | 1 |
+| `task`, `File`, `Listener` | — | 1 |
+| `named m n t` | module, name, underlying | size(t) |
+
+`String` is `refarray char` [3.4] and has no entry of its own.
+
+### 2.1 What the backend needs from an entry
+
+Three things, and no more: its **unit count** for [8.4]; its **layout** — field offsets,
+element stride, and the limb count of a `fixed`; and its **reference slots**, so a frame
+or an object can be walked for release. A `named` entry forwards all three to its
+underlying type: a tag changes what mixes with what [7.4], never a layout.
+
+A unit is one 64-bit word [8.4]. The size table is normative, so a layout that cannot be
+counted by it does not conform — which rules out padding a `byte` array to one byte per
+word, and rules out aligning a `fixed`'s limbs at the decimal point (ADR-007).
+
+### 2.2 The scale and precision limits are stated here, not inherited from a host
+
+[7.4] sets no upper limit on a `fixed`'s precision, and the compiler option
+`--max-digits` (default 1,000,000) is where a real one lives. **Its maximum is
+normative**: 4,294,967,295, one less than 2³².
+
+The reason is not that any implementation wants that number. A scale in `almc0` is held
+in a Rust `u32`; a scale in `almc` is an Alúma `int`, which is a checked 64-bit signed
+value [7.3], because the language has no unsigned 64-bit type. If each compiler capped at
+what its host could hold, `fixed(p, 5000000000)` would compile under one and not the
+other — a difference in accepted programs produced by nothing in the source, and
+invisible to the `almc0`-vs-`almc` differential, which compares the IR of programs that
+*do* compile. The ceiling is memory in any case: at that scale one number needs about
+half a gibibyte of limbs.
+
+## 3. Instructions
+
+Three-address over places. **Every operand is a place** — there are no registers and no
+value stack, so there is no load and no store: an instruction reads its operand places
+and writes its result place. A temporary is an ordinary frame slot, which is what makes
+[7.2]'s aliasing representable: a write through an alias is a write to the place both
+names.
+
+Instructions are grouped below by what they do. A group marked *(Phase 6)* is defined
+when the runtime that gives it meaning is written; its opcodes are reserved now so that
+the serialization does not renumber.
+
+### 3.1 Places
+
+A place computation is an instruction, not an addressing mode, because each carries
+checks that are themselves observable [7.5].
+
+| Instruction | Meaning | Raises |
+|---|---|---|
+| `slot n` | frame slot `n` of the current frame | — |
+| `field p k` | field `k` of the object `p` refers to | `NilReference`, `StaleTap` |
+| `elem p i` | element `i`, after a bounds check | `NilReference`, `StaleTap`, `IndexRange` |
+| `shared m k` | the place of module `m`'s `k`-th `share` value [4.2] | `ReadOnly` on a write |
+
+Read-only is **not** a marking instruction. Whether an object is shared-region or version
+data is a flag in its header, so a write through a reference checks the header and raises
+`ReadOnly` [4.2], [8.12]; only a `share` value's own place is statically known, which is
+what `shared` names.
+
+`field` and `elem` through a **`tap`** charge one step and check the generation [8.4],
+[7.6]; through a `ref` they charge nothing, because a borrow or an owner cannot be stale.
+The two cases are therefore distinct instructions in the serialized form, not one
+instruction with a flag: the step cost has to be visible to the verifier's charge-site
+check without consulting the operand's type.
+
+### 3.2 Data movement
+
+| Instruction | Meaning |
+|---|---|
+| `copy d s` | value copy: `int`, `bool`, `char`, `byte`, `fixed`, record, fixed-length array |
+| `move d s` | owner to owner: transfer, then set `s` to `nil` [7.6] |
+| `taken d s` | take a tap: record `s`'s object and its generation [7.6] |
+| `nil d` | set a reference or tap place to `nil` |
+| `release p` | release the object `p` owns, depth first in field and index order; 1 step per object [8.4] |
+
+`move` and `release` are separate because overwriting a non-`nil` owner does both, in
+that order — release the old object, then move — and the step charges differ.
+
+### 3.3 Arithmetic and comparison
+
+| Instruction | Notes |
+|---|---|
+| `iadd`, `isub`, `imul`, `idiv`, `imod`, `ineg` | checked `int`/`byte`; `div`/`mod` Euclidean [7.3]; free [8.4] |
+| `dadd`, `dsub`, `dmul`, `ddiv` | `fixed`; charged by limb count [8.4] |
+| `dneg` | `fixed` negation; free |
+| `rescale d s k mode?` | the one rounding instruction: `divide`, `rescale`, and the implicit rescale at an assignment [7.4] |
+| `eq`, `lt`, `le` | `gt` and `ge` are `lt`/`le` with the operands swapped; `=` on one type only [7.1] |
+| `same d a b` | `~`: reference or tap identity, true or false only [8.5.3] |
+| `not d s` | `and` and `or` are control flow, not instructions: they short-circuit [7.1] |
+| `bytecheck p` | the range check that makes `byte` assignment raise rather than wrap [7.3] |
+
+There is **no** `imul`-with-wrap and no unchecked form of anything. `Overflow` and
+`LostPrecision` are raised where [7.5] says.
+
+### 3.4 Allocation
+
+| Instruction | Raises |
+|---|---|
+| `new d t` | `OutOfMemory` |
+| `newarray d t n` | `NegativeSize`, `OutOfMemory` |
+
+Both charge the copy price of what they create [8.4] and add its units to the running
+live-size count [8.5.1].
+
+### 3.5 Control
+
+| Instruction | Meaning |
+|---|---|
+| `br L` | unconditional |
+| `brif p L1 L2` | on a `bool` place |
+| `call d? f args` | a named procedure; 1 step to enter [8.4] |
+| `callp d? p args` | through a procedure parameter [7.2]; same cost |
+| `ret p?` | leaves the frame, running deferred calls first [5.1] |
+
+`exit`, `next`, `if` and `while` are all `br` and `brif`; the language has no `goto` and
+no `case`, so every branch target is a block of the procedure being lowered.
+
+### 3.6 Exceptions (ADR-006)
+
+| Instruction | Meaning |
+|---|---|
+| `tryenter r` | open region `r`, whose handler table the procedure carries |
+| `tryleave r` | close it on the normal path |
+| `raise e` | raise a named exception; captures the report record first (§6.3) |
+| `reraise` | bare `raise` in a handler: keeps the original record [5.1], amendment A-003 |
+| `status d` | read the pending-exception status, which is how a call returns a failure |
+
+No `invoke`, no landing pads, no personality routine: [8.4] charges one step per unwound
+frame, which a foreign unwinder cannot count, and [5.1]'s `defer` ordering becomes
+ordinary control flow.
+
+### 3.7 Deferred calls
+
+| Instruction | Meaning |
+|---|---|
+| `deferrec r f args` | build record `r`: a closed list of places and pre-evaluated temporaries, not a closure [1] |
+
+One record per `defer` statement bounds the frame [5.1]. The records run in reverse order
+on return, on fallthrough and on an exception, and a raising deferred call replaces the
+outgoing exception.
+
+### 3.8 Accounting
+
+| Instruction | Meaning |
+|---|---|
+| `charge n` | a constant number of steps, one site per event (ADR-005) |
+| `chargedyn k p` | a cost known only at run time: a copy price, or a limb count |
+| `safepoint` | a yield point: the budget is tested here |
+
+Never coalesced. Folding a block's charges into one subtraction moves the yield point,
+which moves the round a following `send` lands in — so the charges are part of the
+program's observable behaviour and not an implementation detail.
+
+### 3.9 Tasks, links, replies and views *(Phase 6)*
+
+Reserved: `spawn`, `send`, `receive`, `sync`, `await`, `awaitend`, `cancel`, `disown`,
+`ended`, `failed`, `closing`, `link`, `replyto`, `answer`, `publish`, `newview`,
+`latest`, `version`, `awaitchange`, `round`.
+
+### 3.10 Input and output *(Phase 5)*
+
+Reserved: the `File`, `Listener` and `Net` operations of [9.2], [9.3] and [9.7].
 
 ## 3. Instructions *(Phase 3)*
 
@@ -41,8 +223,11 @@ construction.
 ## 4. Frames and slot maps
 
 Every procedure declares a frame: the number of slots, and a **slot map** marking which
-slots hold references. The collector walks the frame list and reads the slot maps
-(ADR-004); the verifier checks that the map covers every slot the body uses.
+slots hold references. There is no collector to walk it (ADR-004). The slot map is read
+for two other things: **releasing** a frame's owners on every exit path, in slot order,
+and **counting** the frame's storage into the running live size of [8.5.1]. The frame
+list itself supplies the `called from:` chain of a report (§6.3). The verifier checks
+that the map covers every slot the body uses.
 
 ## 5. Charge sites
 
