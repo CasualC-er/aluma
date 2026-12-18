@@ -1,0 +1,57 @@
+# [7.2] parameters and calls, [5] the statement rules, [9.1] the entry point.
+
+proc plain()
+begin
+end;
+
+proc gives(): int
+begin
+  return 1;
+end;
+
+proc takes(a: int, b: bool)
+begin
+end;
+
+proc less(a: int, b: int): bool
+begin
+  return a < b;
+end;
+
+proc sorter(cmp: proc(int, int): bool)
+begin
+end;
+
+proc wrong(a: int): bool
+begin
+  return true;
+end;
+
+proc start()
+  var n: int;
+  var f: bool;
+begin
+  # Count and type are both exact for a variable argument.
+  takes(n);  #!error: takes 2 arguments
+  takes(f, f);  #!error: must match exactly
+  takes(n, f);
+
+  # A result is never discarded by accident, and `void` needs one to discard.
+  gives();  #!error: write `void`
+  void gives();
+  void plain();  #!error: nothing for `void` to discard
+  n := plain();  #!error: is a statement and not an expression
+
+  # A procedure argument is a name, and the signature must match exactly.
+  sorter(less);
+  sorter(wrong);  #!error: match exactly
+  sorter(n);  #!error: name of a procedure
+
+  # `exit` and `next` need a loop; `defer` may not be in one.
+  exit;  #!error: `exit` is only allowed inside a `while`
+  next;  #!error: `next` is only allowed inside a `while`
+  while f do
+    defer plain();  #!error: cannot appear inside a `while`
+  end;
+  defer plain();
+end;

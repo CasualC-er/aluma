@@ -1,0 +1,33 @@
+# [4.4]: each argument must fit its parameter, and a polymorphic built-in cannot be
+# given as one. The arity and the resolution of argument names are earlier-stage errors,
+# pinned by `resolve.rs`'s tests: a test cannot mix the two, because the driver stops
+# after a stage that reported anything.
+
+const Ten is 10;
+
+proc cmp(a: int, b: int): bool
+begin
+  return a < b;
+end;
+
+proc wrongShape(a: int): bool
+begin
+  return true;
+end;
+
+# Same arity and same result, but the parameter types are not the given `A`.
+proc wrongType(a: bool, b: bool): bool
+begin
+  return true;
+end;
+
+import Good is Pair(int, Ten, cmp);
+import BadProc is Pair(int, Ten, wrongShape);  #!error: does not have the declared signature
+import WrongType is Pair(int, Ten, wrongType);  #!error: does not have the declared signature
+import Builtin is Pair(int, Ten, min);  #!error: cannot be given as generic arguments
+
+proc start()
+  var n: int;
+begin
+  n := Good::size();
+end;

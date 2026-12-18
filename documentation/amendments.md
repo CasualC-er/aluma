@@ -8,11 +8,24 @@ than drifting to match the code.
 
 An entry here is **not** a licence to diverge. It is a record that a divergence exists.
 
+Four defects found in the memory model are *not* recorded here, because they were not
+ambiguities: the reference was wrong, and it has been corrected. They were the live-size
+definition by reachability, uncounted frames, `fixed` intermediates priced in steps but
+not in units, and the absence of any limit on the number of tasks. The corrections are
+[1] goal 2, [3.2], [3.3], [3.5], [7.2], [7.3], [7.5], [7.6], [8.1], [8.2], [8.4], [8.5],
+[8.9], [8.12], [9.3], [10] and [12] in the reference, with the reasoning in ADR-004,
+ADR-015 and ADR-016. A-007 below records the one part of that work that *is* a divergence
+from a rule the reference still states elsewhere.
+
 | # | Subject | Status |
 |---|---|---|
 | A-001 | Hexadecimal digits in a `fixed` literal | decided |
 | A-002 | `--seed` is not fixed at compile time | decided |
 | A-003 | Which raise point a bare re-`raise` reports | decided |
+| A-004 | A procedure call is not a constant expression | decided |
+| A-005 | Assignment compatibility of a named type | decided |
+| A-006 | `_` keeps the tag of a named number type | decided |
+| A-007 | `tap` is a weak reference, which [8.5.4] forbade | decided |
 
 ---
 
@@ -106,3 +119,177 @@ original raise point and chain.
 
 **Implemented in.** `documentation/ir.md` §6.3, ADR-006. Phase 3 lowering and Phase 4
 report formatting.
+
+---
+
+## A-004 — A procedure call is not a constant expression
+
+**Where.** [4] ("Constants are compile-time constant expressions"), the grammar of [10],
+and the three places that require a constant *argument*: `strFixed(s, k)` [9.2],
+`divide(a, b, k)` and `rescale(x, k)` [7.4], and `power`'s exponent [9.5].
+
+**The gap.** The grammar puts calls inside `expr`, so `const Limit is power(2, 10);`
+parses. [4] says a constant is a "compile-time constant expression" without saying
+whether a call is one. The three requirements above are about arguments being constant,
+not about calls folding, so nothing settles it either way.
+
+**Decision.** A procedure call is **not** a constant expression. Every call in a
+constant position is a compile error, including a call of a library procedure whose
+arguments are all constants.
+
+**Why.** A constant must be determined by the program text alone. If a call could
+appear, a constant's value would come from *executing* something — the library's
+semantics, or a user procedure's body — and the compiler would have to agree with the
+runtime about that execution to agree about the constant. Two consequences follow, and
+both are worse than the inconvenience this rule causes:
+
+- A constant would depend on run-time behaviour to be known at compile time, which is
+  the opposite of what "compile-time constant" means. Sizes [4] and the `p` and `s` of
+  a `fixed` type [7.4] are constants precisely so that a type is fixed by the source.
+- `almc` and `almc0` are compared on byte-identical IR (ADR-013.1), so any folding rule
+  is a rule both must implement identically. A folding rule that reaches into the
+  library makes the IR depend on two implementations of the library agreeing, which is
+  a far larger surface than the front end the differential is meant to cover.
+
+**What it costs.** `type Buf is array [power(2, 10)] of int;` must be written with a
+named constant: `const Size is 1024; type Buf is array [Size] of int;`. No example in
+the reference, the guide or the style guide puts a call in a constant — the only two
+constant declarations in all three documents are `const Size is 100;` and
+`const Keep is 64;` — so nothing existing is affected.
+
+**The direction is deliberate.** Permitting more folding later breaks no program that
+can be written today; retracting permission would break every program that relied on
+it. If a case for folding a named set of pure built-ins ever arises, it is an amendment
+of its own with that set written out.
+
+**Consequence for the reference.** [4] should say that a constant expression is built
+from literals, named constants, enumeration names and operators, and that it contains no
+calls.
+
+**Implemented in.** `almc0::consts` rejects every call, naming the rule.
+
+---
+
+## A-005 — Assignment compatibility of a named type
+
+**Where.** [3.5] ("Type compatibility is by name: two types are the same only if they
+are the same declared type"), the tag rules of [7.4], `type String is ref array of
+char;` [3.4], and the `concat` example of [11].
+
+**The gap.** [3.5], read literally, makes a value assignable to a variable only when
+the two types are the same declared type. The reference's own `concat` example then does
+not compile:
+
+```
+proc concat(a: String, b: String): String
+  var r: String;
+begin
+  r := new(array of char, len(a) + len(b));
+```
+
+`r` has the declared type `String`; `new(array of char, n)` has no declared type at all.
+The same holds for every string the library builds. Meanwhile [7.4] settles the *number*
+case in so many words — "an untagged value, or a value with the same tag, can be
+assigned to a variable of the named type ... A tagged value cannot be assigned to a
+variable with a different tag" — and says nothing about reference types, because tags
+are defined only for `int` and `fixed` (QUESTIONS §6).
+
+So the reference answers the question for numbers, contradicts itself for everything
+else, and the two answers are the same answer written for different types.
+
+**Decision.** One rule, for every type. A value may be assigned to a variable when:
+
+1. their underlying types match — what the type is declared *as*, following every
+   `type X is Y;` to the end; and
+2. if the value's type carries a declared name, it is the variable's declared name.
+
+An unnamed value therefore goes into a variable of a named type, and back out again;
+two different declared names never mix, whatever they are declared as.
+
+**Why.** It is [7.4]'s tag rule with the word "number" removed, and it is the only
+reading under which the reference's own example compiles while `Dollars` and `Euros`
+stay apart. The alternatives both fail on something the reference states: requiring the
+same declared type rejects `concat`, and comparing only underlying types makes
+`total := fare;` legal, which [11] says is an error.
+
+**What it costs.** `type Handle is ref Node;` and `type Other is ref Node;` do not
+interchange, exactly as `Dollars` and `Euros` do not. That is the point of writing two
+names rather than one.
+
+**Consequence for the reference.** [3.5] should state this rule once, for all types,
+and [7.4] can then introduce tags as its arithmetic half — which is what tags are: the
+same name-matching rule applied to operands rather than to assignment.
+
+**Implemented in.** `almc0::check`'s `assign`, over `almc0::types::named_id`. Pinned by
+`tests/conformance/check-assignment-and-tags` and by
+`check.rs::two_declared_types_with_one_underlying_type_do_not_mix` and
+`::an_unnamed_value_goes_into_a_variable_of_a_named_type`.
+
+---
+
+## A-006 — `_` keeps the tag of a named number type
+
+**Where.** [7.4]'s tag rules, and [2], where `_` is negation.
+
+**The gap.** [7.4] gives `+`, `-` and the comparisons the tag rules, and then: "Every
+other operation (`*`, `/`, `div`, `mod`, `divide`, `rescale`, `floor` and so on) accepts
+any tags and gives an untagged result." `_` is named in neither list. Taken literally,
+"every other operation" includes it, and `_price` is untagged.
+
+**Decision.** `_` keeps the tag. `_price` is a `Dollars`.
+
+**Why.** The literal reading silently defeats the check tags exist for. An untagged
+value mixes with any tag, so if `_` untagged its operand then
+
+```
+fare := _price;        # Euros := negated Dollars
+total := price + _fare;
+```
+
+would both compile, and a program could launder a tag through a double negation. The
+purpose on record is "it catches adding euros to dollars without building a units
+system" (`justification.md` §3), and only this reading serves it.
+
+Negation is also the one operation that cannot change what a value *is*: it changes the
+sign. `_x` is `0 - x`, and `-` keeps the tag, so the two spellings of one operation
+should not disagree.
+
+**What it costs.** A program that wants an untagged negation writes `x * _1`, since `*`
+gives an untagged result.
+
+**Consequence for the reference.** [7.4] should name `_` alongside `+` and `-` as an
+operation that keeps a tag, and the "every other operation" list should say that it
+covers the binary operations and the built-in procedures.
+
+**Implemented in.** `almc0::check`'s `Negate` arm. Pinned by
+`check.rs::negation_keeps_the_tag` and by
+`tests/conformance/check-assignment-and-tags`.
+
+---
+
+## A-007 — `tap` is a weak reference, which [8.5.4] forbade
+
+**Where.** [8.5] rule 4, against [7.6].
+
+**The conflict.** Rule 4, "No collector hooks", read: "There are no finalizers, no weak
+references, and no queries of heap size or collection state." A `tap` is a reference that
+does not keep its object alive, which is what a weak reference is. The rule and the new
+[7.6] cannot both stand as written.
+
+**The decision.** Rule 4 keeps its purpose and loses that clause. What the rule was
+protecting is the *determinism* of the heap, not the absence of non-owning references:
+a finalizer runs user code at a time the collector picks, and a heap-size query reports
+collector state, so both make timing observable. A tap does neither. Whether a tap is
+stale is decided by its owner's release, which [7.6] fixes at a point in the program
+text, so the answer is the same in every implementation and every run.
+
+**Why not another name for it.** Calling a tap something other than a weak reference
+would be word-play. The honest statement is that the language now has one, that it is
+deterministic, and that the three things rule 4 actually excluded — finalizers,
+destructors, heap queries — are still excluded.
+
+**What it costs.** A reader who knows rule 4 from the first specification has to be told
+it changed. [8.5.4] now says so in its own text.
+
+**Implemented in.** The rewritten [8.5] rule 4, and [7.6]'s tap paragraph. Nothing in
+`almc0` yet; the checker work is the Phase 2 tap rules.

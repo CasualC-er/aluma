@@ -14,7 +14,7 @@ Status of the reasons: they come from the design discussions. They are arguments
 3. Live multiuser servers.
 4. Deterministic lockstep simulation.
 
-**Non-goals:** floating point, GPU work, neural-network training, low-latency trading, systems programming.
+**Non-goals:** floating point, GPU work, neural-network training, low-latency trading, operating-system and driver work. The language's own runtime is written in Alúma above a small floor of system calls, so ownership (7.6) has to serve a collector-free runtime as well as application code; what stays out is hardware access, not control over memory.
 
 **Why it matters:** most disputed choices were settled by asking which priority they serve. Exact decimals, strict run-time checks and deterministic concurrency come from (1) and (2). Tasks with private heaps and views come from (3) and (4). Anything that would need raw speed, hardware access or approximate arithmetic was left out instead of half-supported.
 
@@ -57,6 +57,8 @@ The name Alúma and the extension `.alm` were chosen by the language's author.
 |---|---|---|
 | Name equivalence (compatibility by name) | Two types with the same shape but different names are different on purpose. | More conversion code. |
 | Every `ref` is nullable; zero values everywhere | No uninitialised memory, and nothing undefined. `NilReference` is a checked failure. | Null checks are runtime, not static. |
+| Ownership with moves, borrowed parameters and `tap` | A collector cannot be written in Alúma, and reachability made the memory limit depend on codegen. Ownership makes live size a running count and release a point in the text. | The programmer decides who owns what, and a graph needs taps. |
+| A stale `tap` is `StaleTap`, not undefined | A dead target is a real event in a simulation, and the model should report it rather than resurrect it. | One compare per tap dereference, charged as a step. |
 | Parameters by reference, no value parameters | One rule. Large records are not copied. | Callers can be surprised by changes; the guide advises copying before walking a structure. |
 | Aliased arguments mean true aliasing, in program order | Added late. "Unspecified" was a hole in the determinism claim: the same program could differ between implementations. By-reference already means shared storage, so program order costs nothing to define. | An implementation cannot keep an aliased parameter in a register. |
 | Procedures are second-class: passed as arguments, never stored or returned | Keeps the call graph visible and avoids closures and captured state. | Callbacks need explicit data parameters. |
@@ -84,7 +86,7 @@ The name Alúma and the extension `.alm` were chosen by the language's author.
 - *No shared mutable state.* Data races are impossible by construction.
 - *Rounds.* All tasks run, then the round boundary applies messages, publishes, endings and outside events in a fixed order. The same program with the same recorded outside events gives the same run.
 - *Copy-only.* A message is a deep copy. Cost is charged: one step per object plus one per 16 units. The constants are guesses, to be set from measurement.
-- *Step budget and memory limit in abstract units.* The same program has the same budgets everywhere. Real memory is bounded by the sum of the task limits.
+- *Step budget and memory limit in units of one 64-bit word.* The same program has the same budgets everywhere. Real memory is bounded by `--total-memory`, and the number of tasks by `--tasks`; without those two the per-task limits bounded nothing, because nothing bounded how many tasks there were.
 - *Outside events* (input, clock, seed, network, file results, signals, timer expiry) take effect at boundaries and are recorded with their round. A log is enough to replay.
 
 **Alternatives rejected:**
@@ -109,7 +111,7 @@ The name Alúma and the extension `.alm` were chosen by the language's author.
 
 **Why links are only passed at `spawn`:** every holder of a link to Y is then numbered after Y and descends from Y's parent. Waits go only to higher task numbers (invariant W), so no cycle of waits can exist. The ending procedure's termination argument rests on this. Two tasks therefore cannot hold links to each other.
 
-**What this costs:** no unsolicited push, and no mutual links. The language gives three answers: replies for requests, multi-part replies for answers in parts, and views for state that others read. The remaining need, a lossy notification to tasks that do not depend on the sender, is deferred as "taps" (item 6).
+**What this costs:** no unsolicited push, and no mutual links. The language gives three answers: replies for requests, multi-part replies for answers in parts, and views for state that others read. The remaining need, a lossy notification to tasks that do not depend on the sender, is deferred as lossy push (item 6).
 
 **Why replies are not links:** a reply makes no wait. `answer` is a non-blocking send. So replies can go both ways between two tasks without touching invariant W.
 
@@ -168,7 +170,7 @@ From section 12 of the reference, plus items raised in review:
 
 - **Recording format.** The reference specifies which events are recorded and that each carries its round. It does not specify a byte or text layout, a header, per-event schemas, an ordering rule within a round, or divergence handling. Open question: leave it implementation-defined, or make it normative so logs can move between implementations.
 - **Standard collections, character classification, shell interop, more file operations.**
-- **Program-level signal handling and timer messages; taps (lossy push); views inside published graphs; regions for published data; TLS, datagrams and `select`; worker pools that receive connections.**
+- **Program-level signal handling and timer messages; lossy push; views inside published graphs; regions for published data; TLS, datagrams and `select`; worker pools that receive connections.**
 - **Checkpoint and restore**, and groups without a global barrier. Feasible given private heaps and copy-only messages, and tied to the recording-format question.
 - **Typed enumerations.** Enumerations are plain `int` constants, so a wrong constant in a `kind` field fails silently. Typing them is a separate decision.
 - **Constants to be measured:** the copy price, `--grace` (100), `--grace-time` (5000 ms), `--socket-buffer` (65,536), `--handles` (1024).

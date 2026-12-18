@@ -1,0 +1,229 @@
+# Conformance matrix
+
+Every numbered rule of `documentation/language_reference.md` and the test or tests that
+pin it. The plan makes this a Phase 0 deliverable and a Phase 8 CI gate (ADR-013.4),
+for one reason: with no interpreter, a codegen or semantic bug surfaces only as a wrong
+answer, so coverage *is* the safety net. A rule with no test is not implemented, however
+much code appears to implement it.
+
+**How to use it.** Implementing a rule means adding its row here with the test that
+pins it. A row with no test is a rule the compiler may get wrong silently. The matrix
+is checked in CI from Phase 8; until then it is checked by hand at the end of each
+phase.
+
+Status values: `tested` (a test pins it), `partial` (some cases pinned), `todo`.
+
+A row naming a directory under `tests/conformance/` is a test the compiler binary is
+actually run against, end to end, by `src/almc0/tests/conformance.rs`. A row naming a
+Rust test is a unit test of a component. Both count, but only the first kind proves the
+diagnostic a user sees.
+
+Where a test lives:
+
+| Place | Holds |
+|---|---|
+| `tests/docs/` | extracted from the documents; see `INVENTORY.md` |
+| `tests/conformance/` | hand-written, one per rule the documents do not reach |
+| `src/*/src/**.rs` `#[cfg(test)]` | unit tests of a component against the spec text |
+| `src/almc0/tests/` | whole-corpus integration tests |
+
+---
+
+## The errors the specification names explicitly
+
+These are the sentences in the reference that say "is a compile error" or "is an error".
+They are the floor, not the whole list: most rules are stated as "must", "cannot" or
+"only", and each of those is an error too. The Phase 2 and Phase 8 sections of `TODO.md`
+enumerate those, and rows are added here as each is implemented.
+
+| § | Rule | Test | Status |
+|---|---|---|---|
+| [2] | a literal larger than the largest `int`, except `9223372036854775808` / `0x8000000000000000` under `_` | `lex.rs::the_over_max_rule_and_its_two_spellings`, `parse.rs::the_over_max_literal_is_legal_only_under_underscore`, `tests/conformance/lex-over-max-literal` | tested |
+| [2] | any escape outside `\n \t \r \0 \\ \' \" \u{h}` | `lex.rs::the_escape_set_is_exactly_the_one_in_the_spec`, `tests/conformance/lex-escape-set` | tested |
+| [2] | a literal cannot contain a raw line break | `lex.rs::a_literal_cannot_hold_a_raw_line_break` | tested |
+| [2] | a char literal denotes exactly one code point | `lex.rs::a_char_literal_is_exactly_one_code_point` | tested |
+| [2] | a `fixed` literal is decimal (amendment A-001) | `lex.rs::a_fixed_literal_is_decimal_only` | tested |
+| [4.1] | `import` lines come before the other declarations | `parse.rs::generic_lines_come_first_and_imports_next` | partial |
+| [4.1] | using a library name before the declaration that hides it | — | todo |
+| [4.1] | `private` on anything other than the declarations it may prefix | — | todo |
+| [4.3] | a type group cannot contain a cycle of containment by value; an alias loop | — | todo |
+| [4.4] | instantiations nest at most 32 deep | — | todo |
+| [5] | calling a function as a plain statement; `void` on a procedure with no result | — | todo |
+| [7.4] | `/` with two `int` operands | `check.rs::slash_on_two_ints_is_rejected_in_an_expression`, `tests/conformance/check-number-rules` | tested |
+| [7.4] | two different tags in `+`, `-` or a comparison | `check.rs::two_different_tags_do_not_mix_under_plus_or_minus`, `check.rs::the_comparisons_take_the_tag_rule_too`, `tests/conformance/check-assignment-and-tags` | tested |
+| [10] | relations do not chain | `parse.rs::relations_do_not_chain`, `tests/conformance/parse-relations-do-not-chain` | tested |
+| [10] | every other shape of syntax error | `parse.rs::a_negative_test_for_each_shape_of_syntax_error` | partial |
+
+## Lexical structure [2]
+
+| Rule | Test | Status |
+|---|---|---|
+| identifiers are ASCII, case-sensitive, no underscores | `lex.rs::identifiers_are_ascii_and_hold_no_underscore` | tested |
+| the 52 reserved words | `token.rs::the_keyword_table_is_the_one_in_the_specification` | tested |
+| `#` to end of line, not inside a literal | `lex.rs::comments_run_to_the_end_of_the_line` | tested |
+| integer literals, decimal and `0x` | `lex.rs::integer_literals_decimal_and_hex` | tested |
+| `fixed` literal scale is the digits after `v` | `lex.rs::fixed_literals_keep_their_digits_and_scale` | tested |
+| `\u{h}`: one to six digits, a valid code point | `lex.rs::unicode_escapes` | tested |
+| the glyph table, and the absence of a not-equal glyph | `token.rs::the_glyph_table_holds_what_the_specification_lists`, `lex.rs::there_is_no_not_equal_glyph` | tested |
+| char literals: the rules have no cover in the extracted corpus | `lex.rs` unit tests only — see README | partial |
+
+## Grammar [10]
+
+| Rule | Test | Status |
+|---|---|---|
+| every declaration form | `parse.rs::the_declaration_forms_of_section_four` | tested |
+| `also` and `private` prefixes | `parse.rs::also_and_private_prefix_a_declaration` | tested |
+| every type form | `parse.rs::every_type_of_section_three` | tested |
+| every statement form | `parse.rs::every_statement_of_section_five` | tested |
+| precedence levels 1–8 | `parse.rs::precedence_follows_the_levels_of_section_six` | tested |
+| `not` binds looser than the comparisons | `parse.rs::not_binds_looser_than_a_comparison` | tested |
+| selectors on a call result | `parse.rs::selectors_are_allowed_on_a_call_result` | tested |
+| `garg` is a type or an expression | `parse.rs::a_generic_argument_may_be_a_type_or_an_expression` | tested |
+| the whole grammar, over the documents' examples | `src/almc0/tests/parse_corpus.rs` | tested |
+
+## Modules and visibility [4.1] — Phase 2
+
+| Rule | Test | Status |
+|---|---|---|
+| a module is its file name without the extension, an identifier that is not a keyword | `load.rs::what_may_be_a_module_name` | tested |
+| `A` is `A.alm`, searched on `--path`, first match wins | `load.rs::the_first_directory_on_the_path_wins` | tested |
+| `--path` defaults to the main module's directory [8.9] | `load.rs::the_path_defaults_to_the_main_modules_directory` | tested |
+| the implementation's modules are searched after the path | `load.rs::an_implementation_module_needs_no_file` | tested |
+| a program's own `Net.alm` takes the implementation's place | `load.rs::a_programs_own_net_takes_the_implementations_place` | tested |
+| the program is the main module and everything it imports, transitively | `load.rs::a_module_imports_come_before_it`, `load.rs::a_diamond_loads_the_shared_module_once` | tested |
+| an instance import loads the generic module [4.4] | `load.rs::an_instance_import_loads_the_generic_module` | tested |
+| a module cannot import itself | `load.rs::a_module_cannot_import_itself`, `tests/conformance/load-self-import` | tested |
+| the imports must not form a cycle, and the error names the cycle | `load.rs::a_cycle_is_reported_naming_the_cycle`, `tests/conformance/load-import-cycle` | tested |
+| a module that is not on the path | `load.rs::a_missing_module_names_no_directory`, `tests/conformance/load-missing-module` | tested |
+| only the main module may declare `start` | `load.rs::only_the_main_module_may_declare_start`, `tests/conformance/load-start-outside-main` | tested |
+| the main module must declare `start`, in one of the four forms [9.1] | — | todo |
+| imports are not transitive | `resolve.rs::imports_are_not_transitive`, `tests/conformance/resolve-imports-not-transitive` | tested |
+| one flat namespace per module | `resolve.rs::a_module_has_one_namespace` | tested |
+| an imported module's name occupies the namespace | `resolve.rs::an_imported_module_name_occupies_the_namespace` | tested |
+| two modules may declare the same name | `resolve.rs::two_modules_may_declare_the_same_name` | tested |
+| `std` is imported automatically, unqualified or qualified | `resolve.rs::the_library_is_in_scope_unqualified_and_qualified` | tested |
+| a top-level declaration hides a library name; `std::name` still reaches it | `resolve.rs::a_declaration_hides_a_library_name_but_std_still_reaches_it` | tested |
+| a use before the hiding declaration is an error, not the library name | `resolve.rs::using_a_hidden_library_name_before_its_declaration_is_an_error`, `tests/conformance/resolve-use-before-declaration` | tested |
+| the unhidable names, for declarations, parameters and locals | `resolve.rs::an_unhidable_library_name_cannot_be_declared_or_shadowed`, `library.rs::the_unhidable_list_is_the_one_in_the_spec`, `tests/conformance/resolve-unhidable-library-name` | tested |
+| `std` cannot be declared [2] | `resolve.rs::std_cannot_be_declared` | tested |
+| `private` on a declaration, across modules | `resolve.rs::a_private_name_cannot_be_used_from_another_module`, `tests/conformance/resolve-private-across-modules` | tested |
+| `private` record fields, and private types in visible signatures | — | todo (needs the type graph) |
+| qualification has one level only: no `A::B::c` | the grammar admits only one level; `parse.rs` | tested |
+| declaration before use, and `also` groups [4.3] | `resolve.rs::a_group_lets_its_members_name_each_other`, `resolve.rs::without_also_a_forward_reference_is_an_error`, `resolve.rs::also_cannot_come_first_or_follow_the_wrong_kind`, `tests/conformance/resolve-also-group-rules` | tested |
+| a name must denote the right kind of thing | `resolve.rs::a_name_must_denote_the_right_kind_of_thing` | tested |
+| the library's names and kinds [9] | `library.rs` tests | tested |
+
+## Constants and arithmetic [4], [7.3], [7.4] — Phase 2
+
+| Rule | Test | Status |
+|---|---|---|
+| `fixed` is exact, unbounded in intermediates | `decimal.rs::precision_is_unbounded` | tested |
+| add and subtract take the larger scale; multiply adds them | `decimal.rs::addition_and_subtraction_take_the_larger_scale`, `decimal.rs::multiplication_adds_the_scales`, `consts.rs::fixed_arithmetic_follows_the_scale_rules` | tested |
+| comparison is by value, so `1v5 = 1v50` | `decimal.rs::comparison_is_by_value_not_by_scale` | tested |
+| division gives the sum of the scales | `decimal.rs::the_worked_examples_of_section_seven_four` | tested |
+| the six rounding modes | `decimal.rs::every_rounding_mode_of_section_seven_four` | tested |
+| `rescale` fills zeros when `k` is larger | `decimal.rs::rescaling_upward_fills_in_zeros_and_loses_nothing` | tested |
+| the number text rules of [9.2] | `decimal.rs::the_number_text_rules_of_nine_two` | tested |
+| `int` arithmetic is checked; overflow is an error | `consts.rs::integer_arithmetic_is_checked` | tested |
+| `div` and `mod` are Euclidean | `consts.rs::div_and_mod_are_euclidean`, `consts.rs::euclidean_handles_the_min_int_case` | tested |
+| `/` with two `int` operands is a compile error | `consts.rs::slash_on_two_ints_is_a_compile_error` | tested |
+| a zero divisor | `consts.rs::div_and_mod_are_euclidean`, `decimal.rs::a_zero_divisor_is_reported_rather_than_panicking` | tested |
+| `enum A, B, C` declares the ints 0, 1, 2 | `consts.rs::a_constant_may_name_an_earlier_constant_or_an_enum_name` | tested |
+| a constant may name an earlier constant, including another module's | `consts.rs::a_constant_of_another_module` | tested |
+| a constant expression contains no calls (amendment A-004) | `consts.rs::what_is_not_a_constant`, `tests/conformance/consts-no-calls` | tested |
+| the `rounded` assignment rules, and single rounding | — | todo |
+| a value fits a `fixed(p, s)`'s integer part | `decimal.rs::digit_counts_are_what_an_assignment_checks` | tested |
+
+## Types [3.3], [3.5], [4.3], [7.1], [7.4] — Phase 2
+
+| Rule | Test | Status |
+|---|---|---|
+| type identity is by name; every `record` is its own type | `types.rs::type_identity_is_by_name` | tested |
+| two spellings of a predefined or constructed type are one type | `types.rs::a_constructed_type_is_interned_so_two_spellings_are_one_type` | tested |
+| a named number type carries its name as a tag | `types.rs::a_named_number_type_carries_a_tag` | tested |
+| zero values [3.3] | `types.rs::zero_values_follow_section_three_three` | tested |
+| `=` only on reference-free values [7.1] | `types.rs::equality_is_defined_only_on_reference_free_values` | tested |
+| `~` only on references, mailboxes and views [7.1] | `types.rs::identity_is_defined_only_on_references_mailboxes_and_views` | tested |
+| `fixed(p, s)`: p >= 1 and 0 <= s <= p | `types.rs::the_fixed_precision_and_scale_rules`, `tests/conformance/types-fixed-scale-bounds` | tested |
+| `tap R` and `tap array of T` exist and are distinct from `ref` [3.2, 7.6] | `parse.rs::every_type_of_section_three`, `tests/conformance/check-ownership-and-taps` | tested |
+| taking a tap: `ref R` to `tap R` is accepted [7.6] | `check.rs::a_tap_is_taken_by_assigning_an_owning_reference_to_it`, `tests/conformance/check-ownership-and-taps` | tested |
+| a tap cannot become an owner [7.6] | `check.rs::a_tap_cannot_become_an_owner`, `tests/conformance/check-ownership-and-taps` | tested |
+| a tap reaches fields, elements and `~` as a borrow does [7.1, 7.6] | `check.rs::a_tap_reaches_fields_elements_and_identity`, `tests/conformance/check-ownership-and-taps` | tested |
+| `byte` is 0 to 255 and mixes with `int` [7.3] | `check.rs::a_byte_is_a_number_that_mixes_with_int`, `tests/conformance/check-ownership-and-taps` | tested |
+| a move empties its source; overwriting an owner releases first [7.6] | — | todo |
+| the two borrow clauses: no storing a `ref` parameter, no returning it [7.2, 7.6] | — | todo |
+| a `byte` out of range on assignment raises `Overflow` [7.3] | — | todo |
+| a `tap` is rejected in a message, published or shared type [8.2, 8.12, 4.2] | — | todo |
+| `--tasks` and `--total-memory` are checked at the numbering boundary [8.1, 8.9] | — | todo |
+| an array length is a constant | `types.rs::an_array_length_comes_from_a_constant` | tested |
+| a record cannot declare one field twice | `types.rs::a_record_cannot_declare_one_field_twice` | tested |
+| no by-value containment cycle; the error names the cycle [4.3] | `types.rs::a_containment_cycle_by_value_is_an_error_naming_the_cycle`, `types.rs::a_type_that_holds_itself_by_value_is_an_error`, `tests/conformance/types-containment-cycle` | tested |
+| no alias loop [4.3] | `types.rs::an_alias_loop_is_an_error`, `tests/conformance/types-alias-loop` | tested |
+| a cycle through `ref` is allowed | `types.rs::a_cycle_through_ref_is_allowed` | tested |
+| the library's types [9] | `types.rs::the_library_types_resolve` | tested |
+| a generic type parameter is opaque [4.4] | `types.rs::a_generic_type_parameter_is_opaque` | tested |
+| the predefined exceptions are in scope everywhere [7.5] | `library.rs::the_predefined_exceptions_are_in_scope`, `resolve.rs::an_exception_is_not_a_value_and_a_value_is_not_an_exception` | tested |
+| named number types' tag rules in expressions | — | todo |
+
+## Expressions [6], [7.1], [10] — Phase 2
+
+| Rule | Test | Status |
+|---|---|---|
+| a field must exist on the record, and a `ref` is followed | `check.rs::a_field_must_exist_on_the_record`, `check.rs::a_ref_is_followed_to_select_a_field` | tested |
+| only a record has fields; only an array is indexed | `check.rs::only_a_record_has_fields_and_only_an_array_is_indexed`, `check.rs::indexing_gives_the_element_type` | tested |
+| a private field is reachable only in its declaring module [4.1] | `check.rs::a_private_field_is_reachable_only_in_its_own_module`, `check.rs::a_visible_field_of_another_modules_record_is_fine`, `tests/conformance/check-private-field` | tested |
+| `=` only where [7.1] defines it, and on one type [3.5] | `check.rs::equality_is_rejected_where_the_spec_forbids_it`, `check.rs::equality_is_allowed_on_reference_free_values`, `check.rs::equality_needs_two_values_of_one_type`, `tests/conformance/check-equality-and-identity` | tested |
+| `~` only on references, mailboxes and views [7.1] | `check.rs::identity_is_rejected_where_the_spec_forbids_it`, `check.rs::identity_is_allowed_on_references_mailboxes_and_views`, `tests/conformance/check-equality-and-identity` | tested |
+| `and`, `or`, `not` and the conditions of `if` and `while` are `bool` | `check.rs::a_condition_must_be_a_bool`, `check.rs::a_bool_condition_is_accepted_in_every_form` | tested |
+| a private type may appear in a visible signature [4.1] | `check.rs::a_private_type_may_appear_in_a_visible_signature`, `tests/conformance/check-private-type-in-signature` | tested |
+| the scale rules of `+ - * /` and `int` as scale 0 [7.4] | `check.rs::the_scale_rules_of_section_seven_four`, `tests/conformance/check-number-rules` | tested |
+| `/` on two `int`s is an error, in an expression as well as a constant [7.4] | `check.rs::slash_on_two_ints_is_rejected_in_an_expression`, `consts.rs::slash_on_two_ints_is_a_compile_error` | tested |
+| `div` and `mod` take two `int` values [7.3] | `check.rs::div_and_mod_take_two_ints` | tested |
+| arithmetic, `_` and ordering need numbers | `check.rs::arithmetic_needs_numbers`, `check.rs::ordering_compares_numbers_or_two_chars` | tested |
+| two numbers compare with `=` whatever their scales [7.4] | `check.rs::two_numbers_compare_with_equals_whatever_their_scales` | tested |
+| calls: argument count, types, and the exact match of a procedure parameter [7.2] | `check.rs::a_call_matches_the_signature_in_count_and_in_type`, `check.rs::a_procedure_parameter_takes_a_procedure_name_that_matches_exactly`, `tests/conformance/check-calls-and-statements` | tested |
+| `void` required and forbidden [5] | `check.rs::a_result_is_never_discarded_by_accident`, `tests/conformance/check-calls-and-statements` | tested |
+| what may be assigned to what: underlying type and declared name (amendment A-005) | `check.rs::two_declared_types_with_one_underlying_type_do_not_mix`, `check.rs::an_unnamed_value_goes_into_a_variable_of_a_named_type`, `check.rs::an_unrelated_type_is_not_assignable`, `check.rs::a_record_variable_does_not_take_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
+| a tagged value does not go into a differently tagged variable; an untagged one goes either way [7.4] | `check.rs::a_tagged_value_does_not_go_into_a_differently_tagged_variable`, `check.rs::an_untagged_value_goes_either_way`, `tests/conformance/check-assignment-and-tags` | tested |
+| `+` and `-` keep a tag; every other operation gives an untagged result; `_` keeps it (amendment A-006) [7.4] | `check.rs::a_tag_mixes_with_an_untagged_value_and_keeps_the_tag`, `check.rs::every_other_operation_gives_an_untagged_result`, `check.rs::negation_keeps_the_tag`, `tests/conformance/check-assignment-and-tags` | tested |
+| `nil` goes only where `nil` is the zero value [3.3]; `=` is not defined on it [7.1] | `check.rs::nil_goes_only_where_nil_is_the_zero_value`, `check.rs::equality_is_not_defined_on_nil`, `tests/conformance/check-assignment-and-tags` | tested |
+| only a variable is assigned to: not a constant, enumeration name, procedure or shared value [4], [4.1], [4.2] | `check.rs::a_constant_an_enumeration_name_and_a_procedure_are_not_variables`, `check.rs::a_shared_value_is_not_a_variable`, `tests/conformance/check-assignment-and-tags` | tested |
+| `rounded` is written on an assignment of a number [7.4] | `check.rs::rounded_rounds_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
+| a constant and an enumeration name are numbers in an expression [4], [4.1] | `check.rs::a_constant_and_an_enumeration_name_are_numbers` | tested |
+| the rounding-step set, and single rounding [7.4] | `rounding.rs` (six tests), `check.rs::a_rounded_assignment_that_rounds_once_says_nothing`, `check.rs::a_rounded_assignment_that_rounds_twice_says_so` | tested |
+| `divide` and `rescale`, with and without a mode; the six modes [7.4], [9.5] | `check.rs::divide_and_rescale_give_the_scale_they_are_asked_for`, `check.rs::a_rounding_mode_is_one_of_the_six`, `tests/conformance/check-rounding-steps` | tested |
+| a scale argument is a constant `int` of 0 or more [7.4] | `check.rs::a_scale_argument_is_a_constant_expression`, `tests/conformance/check-rounding-steps` | tested |
+| the whole-part, unit and `power` built-ins and their result scales [9.5] | `check.rs::the_whole_part_and_unit_built_ins_give_an_int`, `check.rs::power_of_a_fixed_base_multiplies_the_scale`, `tests/conformance/check-rounding-steps` | tested |
+| a built-in reports its argument count, and a module may hide one [4.1], [9] | `check.rs::a_built_in_reports_its_argument_count_and_its_operands`, `check.rs::a_module_may_hide_a_built_in` | tested |
+| selectors on a call result [6] | `check.rs::a_call_matches_the_signature_in_count_and_in_type` (a field of a `ref` result) | tested |
+
+## Other semantics [4.2]–[4.4], [7] — Phase 2
+
+| Rule | Test | Status |
+|---|---|---|
+| `return` matches the declared result, and a procedure without one may not return a value [5.1] | `check.rs::return_matches_the_declared_result`, `tests/conformance/check-calls-and-statements` | tested |
+| `exit` and `next` only inside `while`; `defer` not inside `while` [5.1] | `check.rs::exit_and_next_need_a_loop_and_defer_may_not_be_in_one`, `tests/conformance/check-calls-and-statements` | tested |
+| a nameless handler is the last one [5.2] | `check.rs::a_nameless_handler_must_be_last` | tested |
+| a message, a published value and a shared value refuse what cannot travel [4.2], [8.2], [8.12] | `check.rs::a_message_a_published_value_and_a_shared_value_refuse_what_cannot_travel`, `tests/conformance/check-ownership-and-taps` | tested |
+| `spawn`: the movable arguments are variables of the exact type, no `inbox` or `task`, plain data is a message type [8.1] | `check.rs::spawn_checks_its_body_and_its_arguments`, `tests/conformance/check-calls-and-statements` | tested |
+| `start` has one of the four forms [9.1] | `check.rs::start_has_one_of_four_forms` | tested |
+| `len` takes an array and gives an `int`; `fixedStr` parses a string [9] | `check.rs::len_takes_an_array_and_gives_an_int` | tested |
+| a generic module is not the main module and declares no `start` [4.4] | `tests/conformance/check-generic-instances` | tested |
+| an instance gives one argument per `generic` line, of the kind that line asks for [4.4] | `resolve.rs::an_instance_gives_one_argument_per_generic_line`, `resolve.rs::the_three_instance_holes_of_review_pass_five` | tested |
+| a constant argument fits its declared type; a procedure argument matches the declared signature with the type parameters replaced [4.4] | `tests/conformance/check-generic-instances` | tested |
+| an opaque `T` refuses `=`, ordering, arithmetic, `nil`, indexing and field selection, transitively [4.4] | `check.rs::an_opaque_type_parameter_refuses_every_operation_four_four_names` | tested |
+| instantiations nest at most 32 deep, and the error names the chain [4.4] | `check.rs::instantiations_nest_at_most_thirty_two_deep` | tested |
+| one instance per (generic module, arguments), wherever imported [4.4] | `almc0::generic::Instances` — interned, but observable only once Phase 3 lowers one copy per instance | todo |
+| the message and share checks applied to an instantiated type, reported at the import [4.4] | — | todo |
+
+Further rows are added as each remaining rule is implemented, with its negative test. The
+enumeration to work through is the Phase 2 checklist in `TODO.md`, which was derived from
+these sections; nothing there may be ticked without a row here.
+
+## Runtime [7.5], [8], [9] — Phase 4 onward
+
+| Rule | Test | Status |
+|---|---|---|
+| each of the 22 predefined exceptions is raised where the table says | — | todo |
+| the `uncaught` and `failed` report forms | — | todo |
+| exit statuses 0, the `int` form, 1, 130, 143 | — | todo |

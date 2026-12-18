@@ -1,0 +1,65 @@
+# [7.4]: "`+`, `-` and the comparisons accept two values with the same tag, or one
+# tagged and one untagged value. Two different tags are a compile error. The result of
+# `+` or `-` has the tag, if there is one. Every other operation (`*`, `/`, `div`,
+# `mod`, `divide`, `rescale`, `floor` and so on) accepts any tags and gives an untagged
+# result. An untagged value, or a value with the same tag, can be assigned to a
+# variable of the named type ... A tagged value cannot be assigned to a variable with a
+# different tag."
+#
+# The reference's own example of this is in [11] under "Named number types", which says
+# `price + fare` and `total := fare` are compile errors. This test pins the rest of the
+# rule, including the two readings amendments A-005 and A-006 settle.
+const Rate is 0v19;
+
+type Dollars is fixed(12,2);
+type Euros is fixed(12,2);
+
+type Node is record
+  key: int;
+end;
+
+type Handle is ref Node;
+type Other is ref Node;
+
+proc start()
+  var price: Dollars;
+  var tax: Dollars;
+  var total: Dollars;
+  var fare: Euros;
+  var plain: fixed(12,2);
+  var wide: fixed(12,4);
+  var n: int;
+  var ok: bool;
+  var node: ref Node;
+  var h: Handle;
+  var o: Other;
+begin
+  # Legal, so the test pins what is accepted too.
+  price := 19v99;                 # an untagged literal goes into a tagged variable
+  tax := rounded price * Rate;    # `*` gives an untagged result
+  total := price + tax;           # one tag on both sides
+  total := price + plain;          # one tagged, one untagged
+  total := price + n;             # an int mixes in as scale 0
+  total := _price;                # `_` keeps the tag (A-006)
+  plain := total;                 # a tagged value goes into an untagged variable
+  wide := price / tax;            # `/` gives an untagged result, at scale 4
+  n := n + 1;
+  ok := price < tax;              # the comparisons take one tag
+  ok := price = plain;
+  node := nil;                    # `nil` where `nil` is the zero value [3.3]
+  h := node;                      # an unnamed value into a named type (A-005)
+  node := h;
+
+  total := price + fare;          #!error: the same tag
+  ok := price < fare;             #!error: the same tag
+  ok := price = fare;             #!error: the same tag
+  total := fare;                  #!error: cannot be assigned to a variable
+  fare := _price;                 #!error: cannot be assigned to a variable
+  n := nil;                       #!error: `nil` can be assigned only
+  ok := node = nil;               #!error: `=` is not defined on `nil`
+  h := o;                         #!error: different declared types
+  node := ok;                     #!error: assignment needs two values of one type
+  n := ok;                        #!error: is not a number
+  ok := rounded ok;               #!error: `rounded` rounds a number
+  Rate := 0v20;                   #!error: is a constant
+end;

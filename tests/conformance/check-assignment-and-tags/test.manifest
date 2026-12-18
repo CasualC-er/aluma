@@ -1,0 +1,4 @@
+# name: the tag rules of [7.4], and what may be assigned to what [3.3, 3.5]
+# source: documentation/language_reference.md:7.4
+mode = compile-error
+main = Assign.alm

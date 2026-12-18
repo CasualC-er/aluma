@@ -1,0 +1,4 @@
+# name: the rounding steps of [7.4], and the numeric built-ins of [7.4], [9.2] and [9.5]
+# source: documentation/language_reference.md:7.4
+mode = compile-error
+main = Rounding.alm

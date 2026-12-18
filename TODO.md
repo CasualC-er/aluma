@@ -21,7 +21,8 @@ parallel with the phase above it.
 - [x] ADR-001 native via **textual** LLVM IR; `clang` + linker as subprocesses; x86-64 Linux only (D1)
 - [x] ADR-002 host language and the four crates (D2)
 - [x] ADR-003 IR shape: typed, three-address, places, explicit frames (D3)
-- [x] ADR-004 precise GC over the frame list; conservative scanning ruled out by [8.5.1] (D4)
+- [x] ADR-004 ownership: owning `ref`, borrowed parameters, `tap`, release at named points (D4)
+      — supersedes the original ADR-004 (precise GC), which reachability-based accounting invalidated
 - [x] ADR-005 step charges are IR-level and not coalescable (D5)
 - [x] ADR-006 exceptions by status-and-branch, no LLVM unwinding (D6)
 - [x] ADR-007 decimal: base-10^18 limbs + scale (D7)
@@ -35,60 +36,74 @@ parallel with the phase above it.
 - [x] `documentation/ir.md` — skeleton, declared normative for both compilers and the backend
 - [x] `documentation/amendments.md` — log for spec changes the implementation forces
 - [x] **Conformance harness first** (D13.4): a test is a *directory* — main module + further modules + options + `args` + `[stdin]` + expected exit status, stdout, stderr or diagnostics; `run` / `compile-ok` / `compile-error` modes, with `#!error` line annotations for the errors [11] states inline
-- [x] Extract every code example from the reference, guide and style guide into `tests/docs/`, with the outcomes the docs state
-- [ ] Conformance matrix: every numbered spec rule → its test(s)
+- [x] Extract every code example from the reference, guide and style guide into `tests/docs/` — 56 tests from 76 blocks, every block accounted for in `tests/docs/INVENTORY.md`
+- [ ] Pin the stated outcome of the 27 extracted programs marked `run (UNPINNED)`: the documents give their output in prose rather than in a block, so each needs reading by hand. They compile and are expected to exit 0; their output is not asserted
+- [x] Conformance matrix *started and maintained*: `tests/conformance/matrix.md`, a row per rule as each is implemented, with `todo` rows for the rest; no item above may be ticked without a row. **Completeness is the Phase 8 item, not this one**
 
 ## Phase 1 — Lexer and parser (`almc0`)
 
-- [ ] UTF-8 source reader; ASCII-only identifiers; byte/char/line/column spans
-- [ ] Keyword table (the 52 reserved words, `also` through `while`, taken from the [2] list itself, not retyped) [2]; `std` not declarable
-- [ ] `#` comments to end of line, not inside literals
-- [ ] Integer literals, `0x` hex, the over-max rule and the under-`_` exception in **both** spellings, `9223372036854775808` and `0x8000000000000000` [2]
-- [ ] `fixed` literals `12v50`; scale = digits after `v`; decimal digits only — `0xFFv10` is an error, per amendment A-001 ([2] prose over the [10] grammar)
-- [ ] Char and string literals; escapes `\n \t \r \0 \\ \' \" \u{h}`; reject other escapes, raw line breaks, multi-code-point char literals
-- [ ] Glyph table incl. `:=` `:` `::` `~` `_` `/`, and the absence of a not-equal glyph [2]
-- [ ] Recursive-descent parser for all of [10], one token of lookahead
-- [ ] `generic` lines first; `import` lines next; instance imports among declarations [4.4]
-- [ ] Declarations: `const`, `enum`, `type`, `exception`, `share`, `proc`, with `also` / `private` prefixes
-- [ ] Types: predefined, `fixed(p,s)`, `array [n] of`, `record` with `private` fields, `ref`, `inbox`, `mailbox`, `reply`, `view`, `publisher`, `task [of]`
-- [ ] Statements: assignment (+ `rounded`), call, `void` call, `if/elsif/else`, `while`, `exit`, `next`, `defer`, `return`, `raise`, `try/catch`
-- [ ] Expression precedence levels 1–8, non-associative relations, `not` looser than comparisons [6]
-- [ ] Selectors on call results [6]
-- [ ] Diagnostics with spans, and recovery good enough to report several errors in one run
-- [ ] Parser tests: round-trip every doc example; a negative test per syntax error
+- [x] UTF-8 source reader; ASCII-only identifiers; byte-offset spans, with line and column derived on demand (columns counted in code points) — *no char-offset-from-start is kept, because nothing needs one*
+- [x] Keyword table (the 52 reserved words, `also` through `while`, taken from the [2] list itself, not retyped) [2]; `std` not declarable
+- [x] `#` comments to end of line, not inside literals
+- [x] Integer literals, `0x` hex, the over-max rule and the under-`_` exception in **both** spellings, `9223372036854775808` and `0x8000000000000000` [2]
+- [x] `fixed` literals `12v50`; scale = digits after `v`; decimal digits only — `0xFFv10` is an error, per amendment A-001 ([2] prose over the [10] grammar)
+- [x] Char and string literals; escapes `\n \t \r \0 \\ \' \" \u{h}`; reject other escapes, raw line breaks, multi-code-point char literals
+- [x] Glyph table incl. `:=` `:` `::` `~` `_` `/`, and the absence of a not-equal glyph [2]
+- [x] Recursive-descent parser for all of [10], one token of lookahead
+- [x] Parser: the over-max integer literal is legal **only** directly under `_` — use `IntValue::negated` there, and report `9223372036854775808` (or `0x8000000000000000`) as an error in every other position [2]; the lexer carries it as `IntValue::MinIntMagnitude` because the rule is about the parse tree, not the token
+- [x] `generic` lines first; `import` lines next; instance imports among declarations [4.4]
+- [x] Declarations: `const`, `enum`, `type`, `exception`, `share`, `proc`, with `also` / `private` prefixes
+- [x] Types: predefined, `fixed(p,s)`, `array [n] of`, `record` with `private` fields, `ref`, `inbox`, `mailbox`, `reply`, `view`, `publisher`, `task [of]`
+- [x] Statements: assignment (+ `rounded`), call, `void` call, `if/elsif/else`, `while`, `exit`, `next`, `defer`, `return`, `raise`, `try/catch`
+- [x] Expression precedence levels 1–8, non-associative relations, `not` looser than comparisons [6]
+- [x] Selectors on call results [6]
+- [x] Diagnostics with spans, and recovery good enough to report several errors in one run; every recovery loop carries a progress guard, and `Diagnostics` is capped, so a recovery bug cannot grow without bound
+- [x] Parser tests: every doc example parses clean, the AST dump is a function of the source alone (for the Phase 10 differential), and there is a negative test per shape of syntax error — a *source* round-trip waits for the Phase 12 formatter
 
 ## Phase 2 — Semantics (`almc0`)
 
-- [ ] Module loader: file = module, `--path` order, implementation modules last, `Net` overridable [4.1]
-- [ ] Import graph: not transitive, no self-import, acyclic with the cycle named in the error
-- [ ] One flat namespace per module; imported module names occupy it [4.1]
-- [ ] `std` auto-import; shadowing by top-level, parameter and local declarations; the unhidable name list; `std::name` always reaches the library [4.1]
-- [ ] `private` on declarations and record fields; cross-module errors; private types usable in visible signatures [4.1]
-- [ ] Declaration-before-use; `also` groups and their rules [4.3]
-- [ ] By-value containment cycles and alias loops in type groups, errors naming the cycle [4.3]
-- [ ] Name-equivalence type identity; every `record` its own type; `ref` nullable [3.5, 7.1]
-- [ ] Zero values for every type [3.3]
-- [ ] Constant expression evaluator: `const`, `enum`, sizes, `fixed(p,s)` arguments, unbounded decimal
-- [ ] `fixed` scale rules: `+ -` max scale, `*` sum, `/` sum, `int` as scale 0, `int/int` rejected [7.4]
-- [ ] Assignment checks: `Overflow`, `LostPrecision`, `rounded` [7.4]
-- [ ] The rounding-step set and the single-rounding special case (syntactic) [7.4]
-- [ ] `divide`/`rescale` with and without a mode; the six rounding modes [7.4]
-- [ ] Named number types and tags: `+ -` and comparison rules, everything else untagged, assignment and argument rules [7.4]
-- [ ] `=` only on reference-free values; `~` only on refs/mailboxes/views [7.1]
-- [ ] Parameter rules: all by reference, variable arguments match exactly, non-variable arguments become temporaries [7.2]
-- [ ] Procedure parameters: `proc(T,...):T` types, exact match, second-class [7.2]
-- [ ] Statement checks: `void` required and forbidden cases, `exit`/`next` inside `while` only, `defer` not inside `while`, nameless handler last [5]
-- [ ] Message-type reachability: no `inbox`/`mailbox`/`publisher`/`task`/`File`/`Listener` [8.2]
-- [ ] `spawn` argument rules: exact types for `mailbox`/`File`/`Listener`/`publisher`, no `inbox`/`task` [8.1]
-- [ ] `share` type restrictions and the no-assignment rule [4.2]
-- [ ] Published-type restrictions [8.12]
-- [ ] `start` in the main module only, in one of the four forms [9.1]
-- [ ] Builtin signature checking for the polymorphic set (`len`, `fixedStr`, `strFixed`, `abs`, `min`, `max`, `scaleOf`, `power`, `floor`, `ceiling`, `truncate`, `sign`, `units`, `fromUnits`, `divide`, `rescale` + task/handle/view calls) [9]
-- [ ] Generic modules: `generic type/const/proc` lines, argument fitting, procedure-argument exact match, builtins rejected as arguments [4.4]
-- [ ] Instance interning: one instance per (generic, arguments) program-wide; argument equality by type identity / constant value / procedure declaration [4.4]
-- [ ] Opaque `T`: reject `=`, ordering, arithmetic, `nil` comparison, indexing, field selection, transitively through records and arrays; check once per module [4.4]
-- [ ] Nested instantiation depth limit 32, error naming the chain [4.4]
-- [ ] Message/share type checks for instantiated types reported at the import [4.4]
+Decided before starting (see `alm-core::diag`): a diagnostic is a primary line plus
+indented notes with their own spans — [4.3] requires a containment cycle to be reported
+"naming the cycle" — with no error codes, and a position names the **module**, never a
+path, so that diagnostic text cannot depend on `--path` or on where the tree lives
+(ADR-008). Negative tests are written alongside each rule, and `tests/conformance/matrix.md`
+is what makes "alongside" checkable.
+
+- [x] `almc0` driver: a binary taking source files and the [8.9] options, writing diagnostics to standard error; exit 0 clean, 1 rejected, 2 invoked wrongly
+- [x] Harness runner: invokes the driver for `compile-ok` and `compile-error` tests; 45 of the 74 tests run for real, 29 wait on a backend
+
+- [x] Module loader: file = module, `--path` order, implementation modules last, `Net` overridable [4.1]
+- [x] Import graph: not transitive, no self-import, acyclic with the cycle named in the error
+- [x] One flat namespace per module; imported module names occupy it [4.1]
+- [x] `std` auto-import; shadowing by top-level, parameter and local declarations; the unhidable name list; `std::name` always reaches the library [4.1]
+- [x] `private` on declarations and record fields; cross-module errors [4.1]
+- [x] A private type may appear in the signature of a visible procedure: another module can pass its values around but cannot name the type [4.1] — the privacy check on a qualified name gives the second half, and nothing rejects the first; both now pinned by tests
+- [x] Declaration-before-use; `also` groups and their rules [4.3]
+- [x] By-value containment cycles and alias loops in type groups, errors naming the cycle [4.3]
+- [x] Name-equivalence type identity; every `record` its own type [3.5, 7.1] — *`ref` nullability is in the zero values; that `nil` may be assigned to any `ref` is checked when the assignment rules land*
+- [x] Zero values for every type [3.3]
+- [x] Constant expression evaluator: `const`, `enum`, sizes, `fixed(p,s)` arguments, unbounded decimal — *calls do not fold; see QUESTIONS.md 4*
+- [x] `fixed` scale rules: `+ -` max scale, `*` sum, `/` sum, `int` as scale 0, `int/int` rejected [7.4] — *an intermediate carries a scale and no precision, because [7.4] makes intermediates exact and checks precision only at an assignment*
+- [x] Assignment checks: `Overflow`, `LostPrecision`, `rounded` [7.4] — *the two exceptions are raised at run time, so what Phase 2 checks is what may be assigned to what (amendment A-005, generalising the tag rule to every named type), that only a variable is assigned to, and that `rounded` is written on an assignment of a number*
+- [x] The rounding-step set and the single-rounding special case (syntactic) [7.4] — *`almc0::rounding`, which Phase 3 lowering calls to decide where to round; a multi-step `rounded` assignment is a warning, see QUESTIONS.md 7*
+- [x] `divide`/`rescale` with and without a mode; the six rounding modes [7.4]
+- [x] Named number types and tags: `+ -` and comparison rules, everything else untagged, assignment and argument rules [7.4] — *`_` keeps the tag, amendment A-006; the argument rules wait on calls, item below*
+- [x] `=` only on reference-free values; `~` only on refs/mailboxes/views [7.1]
+- [x] Parameter rules: all by reference, variable arguments match exactly, non-variable arguments become temporaries [7.2] — *`almc0::sig` is the signature table, built before any body, because a call may precede its declaration*
+- [x] Procedure parameters: `proc(T,...):T` types, exact match, second-class [7.2] — *they live outside `locals`, having no type a variable could have; passing one on is allowed [7.2]*
+- [x] Statement checks: `void` required and forbidden cases, `exit`/`next` inside `while` only, `defer` not inside `while`, nameless handler last [5] — *`void` is decided from the signature, so it is silent for library procedures until their signatures land*
+- [x] Message-type reachability: no `inbox`/`mailbox`/`publisher`/`task`/`File`/`Listener`/`tap` [8.2] — *`almc0::restrict`, one walk for all three rules, checked where the type is written*
+- [x] `spawn` argument rules: exact types for `mailbox`/`File`/`Listener`/`publisher`, no `inbox`/`task`, the movable ones must be variables, plain data must be a message type [8.1]
+- [x] `share` type restrictions [4.2]
+- [x] Published-type restrictions [8.12]
+- [x] `start` in the main module only, in one of the four forms [9.1] — *the module rule is the loader's; the four forms are checked here*
+- [ ] Builtin signature checking for the polymorphic set [9] — *done: the numeric set [7.4], plus `len`, `fixedStr` and `spawn`. Left: the task, handle and view calls (`send`, `receive`, `await`, `sync`, `self`, `replyTo`, `answer`, `cancel`, `awaitEnd`, `disown`, `ended`, `failed`, `closing`, `newView`, `publish`, `latest`, `version`, `awaitChange`, `round`, `link`), which are ~20 arity-and-type checks best written beside the runtime that gives them meaning (Phase 6)*
+- [x] Generic modules: `generic type/const/proc` lines, argument fitting, procedure-argument exact match, builtins rejected as arguments [4.4] — *`almc0::generic`; the declared signature resolves in the generic module's scope, not the importer's, which is what made a wrong procedure fit*
+- [x] Generic instances in name resolution (review.md, resolve.rs:663) — *all three closed, and (a) was already fixed; an argument resolves as the kind its parameter asks for, because the parser cannot tell a type name from a constant name*
+- [x] Instance interning: one instance per (generic, arguments) program-wide; argument equality by type identity / constant value / procedure declaration [4.4] — *the table is built and is what Phase 3 lowers one copy per instance from*
+- [x] Opaque `T`: reject `=`, ordering, arithmetic, `nil` comparison, indexing, field selection, transitively through records and arrays; check once per module [4.4] — *already fell out of the type predicates; now pinned by a test that exercises all seven*
+- [x] Nested instantiation depth limit 32, error naming the chain [4.4]
+- [ ] Message/share type checks for instantiated types reported at the import [4.4] — *the walk and the instance table are both in place; what is missing is applying the walk to the substituted type at the import*
 - [ ] A negative test per compile error above
 
 ## Phase 3 — IR and lowering (`almc0`, `alm-core`)
@@ -99,11 +114,20 @@ parallel with the phase above it.
 - [ ] IR verifier in `alm-core`: types, place legality, slot-map coverage, charge-site presence, `try`-region nesting (D13.3)
 - [ ] Place model: frame slot / field / element / read-only object (D3)
 - [ ] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2]
-- [ ] Explicit frame objects with compile-time slot maps (which slots hold references) (D4)
+- [ ] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
+- [ ] Release points: scope exit, overwrite, and every unwind path; depth first in field and index order (D4)
+- [ ] Tap representation: slot and generation in the object header, and the generation compare at each dereference (D4)
 - [ ] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
 - [ ] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
 - [ ] Short-circuit `and`/`or`
-- [ ] Value-copy vs reference-copy assignment [3.5]
+- [ ] Value-copy vs move-vs-tap assignment [3.5, 7.6]
+- [x] `tap` and `byte` in the lexer, grammar, AST and type graph [3.1, 3.2, 7.3, 7.6]
+- [x] Taking a tap: `ref R` to `tap R` is accepted, the reverse is rejected [7.6]
+- [x] A tap reaches fields, elements and `~` exactly as a borrow does [7.1, 7.6]
+- [ ] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
+- [ ] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6]
+- [ ] `byte` range check on assignment, and no wrapping [7.3]
+- [ ] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2]
 - [ ] `new(R)` and `new(array of T, n)` with `NegativeSize` [7.6]
 - [ ] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`)
 - [ ] Selector chains on call results, reading from temporaries [6]
@@ -120,7 +144,7 @@ parallel with the phase above it.
 - [ ] Textual `.ll` emission for the whole IR (D1)
 - [ ] Exceptions as status-and-branch; no `invoke`, no landing pads, no personality (D6)
 - [ ] Frame linking and slot-map emission as data sections (D4)
-- [ ] Function and call attributes: nothing `readnone`/`willreturn` that can raise, GC or yield; frame stores ordered before collecting calls; step counter not hoisted (§2.4)
+- [ ] Function and call attributes: nothing `readnone`/`willreturn` that can raise, release or yield; frame stores ordered before calls that can release; step counter not hoisted (§2.4)
 - [ ] `almc0` option parsing for all of [8.9], recorded in the IR; `almbe` bakes the values into the binary as a data section, which is where `almrt` reads its limits from — the options are part of the program's identity [8.4, 8.9] and the generated program takes no switch of its own (`alm-core::options`)
 - [ ] `clang` and linker invocation; link against the `almrt` archive
 - [ ] `-O0` and `-O2` pipelines
@@ -130,8 +154,9 @@ parallel with the phase above it.
 ## Phase 4 — `almrt` core, sequential → **M1**, **M2**
 
 - [ ] Object layout and per-task heap
-- [ ] Precise GC walking the frame list and slot maps (D4)
-- [ ] Live-size counters and the "recount exactly only when it could exceed" rule [8.5.1]
+- [ ] The allocator, and release as a runtime entry point called from compiled code (D4)
+- [ ] Live-size as a running count: `+units` at `new`, `-units` at release, `+frame` at entry, `-frame` at exit [8.5.1]
+- [ ] Generation counters and `StaleTap` [7.6]
 - [ ] `int`: checked arithmetic, `Overflow`, Euclidean `div`/`mod`, `DivideByZero`, the min-int/`_1` case [7.3]
 - [ ] Decimal: base-10^18 limbs, exact `+ - *`, division at the sum of scales, comparison by value, `Overflow`/`LostPrecision` at assignment [7.4]
 - [ ] `divide`, `rescale`, all six rounding modes; `units`, `fromUnits`, `power` with constant exponent, `floor`, `ceiling`, `truncate`, `sign`, `scaleOf` [7.4, 9.5]
@@ -174,10 +199,12 @@ parallel with the phase above it.
 - [ ] Round barrier; tasks run in any order with identical outcome [8.3]
 - [ ] Round boundary, the ten steps, in order [8.3]
 - [ ] Task numbering at the boundary, by creator number then creation order [8.1]
+- [ ] `--tasks` and `--total-memory`, checked at that same boundary and in that same order; a task over either limit is numbered and then fails with `OutOfMemory`, observed by its parent at `sync`/`await`/`awaitChange` (ADR-015) [8.1, 8.9]
+- [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task survives (ADR-015)
 - [ ] Step budget: refresh, cap, negative balances, idle repayment [8.4]
 - [ ] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4]
 - [ ] `sync()`, and the budget stop that is not an interruption point
-- [ ] Deep copy: sharing preserved, cycles preserved, replies/views/shared refs by identity [8.2]
+- [ ] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a `tap` cannot be in a message type), so each object is copied once; replies/views/shared refs by identity [8.2, 7.6]
 - [ ] `send` to `mailbox` and to `task of R`; `DeadTask` rules; messages discarded when a task ends [8.2]
 - [ ] Queue memory charging; a message that does not fit is discarded and fails its sender with `OutOfMemory` [8.2]
 - [ ] `receive` (never waits), `await` (interruption point) [8.2]

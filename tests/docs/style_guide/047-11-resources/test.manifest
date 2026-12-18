@@ -1,0 +1,5 @@
+# name: 11. Resources
+# source: documentation/style_guide.md:186
+# extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
+mode = compile-ok
+main = Resources.alm

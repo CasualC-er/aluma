@@ -1,0 +1,13 @@
+generic type A;
+generic const N: int;
+generic proc less(a: A, b: A): bool;
+
+type Both is record
+  a: A;
+  count: int;
+end;
+
+proc size(): int
+begin
+  return N;
+end;

@@ -1,0 +1,4 @@
+# name: ownership, taps and `byte` [7.6, 7.3]
+# source: documentation/language_reference.md:7.6
+mode = compile-error
+main = Taps.alm

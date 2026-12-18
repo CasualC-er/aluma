@@ -107,6 +107,14 @@ def read_blocks(path: str) -> list[Block]:
     return out
 
 
+# The 52 reserved words [2]: a module may not be named one of these.
+ALUMA_KEYWORDS = set(
+    """also and array begin bool catch char const defer div do else elsif end enum
+    exception exit false fixed generic if import inbox int is mailbox mod new nil next
+    not of or private proc publisher raise record ref reply return rounded share task
+    then true try type var view void while""".split()
+)
+
 # "Module `IntList`:" — how all three documents introduce a module's source.
 DEFINES_MODULE = re.compile(r"^Module\s+`([A-Za-z][A-Za-z0-9]*)`")
 # `import A;`, `import A, B;`, `import X is G(...);` — the file needed is A, B, or G.
@@ -121,6 +129,31 @@ def defined_module(block: Block) -> str | None:
     return m.group(1) if m else None
 
 
+def split_top_level(text: str) -> list[str]:
+    """Split on commas that are not inside parentheses.
+
+    An import line may carry a generic instance whose arguments are themselves
+    comma-separated: `import Numbers is Stack(int), Ages is Lookup(String, int, eq);`
+    has two items, not five. Splitting on every comma mistakes `int` and `eq)` for
+    module names.
+    """
+    out: list[str] = []
+    depth = 0
+    current = ""
+    for c in text:
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+        if c == "," and depth == 0:
+            out.append(current)
+            current = ""
+        else:
+            current += c
+    out.append(current)
+    return out
+
+
 def imports_needed(body: str) -> list[str]:
     """The module files a body needs, in order of first appearance."""
     needed: list[str] = []
@@ -128,7 +161,7 @@ def imports_needed(body: str) -> list[str]:
         m = IMPORT_LINE.match(line)
         if not m:
             continue
-        for item in m.group(1).split(","):
+        for item in split_top_level(m.group(1)):
             item = item.strip()
             # `X is G(args)` imports an instance of the generic module G.
             inst = re.match(r"[A-Za-z][A-Za-z0-9]*\s+is\s+([A-Za-z][A-Za-z0-9]*)", item)
@@ -154,7 +187,13 @@ def module_name(block: Block) -> tuple[str, str]:
         m = MODULE_HINT.match(lines[0].strip())
         if m:
             return m.group(1), "\n".join(lines[1:]).lstrip("\n")
-    name = re.sub(r"[^A-Za-z0-9]", "", block.heading.title()) or "Example"
+    # A module name is `letter { letter | digit }` and not a keyword [4.1]. A heading
+    # like "4.3 Records" would otherwise give `43Records`, which cannot be a module —
+    # the compiler is right to reject it, so the name is made legal here.
+    name = re.sub(r"[^A-Za-z0-9]", "", block.heading.title())
+    name = re.sub(r"^[0-9]+", "", name) or "Example"
+    if name in ALUMA_KEYWORDS:
+        name = "Example" + name.title()
     return name[:24], block.body
 
 
@@ -167,13 +206,69 @@ def is_output_block(block: Block) -> bool:
     return ";" not in block.body
 
 
+# Blocks that look like programs but are not, listed by (document, line) with the
+# reason. A mechanical classifier cannot tell these from a program: all of them are
+# declarations, and only a reader knows that `params`, `result` and `block` in
+# "proc name(params): result block;" are placeholders, or that a snippet's `Cell` is
+# declared in the prose around it rather than in the block. One hand-listed exception
+# with a stated reason is more honest than a heuristic that guesses, and the inventory
+# shows it as skipped either way.
+#
+# Each of these was found by the compiler rejecting it, which is the harness working:
+# a fragment that cannot compile is not a conformance test, whatever it looks like.
+# Keyed by the block's **first line of code**, not by its line number in the document.
+# A line number is wrong the moment anything above the block is edited, and the failure
+# mode is silent: the exclusion stops matching, the fragment is extracted as a whole
+# program, and the suite fails somewhere that looks unrelated. The ownership rework hit
+# exactly that, three times at once.
+EXCLUDED = {
+    ("documentation/language_reference.md", "4. Declarations", "const Size is 100;"): (
+        "a schema of the declaration forms, not a program: `params`, `result` and "
+        "`block` are placeholders"
+    ),
+    ("documentation/language_reference.md", "4.2 Shared values", "share Squares: ref array of int is squares(1000);"): (
+        "a fragment: the `share` line calls `squares`, which the prose declares, not "
+        "the block"
+    ),
+    ("documentation/guide.md", "8.1 Parameters", "proc push(head: ref Cell, x: int)"): (
+        "a fragment: `push` takes a `ref Cell`, and `Cell` is declared in the prose "
+        "around it, not in the block"
+    ),
+}
+
+
+def first_code_line(body: str) -> str:
+    """The first non-blank, non-comment line of a block, as EXCLUDED keys it."""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            return stripped
+    return ""
+
+
+USED_EXCLUSIONS: set[tuple[str, str, str]] = set()
+
+
 def classify(block: Block) -> None:
+    key = (block.doc, block.heading, first_code_line(block.body))
+    excluded = EXCLUDED.get(key)
+    if excluded:
+        USED_EXCLUSIONS.add(key)
+        block.disposition, block.reason = "skipped", excluded
+        return
     if block.tag in ("ebnf", "keywords"):
         block.disposition, block.reason = "skipped", f"`{block.tag}` is reference material"
     elif block.tag == "text":
         block.disposition, block.reason = "skipped", "terminal output or transcript"
     elif block.tag == "fragment":
         block.disposition, block.reason = "skipped", "marked `fragment`: not a compilable unit"
+    elif first_code_line(block.body).startswith("generic "):
+        # [4.4]: "A generic module cannot be the main module." A block that is only a
+        # generic module is therefore not a program, and compiling it as one is a test of
+        # nothing. The blocks that *instantiate* it pull it in as a dependency, which is
+        # where its coverage comes from.
+        block.disposition = "module"
+        block.reason = "a generic module is not a program on its own [4.4]"
     elif START.search(block.body):
         block.disposition = "run"
     elif DECL.search(block.body):
@@ -264,11 +359,19 @@ def main() -> int:
     for b in blocks:
         classify(b)
 
+    # An exclusion that matches nothing means a document moved under it. Say so loudly:
+    # the alternative is a fragment quietly becoming a failing test somewhere else.
+    stale = set(EXCLUDED) - USED_EXCLUSIONS
+    if stale:
+        for doc, heading, line in sorted(stale):
+            print(f"stale exclusion: {doc} / {heading} / {line!r} matches no block")
+        raise SystemExit("EXCLUDED is out of date with the documents")
+
     # Which block is the source of which module, as the documents declare it.
     registry: dict[str, Block] = {}
     for b in blocks:
         name = defined_module(b)
-        if name and b.disposition in ("run", "compile-ok"):
+        if name and b.disposition in ("run", "compile-ok", "module"):
             registry.setdefault(name, b)
 
     index = 0

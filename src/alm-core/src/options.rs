@@ -44,6 +44,12 @@ pub struct Options {
     pub strict_steps: bool,
     /// Live-size limit per task, in size units [8.4].
     pub memory: u64,
+    /// Live tasks in the program at once [8.1]. Without it every per-task limit bounds
+    /// nothing about the program, because nothing bounded how many tasks there were
+    /// (ADR-015).
+    pub tasks: u64,
+    /// Live-size limit for the program, in size units, summed over its tasks [8.1].
+    pub total_memory: u64,
     /// Call-depth limit [8.5.2].
     pub depth: u64,
     /// Step limit for each initializer [4.2].
@@ -62,6 +68,18 @@ pub struct Options {
     pub handles: u64,
     /// Seed for `random` [9.6]. See the note above.
     pub seed: Seed,
+    /// Most digits a `fixed(p, s)` type may declare.
+    ///
+    /// **Not one of [8.9]'s options**, which that section permits: "an implementation
+    /// may offer others". [7.4] says `p` has "no upper limit", and nothing a program
+    /// can observe is limited by this — it bounds what the *compiler* accepts, as
+    /// `--depth` bounds nesting, and the diagnostic says so.
+    ///
+    /// Capped at `u32::MAX`, because a scale is held in a `u32`. Widening that would
+    /// not raise the real ceiling: a single value with 4×10⁹ fractional digits needs
+    /// about half a gibibyte of limbs, so memory runs out long before the counter
+    /// does. See QUESTIONS.md 6.
+    pub max_digits: u64,
     /// Directories searched for modules, in order [4.1]. Not part of identity.
     pub path: Vec<String>,
 }
@@ -72,6 +90,8 @@ impl Default for Options {
             steps: 1_000_000,
             strict_steps: false,
             memory: 16 * 1024 * 1024,
+            tasks: 4096,
+            total_memory: 1024 * 1024 * 1024,
             depth: 10_000,
             init_steps: 100_000_000,
             init_memory: 64 * 1024 * 1024,
@@ -81,6 +101,7 @@ impl Default for Options {
             socket_buffer: 65_536,
             handles: 1_024,
             seed: Seed::FromOs,
+            max_digits: 1_000_000,
             path: Vec::new(),
         }
     }
@@ -150,7 +171,10 @@ impl Options {
                 continue;
             }
 
-            let spec = NUMERIC.iter().find(|s| s.name == name);
+            let spec = NUMERIC
+                .iter()
+                .chain(COMPILER_LIMITS.iter())
+                .find(|s| s.name == name);
             let is_known = spec.is_some() || name == "--seed" || name == "--path";
             if !is_known {
                 return Err(OptionError::Unknown(name));
@@ -251,6 +275,18 @@ const NUMERIC: &[NumericOption] = &[
         set: |o, n| o.memory = n,
     },
     NumericOption {
+        name: "--tasks",
+        min: 1,
+        get: |o| o.tasks,
+        set: |o, n| o.tasks = n,
+    },
+    NumericOption {
+        name: "--total-memory",
+        min: 1,
+        get: |o| o.total_memory,
+        set: |o, n| o.total_memory = n,
+    },
+    NumericOption {
         name: "--depth",
         min: 1,
         get: |o| o.depth,
@@ -301,10 +337,26 @@ const NUMERIC: &[NumericOption] = &[
     },
 ];
 
+/// Options that bound what the compiler accepts rather than how a program runs.
+///
+/// Parsed like the others but **not part of the program's identity**: a replay
+/// reproduces a run, and these decide only whether the program compiled at all.
+/// Recording one would make two identical binaries look different because one was
+/// compiled with a laxer limit.
+const COMPILER_LIMITS: &[NumericOption] = &[NumericOption {
+    name: "--max-digits",
+    min: 1,
+    get: |o| o.max_digits,
+    set: |o, n| o.max_digits = n.min(u32::MAX as u64),
+}];
+
 const KNOWN_NAMES: &[&str] = &[
+    "--max-digits",
     "--steps",
     "--strict-steps",
     "--memory",
+    "--tasks",
+    "--total-memory",
     "--depth",
     "--init-steps",
     "--init-memory",
@@ -411,6 +463,21 @@ mod tests {
     }
 
     #[test]
+    fn a_compiler_limit_is_parsed_but_is_not_part_of_identity() {
+        // `--max-digits` bounds what the compiler accepts, not how a program runs, so
+        // a replay does not need it: two binaries compiled with different limits are
+        // the same program.
+        let (o, _) = Options::parse(["--max-digits", "50"]).unwrap();
+        assert_eq!(o.max_digits, 50);
+        assert_eq!(Options::default().max_digits, 1_000_000);
+        assert!(!o.identity().contains("max-digits"));
+        assert_eq!(o.identity(), Options::default().identity());
+        // Capped at what a `u32` scale can hold; see the field's documentation.
+        let (o, _) = Options::parse(["--max-digits=99999999999"]).unwrap();
+        assert_eq!(o.max_digits, u32::MAX as u64);
+    }
+
+    #[test]
     fn identity_of_the_defaults_is_pinned_exactly() {
         // This string goes in the replay-log header, and a replay refuses a binary
         // whose identity differs (ADR-010). Renaming an option, dropping one, or
@@ -429,6 +496,8 @@ shared-memory=268435456
 socket-buffer=65536
 steps=1000000
 strict-steps=false
+tasks=4096
+total-memory=1073741824
 ";
         assert_eq!(Options::default().identity(), expected);
         // Every [8.9] option that is part of identity appears exactly once.
