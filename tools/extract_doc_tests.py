@@ -262,6 +262,13 @@ def classify(block: Block) -> None:
         block.disposition, block.reason = "skipped", "terminal output or transcript"
     elif block.tag == "fragment":
         block.disposition, block.reason = "skipped", "marked `fragment`: not a compilable unit"
+    elif first_code_line(block.body).startswith("generic "):
+        # [4.4]: "A generic module cannot be the main module." A block that is only a
+        # generic module is therefore not a program, and compiling it as one is a test of
+        # nothing. The blocks that *instantiate* it pull it in as a dependency, which is
+        # where its coverage comes from.
+        block.disposition = "module"
+        block.reason = "a generic module is not a program on its own [4.4]"
     elif START.search(block.body):
         block.disposition = "run"
     elif DECL.search(block.body):
@@ -364,7 +371,7 @@ def main() -> int:
     registry: dict[str, Block] = {}
     for b in blocks:
         name = defined_module(b)
-        if name and b.disposition in ("run", "compile-ok"):
+        if name and b.disposition in ("run", "compile-ok", "module"):
             registry.setdefault(name, b)
 
     index = 0

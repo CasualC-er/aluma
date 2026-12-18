@@ -175,6 +175,22 @@ impl Types {
         }
     }
 
+    /// The interned id of a constructed type, if the program formed it. `None` means no
+    /// declaration mentions it, which for `task of R` is possible even where a `spawn`
+    /// gives one, so callers treat it as "unknown" and not as an error.
+    pub fn find(&self, want: &TypeKind) -> Option<TypeId> {
+        (0..self.len())
+            .map(|i| TypeId(i as u32))
+            .find(|id| self.kind(*id) == want)
+    }
+
+    /// `String` as the library declares it: `ref array of char` [3.4]. `None` when no
+    /// declaration in the program formed that type.
+    pub fn interned_ref_array_of_char(&self) -> Option<TypeId> {
+        let ch = *self.interned.get("char")?;
+        self.interned.get(&format!("refarrayof{}", ch.0)).copied()
+    }
+
     /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
     pub fn is_tap(&self, id: TypeId) -> bool {
         matches!(
@@ -296,7 +312,11 @@ impl Types {
     /// diagnostic can say *why* a record cannot be compared.
     pub fn equality_blocker(&self, id: TypeId) -> Option<TypeId> {
         match self.kind(self.underlying(id)) {
-            TypeKind::Int | TypeKind::Bool | TypeKind::Char | TypeKind::Fixed { .. } => None,
+            TypeKind::Int
+            | TypeKind::Byte
+            | TypeKind::Bool
+            | TypeKind::Char
+            | TypeKind::Fixed { .. } => None,
             TypeKind::Record { fields, .. } => {
                 fields.iter().find_map(|f| self.equality_blocker(f.ty))
             }
@@ -528,7 +548,7 @@ impl Lookup<'_> {
         }
     }
 
-    fn named(&mut self, q: &ast::QIdent) -> Option<TypeId> {
+    pub fn named(&mut self, q: &ast::QIdent) -> Option<TypeId> {
         let module = q
             .module
             .as_ref()

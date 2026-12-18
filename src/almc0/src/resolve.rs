@@ -89,6 +89,14 @@ pub struct ModuleSymbols {
     pub by_name: BTreeMap<String, Symbol>,
     /// Modules this one imports, by the name they are bound to.
     pub imports: BTreeMap<String, Span>,
+    /// The instance imports of this module: the name it binds, and the generic module
+    /// it instantiates [4.4]. An instance is not a module of the program — there is no
+    /// file called `Names` — so a qualified name into one resolves against the generic
+    /// module's declarations, and without this map it resolved against nothing at all.
+    pub instances: BTreeMap<String, (String, Span)>,
+    /// The `generic` lines of this module, in order [4.4]: what an instance of it must
+    /// supply. Empty for an ordinary module, which is how "this is generic" is told.
+    pub generics: Vec<(String, SymbolKind)>,
     /// False for an implementation module, whose source is not read [9.7], so nothing
     /// can be said about its names. A module that merely declares nothing is still
     /// *known*, and every qualified name into it is an error — using "no symbols" for
@@ -163,6 +171,12 @@ fn collect(module: &str, program: &Program, diags: &mut Diagnostics) -> ModuleSy
                 diags,
             );
             out.imports.insert(item.name.text.clone(), item.name.span);
+            if let Some(inst) = &item.instance {
+                out.instances.insert(
+                    item.name.text.clone(),
+                    (inst.generic.text.clone(), inst.generic.span),
+                );
+            }
         }
     }
     // The generic parameters of a generic module [4.4]. They are parameters of the
@@ -177,6 +191,7 @@ fn collect(module: &str, program: &Program, diags: &mut Diagnostics) -> ModuleSy
             GenericParam::Proc { name, .. } => (name, SymbolKind::GenericProc),
         };
         declare(&mut out, module, name, kind, false, 0, 0, diags);
+        out.generics.push((name.text.clone(), kind));
     }
 
     // Group membership [4.3]: a declaration with `also` joins the group of the one
@@ -204,6 +219,12 @@ fn collect(module: &str, program: &Program, diags: &mut Diagnostics) -> ModuleSy
                         diags,
                     );
                     out.imports.insert(item.name.text.clone(), item.name.span);
+                    if let Some(inst) = &item.instance {
+                        out.instances.insert(
+                            item.name.text.clone(),
+                            (inst.generic.text.clone(), inst.generic.span),
+                        );
+                    }
                 }
                 previous_kind = None;
                 continue;
@@ -420,15 +441,134 @@ impl Resolver<'_, '_> {
                 }
             }
         }
+        for line in &program.imports {
+            self.import_line(line, 0);
+        }
         for (i, decl) in program.decls.iter().enumerate() {
             self.decl(decl, i);
+        }
+    }
+
+    /// One generic argument, resolved as the kind its parameter asks for [4.4].
+    ///
+    /// The parser keeps whichever of `type` or `expr` it managed to read, so a bare name
+    /// may arrive as either; what decides is the parameter.
+    fn generic_arg(&mut self, arg: &crate::ast::GenericArg, index: usize, expect: Expect) {
+        match (arg, expect) {
+            (crate::ast::GenericArg::Type(t), Expect::Type) => self.ty(t, index),
+            (crate::ast::GenericArg::Expr(e), Expect::Value) => self.expr(e, index),
+            // A bare name the parser read as a type, where a value is wanted.
+            (crate::ast::GenericArg::Type(t), _) => {
+                if let crate::ast::TypeKind::Named(q) = &t.kind {
+                    self.qident(q, index, expect);
+                } else {
+                    self.diags.error(
+                        t.span,
+                        "this generic parameter takes a constant or a procedure, not a \
+                         type [4.4]"
+                            .to_owned(),
+                    );
+                }
+            }
+            // A bare name the parser read as an expression, where a type is wanted.
+            (crate::ast::GenericArg::Expr(e), _) => match &e.kind {
+                ExprKind::Designator(d) if d.selectors.is_empty() => {
+                    self.qident(&d.base, index, Expect::Type);
+                }
+                _ => self.diags.error(
+                    e.span,
+                    "this generic parameter takes a type, not an expression [4.4]".to_owned(),
+                ),
+            },
+        }
+    }
+
+    /// An `import` line, whether at the top of the file or among the declarations [4.4].
+    ///
+    /// "A generic module cannot be imported without arguments", and an instance must give
+    /// one argument for each `generic` line. The *kinds* of the arguments are checked by
+    /// `check`, which knows types; what is checked here is that their names exist.
+    fn import_line(&mut self, line: &crate::ast::Import, index: usize) {
+        for item in &line.items {
+            match &item.instance {
+                None => {
+                    let generic = self
+                        .symbols
+                        .modules
+                        .get(&item.name.text)
+                        .is_some_and(|m| !m.generics.is_empty());
+                    if generic {
+                        self.diags.error(
+                            item.name.span,
+                            format!(
+                                "`{}` is a generic module and cannot be imported without \
+                                 arguments: write `import Name is {}(...)` [4.4]",
+                                item.name.text, item.name.text
+                            ),
+                        );
+                    }
+                }
+                Some(inst) => {
+                    let Some(target) = self.symbols.modules.get(&inst.generic.text) else {
+                        self.diags.error(
+                            inst.generic.span,
+                            format!(
+                                "`{}` is not a module of the program [4.4]",
+                                inst.generic.text
+                            ),
+                        );
+                        continue;
+                    };
+                    if target.generics.is_empty() {
+                        if target.known {
+                            self.diags.error(
+                                inst.generic.span,
+                                format!(
+                                    "`{}` is not a generic module, so it takes no \
+                                     arguments [4.4]",
+                                    inst.generic.text
+                                ),
+                            );
+                        }
+                    } else if target.generics.len() != inst.args.len() {
+                        let n = target.generics.len();
+                        self.diags.error(
+                            inst.generic.span,
+                            format!(
+                                "`{}` has {} generic parameter{}, and this instance gives \
+                                 {} [4.4]",
+                                inst.generic.text,
+                                n,
+                                if n == 1 { "" } else { "s" },
+                                inst.args.len()
+                            ),
+                        );
+                    }
+                    // Whatever the arity, the arguments' names must exist — and each
+                    // is resolved as the *parameter's* kind, because the parser cannot
+                    // tell a type name from a constant name: `Lookup(Count)` is one
+                    // token either way, and only the generic module says which [4.4].
+                    let kinds: Vec<SymbolKind> = target.generics.iter().map(|(_, k)| *k).collect();
+                    for (i, a) in inst.args.iter().enumerate() {
+                        let expect = match kinds.get(i) {
+                            Some(SymbolKind::GenericConst) => Expect::Value,
+                            Some(SymbolKind::GenericProc) => Expect::Value,
+                            // A missing kind means the arity is already wrong; resolve
+                            // as a type, which is what the parser guessed.
+                            _ => Expect::Type,
+                        };
+                        self.generic_arg(a, index, expect);
+                    }
+                }
+            }
         }
     }
 
     fn decl(&mut self, decl: &Decl, index: usize) {
         match &decl.kind {
             DeclKind::Const { value, .. } => self.expr(value, index),
-            DeclKind::Enum { .. } | DeclKind::Exception { .. } | DeclKind::Instance(_) => {}
+            DeclKind::Enum { .. } | DeclKind::Exception { .. } => {}
+            DeclKind::Instance(line) => self.import_line(line, index),
             DeclKind::Type { ty, .. } => self.ty(ty, index),
             DeclKind::Share { ty, value, .. } => {
                 self.ty(ty, index);
@@ -701,7 +841,13 @@ impl Resolver<'_, '_> {
             self.diags.error(module.span, message);
             return;
         }
-        let Some(other) = self.symbols.modules.get(&module.text) else {
+        // An instance binds a name that is not a module of the program [4.4]: resolve
+        // it against the generic module it instantiates.
+        let target = match self.here().instances.get(&module.text) {
+            Some((generic, _)) => generic.clone(),
+            None => module.text.clone(),
+        };
+        let Some(other) = self.symbols.modules.get(&target) else {
             return;
         };
         // An implementation module's names are not known from source yet, so nothing
@@ -868,6 +1014,108 @@ impl Expect {
 mod tests {
     use super::*;
     use alm_core::diag::SourceMap;
+
+    #[test]
+    fn the_three_instance_holes_of_review_pass_five() {
+        let g = (
+            "Lookup.alm",
+            "generic type K;\ntype Box is record k: K; end;\n",
+        );
+        // (a) "a module that merely declares nothing is still known": `Empty::Nope` is
+        // an error, not a silent pass. Fixed before this pass; pinned here so it stays.
+        let e = check_modules(&[
+            (
+                "Main.alm",
+                "import Empty;\nproc start()\n  var n: int;\nbegin\n  n := Empty::Nope;\nend;\n",
+            ),
+            ("Empty.alm", "# nothing here\n"),
+        ]);
+        assert!(
+            e.iter().any(|m| m.contains("does not declare `Nope`")),
+            "{e:?}"
+        );
+
+        // (b) an instance is not a module of the program, so a name into it has to
+        // resolve against the generic module it instantiates [4.4].
+        let e = check_modules(&[
+            (
+                "Main.alm",
+                "import Names is Lookup(int);\nproc start()\n  var n: int;\nbegin\n                   n := Names::Nope;\nend;\n",
+            ),
+            g,
+        ]);
+        assert!(
+            e.iter()
+                .any(|m| m.contains("`Names` does not declare `Nope`")),
+            "{e:?}"
+        );
+
+        // (c) the arguments of an instance are resolved like any other names.
+        let e = check_modules(&[
+            (
+                "Main.alm",
+                "import Names is Lookup(Missing);\nproc start()\nbegin\nend;\n",
+            ),
+            g,
+        ]);
+        assert!(
+            e.iter().any(|m| m.contains("`Missing` is not declared")),
+            "{e:?}"
+        );
+
+        // ... and a generic module "cannot be imported without arguments" [4.4].
+        let e = check_modules(&[
+            ("Main.alm", "import Lookup;\nproc start()\nbegin\nend;\n"),
+            g,
+        ]);
+        assert!(
+            e.iter()
+                .any(|m| m.contains("cannot be imported without arguments")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn an_instance_gives_one_argument_per_generic_line() {
+        let g = (
+            "Pair.alm",
+            "generic type A;\ngeneric type B;\ntype Both is record a: A; b: B; end;\n",
+        );
+        let e = check_modules(&[
+            (
+                "Main.alm",
+                "import P is Pair(int);\nproc start()\nbegin\nend;\n",
+            ),
+            g,
+        ]);
+        assert!(
+            e.iter()
+                .any(|m| m.contains("has 2 generic parameters, and this instance gives 1")),
+            "{e:?}"
+        );
+        assert!(
+            check_modules(&[
+                (
+                    "Main.alm",
+                    "import P is Pair(int, bool);\nproc start()\nbegin\nend;\n"
+                ),
+                g,
+            ])
+            .is_empty()
+        );
+        // An ordinary module takes no arguments.
+        let e = check_modules(&[
+            (
+                "Main.alm",
+                "import X is Plain(int);\nproc start()\nbegin\nend;\n",
+            ),
+            ("Plain.alm", "type T is int;\n"),
+        ]);
+        assert!(
+            e.iter().any(|m| m.contains("is not a generic module")),
+            "{e:?}"
+        );
+    }
 
     /// Resolve a one-module program, returning the rendered diagnostics.
     fn check(source: &str) -> Vec<String> {
@@ -1323,7 +1571,10 @@ mod tests {
             check_modules(&[
                 (
                     "Main.alm",
-                    "import Inst is Gen(int);\nproc start()\nbegin\nend;\n",
+                    "const N is 10;\n\
+                     proc cmp(a: int, b: int): bool\nbegin\n  return a < b;\nend;\n\
+                     import Inst is Gen(int, N, cmp);\n\
+                     proc start()\nbegin\nend;\n",
                 ),
                 (
                     "Gen.alm",
@@ -1333,7 +1584,24 @@ mod tests {
                      proc howMany(): int\nbegin\n  return Count;\nend;\n",
                 ),
             ])
-            .is_empty()
+            .is_empty(),
+            "{:?}",
+            check_modules(&[
+                (
+                    "Main.alm",
+                    "const N is 10;\n\
+                     proc cmp(a: int, b: int): bool\nbegin\n  return a < b;\nend;\n\
+                     import Inst is Gen(int, N, cmp);\n\
+                     proc start()\nbegin\nend;\n",
+                ),
+                (
+                    "Gen.alm",
+                    "generic type T;\ngeneric const Count: int;\n\
+                     generic proc less(a: T, b: T): bool;\n\
+                     proc first(items: ref array of T): T\nbegin\n  return items[0];\nend;\n\
+                     proc howMany(): int\nbegin\n  return Count;\nend;\n",
+                ),
+            ])
         );
     }
 }

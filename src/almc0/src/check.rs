@@ -138,21 +138,49 @@ pub fn check(
     options: &alm_core::options::Options,
     diags: &mut Diagnostics,
 ) {
+    // The signature table first: a call may precede the declaration it names, both
+    // across modules and inside an `also` group [4.3, 7.2].
+    let sigs = crate::sig::collect(loaded, types, consts);
+    // Then the declaration-level rules, which do not depend on any body.
+    declarations(loaded, types, consts, diags);
+    // Generic instances: argument fitting, interning and the nesting limit [4.4]. The
+    // instance table is what Phase 3 lowers one copy of each instance from.
+    let _instances = crate::generic::check(loaded, types, consts, &sigs, diags);
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         for decl in &program.decls {
-            if let DeclKind::Proc { params, body, .. } = &decl.kind {
+            if let DeclKind::Proc {
+                name, params, body, ..
+            } = &decl.kind
+            {
                 let mut locals: BTreeMap<String, TypeId> = BTreeMap::new();
+                let mut proc_params: BTreeMap<String, crate::sig::Param> = BTreeMap::new();
                 let mut builder = crate::types::Lookup {
                     module: &m.name,
                     types,
                     consts,
                 };
                 for p in params {
-                    if let ParamType::Value(t) = &p.ty
-                        && let Some(id) = builder.resolve(t)
-                    {
-                        locals.insert(p.name.text.clone(), id);
+                    match &p.ty {
+                        ParamType::Value(t) => {
+                            if let Some(id) = builder.resolve(t) {
+                                locals.insert(p.name.text.clone(), id);
+                            }
+                        }
+                        ParamType::Proc {
+                            params: inner,
+                            result,
+                            ..
+                        } => {
+                            proc_params.insert(
+                                p.name.text.clone(),
+                                crate::sig::Param::Proc {
+                                    params: inner.iter().map(|t| builder.resolve(t)).collect(),
+                                    result: result.as_ref().and_then(|t| builder.resolve(t)),
+                                    has_result: result.is_some(),
+                                },
+                            );
+                        }
                     }
                 }
                 for v in &body.vars {
@@ -160,6 +188,7 @@ pub fn check(
                         locals.insert(v.name.text.clone(), id);
                     }
                 }
+                let sig = sigs.get(&m.name, &name.text);
                 let mut c = Checker {
                     module: &m.name,
                     symbols,
@@ -167,6 +196,11 @@ pub fn check(
                     consts,
                     options,
                     locals,
+                    sigs: &sigs,
+                    proc_params,
+                    result: sig.and_then(|s| s.result),
+                    has_result: sig.is_some_and(|s| s.has_result),
+                    loops: 0,
                     diags,
                 };
                 for s in &body.body {
@@ -174,6 +208,193 @@ pub fn check(
                 }
             }
         }
+    }
+}
+
+/// The rules that depend only on declarations, not on any procedure body.
+///
+/// Each is checked where the type is *written*, so the error names the `inbox of R`, the
+/// `publisher of V` or the `share` line that has to change, rather than the record that
+/// happens to contain the offending field.
+fn declarations(
+    loaded: &Loaded,
+    types: &Types,
+    consts: &crate::consts::Consts,
+    diags: &mut Diagnostics,
+) {
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        let mut lookup = crate::types::Lookup {
+            module: &m.name,
+            types,
+            consts,
+        };
+        let mut starts: Vec<Span> = Vec::new();
+        for decl in &program.decls {
+            match &decl.kind {
+                DeclKind::Type { ty, .. } => type_rules(ty, &mut lookup, types, diags),
+                DeclKind::Share { name, ty, .. } => {
+                    type_rules(ty, &mut lookup, types, diags);
+                    // "`T` must be a type that a message may carry and that may be
+                    // published" [4.2].
+                    if let Some(id) = lookup.resolve(ty)
+                        && let Some(bad) =
+                            crate::restrict::offender(types, id, crate::restrict::Use::Shared)
+                    {
+                        diags.push(
+                            Diagnostic::error(
+                                ty.span,
+                                crate::restrict::why(crate::restrict::Use::Shared, &bad),
+                            )
+                            .note(
+                                name.span,
+                                "a shared value is built before round 1 and read by \
+                                 every task [4.2]"
+                                    .to_owned(),
+                            ),
+                        );
+                    }
+                }
+                DeclKind::Proc {
+                    name,
+                    params,
+                    result,
+                    body,
+                } => {
+                    for p in params {
+                        match &p.ty {
+                            ParamType::Value(t) => type_rules(t, &mut lookup, types, diags),
+                            ParamType::Proc {
+                                params: inner,
+                                result,
+                                ..
+                            } => {
+                                for t in inner {
+                                    type_rules(t, &mut lookup, types, diags);
+                                }
+                                if let Some(t) = result {
+                                    type_rules(t, &mut lookup, types, diags);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(t) = result {
+                        type_rules(t, &mut lookup, types, diags);
+                    }
+                    for v in &body.vars {
+                        type_rules(&v.ty, &mut lookup, types, diags);
+                    }
+                    if name.text == "start" {
+                        starts.push(name.span);
+                        start_form(name, params, result, &m.name, loaded, diags);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let _ = starts;
+    }
+}
+
+/// "A program declares a procedure named `start`, in one of four forms: `start()`,
+/// `start(): int`, `start(queue: inbox of R)` or `start(queue: inbox of R): int`" [9.1].
+///
+/// That only the main module may declare it is checked by the loader [4.1]; what is
+/// checked here is the shape.
+fn start_form(
+    name: &crate::ast::Ident,
+    params: &[crate::ast::Param],
+    result: &Option<Type>,
+    module: &str,
+    loaded: &Loaded,
+    diags: &mut Diagnostics,
+) {
+    // Only the main module's `start` is the entry point; another module declaring one is
+    // the loader's error, not a wrong entry point.
+    if loaded
+        .modules
+        .get(loaded.main)
+        .is_none_or(|m| m.name != module)
+    {
+        return;
+    }
+    let forms = "`start()`, `start(): int`, `start(queue: inbox of R)` or \
+                 `start(queue: inbox of R): int`";
+    if params.len() > 1 {
+        diags.error(
+            name.span,
+            format!("`start` takes no parameter or one `inbox`: the four forms are {forms} [9.1]"),
+        );
+    } else if let Some(p) = params.first() {
+        let ok = matches!(&p.ty, ParamType::Value(t) if matches!(t.kind, crate::ast::TypeKind::Inbox(_)));
+        if !ok {
+            diags.error(
+                p.span,
+                format!("`start`'s only parameter may be an `inbox of R`: the four forms are {forms} [9.1]"),
+            );
+        }
+    }
+    if let Some(t) = result
+        && !matches!(t.kind, crate::ast::TypeKind::Int)
+    {
+        diags.error(
+            t.span,
+            format!(
+                "`start` gives an `int` exit status or no result at all: the four forms \
+                 are {forms} [9.1]"
+            ),
+        );
+    }
+}
+
+/// `inbox of R`, `mailbox of R` and `reply of R` carry messages [8.2]; `publisher of V`
+/// and `view of V` carry published graphs [8.12]. Recurse so that a record field or an
+/// array element is checked too.
+fn type_rules(
+    ty: &Type,
+    lookup: &mut crate::types::Lookup,
+    types: &Types,
+    diags: &mut Diagnostics,
+) {
+    use crate::ast::TypeKind as T;
+    use crate::restrict::Use;
+    let carried = match &ty.kind {
+        T::Inbox(q) | T::Mailbox(q) | T::Reply(q) => Some((q, Use::Message)),
+        T::View(q) | T::Publisher(q) => Some((q, Use::Published)),
+        T::Task(Some(q)) => Some((q, Use::Message)),
+        _ => None,
+    };
+    if let Some((q, what)) = carried
+        && let Some(id) = lookup.named(q)
+    {
+        if let Some(bad) = crate::restrict::offender(types, id, what) {
+            diags.error(ty.span, crate::restrict::why(what, &bad));
+        }
+        // "`R` is a record type" [8.2, 8.12].
+        if !matches!(
+            types.kind(types.underlying(id)),
+            crate::types::TypeKind::Record { .. } | crate::types::TypeKind::Error
+        ) {
+            diags.error(
+                ty.span,
+                format!(
+                    "the message or published type must be a record type, and {} is not \
+                     [8.2, 8.12]",
+                    types.describe(id)
+                ),
+            );
+        }
+    }
+    match &ty.kind {
+        T::Array { element, .. } | T::RefArray(element) | T::TapArray(element) => {
+            type_rules(element, lookup, types, diags);
+        }
+        T::Record { fields } => {
+            for f in fields {
+                type_rules(&f.ty, lookup, types, diags);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -185,6 +406,18 @@ struct Checker<'a, 'd> {
     options: &'a alm_core::options::Options,
     /// Parameters and locals of the procedure being checked.
     locals: BTreeMap<String, TypeId>,
+    /// Every user procedure in the program [7.2].
+    sigs: &'a crate::sig::Signatures,
+    /// The procedure parameters of the procedure being checked. They are second-class
+    /// [7.2], so they live here and not in `locals`: they have no type a variable could
+    /// have.
+    proc_params: BTreeMap<String, crate::sig::Param>,
+    /// The result of the procedure being checked, for `return` [7.2].
+    result: Option<TypeId>,
+    has_result: bool,
+    /// How many `while` loops enclose the statement being checked, for `exit`, `next`
+    /// and `defer` [5].
+    loops: usize,
     diags: &'d mut Diagnostics,
 }
 
@@ -205,9 +438,24 @@ impl Checker<'_, '_> {
                     self.one_rounding(value);
                 }
             }
-            StmtKind::Call { call, .. } | StmtKind::Defer { call, .. } => {
-                for a in &call.args {
-                    self.expr(a);
+            StmtKind::Call { call, void } => {
+                self.call(call);
+                self.void_rule(call, *void);
+            }
+            StmtKind::Defer { call, void } => {
+                // "A deferred call is an ordinary call" [5.1]: the same rules apply.
+                self.call(call);
+                self.void_rule(call, *void);
+                // "`defer` may not appear inside a `while`" [5.1]: the number of
+                // deferred calls a frame can hold has to be bounded by the program text.
+                if self.loops > 0 {
+                    self.diags.error(
+                        stmt.span,
+                        "`defer` cannot appear inside a `while`: the calls a frame may \
+                         hold are bounded by the program text, and a loop would make \
+                         the number depend on the run [5.1]"
+                            .to_owned(),
+                    );
                 }
             }
             StmtKind::If { arms, otherwise } => {
@@ -225,20 +473,79 @@ impl Checker<'_, '_> {
             }
             StmtKind::While { condition, body } => {
                 self.condition(condition, "a `while`");
+                self.loops += 1;
                 for s in body {
                     self.stmt(s);
                 }
+                self.loops -= 1;
             }
             StmtKind::Return(Some(e)) => {
-                self.expr(e);
+                let got = self.expr(e);
+                if self.has_result {
+                    self.assign(
+                        self.result.map_or(Typed::Unknown, Typed::Known),
+                        got,
+                        false,
+                        stmt.span,
+                        e.span,
+                    );
+                } else {
+                    self.diags.error(
+                        e.span,
+                        "this procedure has no result, so `return` takes no value [7.2]".to_owned(),
+                    );
+                }
             }
-            StmtKind::Return(None) | StmtKind::Exit | StmtKind::Next => {}
+            StmtKind::Return(None) => {
+                if self.has_result {
+                    self.diags.error(
+                        stmt.span,
+                        format!(
+                            "this procedure gives {}, so `return` needs a value [7.2]",
+                            self.result
+                                .map_or("a result".to_owned(), |r| self.types.describe(r))
+                        ),
+                    );
+                }
+            }
+            StmtKind::Exit | StmtKind::Next => {
+                // "`exit` leaves the innermost `while`, `next` begins its next round"
+                // [5]: outside a loop there is nothing for either to name.
+                if self.loops == 0 {
+                    let word = if matches!(stmt.kind, StmtKind::Exit) {
+                        "exit"
+                    } else {
+                        "next"
+                    };
+                    self.diags.error(
+                        stmt.span,
+                        format!("`{word}` is only allowed inside a `while` [5]"),
+                    );
+                }
+            }
             StmtKind::Raise(_) => {}
             StmtKind::Try { body, handlers } => {
                 for s in body {
                     self.stmt(s);
                 }
-                for h in handlers {
+                for (i, h) in handlers.iter().enumerate() {
+                    // "A handler that names no exception catches every exception and
+                    // must be the last" [5]: one that is not last makes every handler
+                    // after it unreachable.
+                    if h.exceptions.is_empty() && i + 1 < handlers.len() {
+                        self.diags.push(
+                            Diagnostic::error(
+                                h.span,
+                                "a `catch` that names no exception catches every \
+                                 exception, so it must be the last handler [5]"
+                                    .to_owned(),
+                            )
+                            .note(
+                                handlers[i + 1].span,
+                                "this handler can never be reached".to_owned(),
+                            ),
+                        );
+                    }
                     for s in &h.body {
                         self.stmt(s);
                     }
@@ -281,6 +588,16 @@ impl Checker<'_, '_> {
             ExprKind::Designator(d) => self.designator(d),
             ExprKind::Call { call, selectors } => {
                 let result = self.call(call);
+                if self.callee_has_result(call) == Some(false) {
+                    self.diags.error(
+                        call.span,
+                        format!(
+                            "`{}` has no result, so this call is a statement and not an \
+                             expression [7.2]",
+                            self.callee_name(&call.callee)
+                        ),
+                    );
+                }
                 // Selectors on a call result need a result type to select from, which
                 // the built-ins above never have (they return numbers and strings), so
                 // the check waits for user signatures [6].
@@ -786,6 +1103,310 @@ impl Checker<'_, '_> {
         library::lookup(&q.name.text).map(|l| l.name)
     }
 
+    /// "A call to a procedure with a result is an expression; as a statement it must be
+    /// written `void f(...)`, which discards the result. A call to a procedure without a
+    /// result is a statement and cannot be written with `void`" [7.2, 5].
+    fn void_rule(&mut self, call: &Call, void: bool) {
+        // `None` for a library procedure, whose result-ness is not in the table yet, and
+        // for a callee that was not found at all, which is reported elsewhere.
+        let Some(has_result) = self.callee_has_result(call) else {
+            return;
+        };
+        if !has_result {
+            if void {
+                self.diags.error(
+                    call.span,
+                    format!(
+                        "`{}` has no result, so there is nothing for `void` to discard \
+                         [7.2]",
+                        self.callee_name(&call.callee)
+                    ),
+                );
+            }
+            return;
+        }
+        if !void {
+            self.diags.push(
+                Diagnostic::error(
+                    call.span,
+                    format!(
+                        "`{}` gives a result, and a result is never discarded by \
+                         accident: write `void` before the call to discard it [7.2]",
+                        self.callee_name(&call.callee)
+                    ),
+                )
+                .note(call.span, "or use the call in an expression".to_owned()),
+            );
+        }
+    }
+
+    /// Whether the callee gives a result: `Some` only where the signature is known,
+    /// which is every user procedure and every procedure parameter [7.2].
+    fn callee_has_result(&mut self, call: &Call) -> Option<bool> {
+        if self.library_call(&call.callee).is_some() {
+            return None;
+        }
+        if call.callee.module.is_none()
+            && let Some(crate::sig::Param::Proc { has_result, .. }) =
+                self.proc_params.get(&call.callee.name.text)
+        {
+            return Some(*has_result);
+        }
+        let module = match &call.callee.module {
+            Some(m) => m.text.clone(),
+            None => self.module.to_owned(),
+        };
+        self.sigs
+            .get(&module, &call.callee.name.text)
+            .map(|s| s.has_result)
+    }
+
+    /// `String`, which the library declares as `ref array of char` [3.4].
+    fn predefined_string(&self) -> Typed {
+        self.types
+            .interned_ref_array_of_char()
+            .map_or(Typed::Unknown, Typed::Known)
+    }
+
+    /// How a callee is written, for a diagnostic.
+    fn callee_name(&self, q: &QIdent) -> String {
+        match &q.module {
+            Some(m) => format!("{}::{}", m.text, q.name.text),
+            None => q.name.text.clone(),
+        }
+    }
+
+    /// A call to a user procedure or to a procedure parameter [7.2]. `None` when the
+    /// callee is not one of those, which leaves it to the library path.
+    fn user_call(&mut self, call: &Call) -> Option<Typed> {
+        // A procedure parameter shadows everything else, as a local does [4.1].
+        if call.callee.module.is_none()
+            && let Some(p) = self.proc_params.get(&call.callee.name.text).cloned()
+        {
+            let crate::sig::Param::Proc {
+                params,
+                result,
+                has_result,
+            } = p
+            else {
+                return None;
+            };
+            self.check_args(
+                call,
+                &params
+                    .iter()
+                    .map(|t| crate::sig::Param::Value(*t))
+                    .collect::<Vec<_>>(),
+                None,
+            );
+            return Some(if has_result {
+                result.map_or(Typed::Unknown, Typed::Known)
+            } else {
+                Typed::Unknown
+            });
+        }
+        let module = match &call.callee.module {
+            Some(m) => m.text.clone(),
+            None => self.module.to_owned(),
+        };
+        let sig = self.sigs.get(&module, &call.callee.name.text)?.clone();
+        self.check_args(call, &sig.params, Some(sig.span));
+        Some(if sig.has_result {
+            sig.result.map_or(Typed::Unknown, Typed::Known)
+        } else {
+            Typed::Unknown
+        })
+    }
+
+    /// The arguments of a call to a user procedure: the count exactly, then each one
+    /// against its parameter [7.2].
+    fn check_args(&mut self, call: &Call, params: &[crate::sig::Param], declared: Option<Span>) {
+        if call.args.len() != params.len() {
+            let mut d = Diagnostic::error(
+                call.span,
+                format!(
+                    "`{}` takes {} argument{}, and this call gives {} [7.2]",
+                    self.callee_name(&call.callee),
+                    params.len(),
+                    if params.len() == 1 { "" } else { "s" },
+                    call.args.len()
+                ),
+            );
+            if let Some(at) = declared {
+                d = d.note(at, "declared here".to_owned());
+            }
+            self.diags.push(d);
+            return;
+        }
+        for (i, (arg, want)) in call.args.iter().zip(params).enumerate() {
+            match want {
+                crate::sig::Param::Value(want) => {
+                    let got = self.expr(arg);
+                    self.argument(*want, got, arg, i, declared);
+                }
+                crate::sig::Param::Proc { .. } => {
+                    self.procedure_argument(arg, want, i, declared);
+                }
+            }
+        }
+    }
+
+    /// One argument against its parameter [7.2].
+    ///
+    /// A *variable* argument is an alias for the caller's variable, so its type must be
+    /// the parameter's exactly: there is no storage into which a converted value could
+    /// go. An argument that is not a variable "is evaluated into a temporary, and the
+    /// temporary is what is aliased", so the ordinary assignment rules apply to it.
+    fn argument(
+        &mut self,
+        want: Option<TypeId>,
+        got: Typed,
+        arg: &Expr,
+        index: usize,
+        declared: Option<Span>,
+    ) {
+        let Some(want) = want else { return };
+        // `ref R` to a `tap R` parameter takes a tap, into a temporary [7.6]. It is not
+        // an alias, which is exactly why it is allowed from a variable.
+        if let Typed::Known(g) = got
+            && self.types.taps_the_same(want, g)
+        {
+            return;
+        }
+        let variable = match &arg.kind {
+            ExprKind::Designator(d) => self.is_variable(d),
+            _ => false,
+        };
+        if !variable {
+            self.assign(Typed::Known(want), got, false, arg.span, arg.span);
+            return;
+        }
+        if let Typed::Known(g) = got
+            && g != want
+        {
+            let mut d = Diagnostic::error(
+                arg.span,
+                format!(
+                    "argument {} is {}, and the parameter is {}: a variable argument is \
+                     an alias for the caller's variable, so its type must match exactly \
+                     [7.2]",
+                    index + 1,
+                    self.types.describe(g),
+                    self.types.describe(want)
+                ),
+            );
+            if let Some(at) = declared {
+                d = d.note(at, "declared here".to_owned());
+            }
+            self.diags.push(d);
+        }
+    }
+
+    /// The argument of a procedure parameter: "the name of a procedure whose parameter
+    /// and result types match exactly" [7.2].
+    fn procedure_argument(
+        &mut self,
+        arg: &Expr,
+        want: &crate::sig::Param,
+        index: usize,
+        declared: Option<Span>,
+    ) {
+        let crate::sig::Param::Proc {
+            params: want_params,
+            result: want_result,
+            has_result: want_has,
+        } = want
+        else {
+            return;
+        };
+        // It must be a bare name, not a call and not an expression.
+        let ExprKind::Designator(d) = &arg.kind else {
+            self.diags.error(
+                arg.span,
+                format!(
+                    "argument {} must be the name of a procedure: procedures are \
+                     second-class, so there is no expression that gives one [7.2]",
+                    index + 1
+                ),
+            );
+            return;
+        };
+        if !d.selectors.is_empty() {
+            self.diags.error(
+                arg.span,
+                "a procedure name takes no fields or elements [7.2]".to_owned(),
+            );
+            return;
+        }
+        // Passing a procedure parameter on is allowed: "It can be passed on to another
+        // procedure" [7.2].
+        if d.base.module.is_none()
+            && let Some(p) = self.proc_params.get(&d.base.name.text).cloned()
+        {
+            if &p != want {
+                self.mismatched_procedure(arg.span, index, declared);
+            }
+            return;
+        }
+        let module = match &d.base.module {
+            Some(m) => m.text.clone(),
+            None => self.module.to_owned(),
+        };
+        let Some(sig) = self.sigs.get(&module, &d.base.name.text).cloned() else {
+            // Not a procedure at all. If it is a variable, the type error below says so;
+            // if it is nothing, resolution has already reported it.
+            if self.locals.contains_key(&d.base.name.text) {
+                self.diags.error(
+                    arg.span,
+                    format!(
+                        "argument {} must be the name of a procedure, and `{}` is a \
+                         variable [7.2]",
+                        index + 1,
+                        d.base.name.text
+                    ),
+                );
+            }
+            return;
+        };
+        let got_params: Vec<Option<TypeId>> = sig
+            .params
+            .iter()
+            .map(|p| match p {
+                crate::sig::Param::Value(t) => *t,
+                // A procedure that itself takes a procedure cannot match a `proctype`,
+                // whose parameters are plain types [10].
+                crate::sig::Param::Proc { .. } => None,
+            })
+            .collect();
+        let value_params = sig
+            .params
+            .iter()
+            .all(|p| matches!(p, crate::sig::Param::Value(_)));
+        if !value_params
+            || got_params.len() != want_params.len()
+            || got_params != *want_params
+            || sig.has_result != *want_has
+            || sig.result != *want_result
+        {
+            self.mismatched_procedure(arg.span, index, declared);
+        }
+    }
+
+    fn mismatched_procedure(&mut self, at: Span, index: usize, declared: Option<Span>) {
+        let mut d = Diagnostic::error(
+            at,
+            format!(
+                "argument {} does not match the declared procedure type: the parameter \
+                 and result types must match exactly [7.2]",
+                index + 1
+            ),
+        );
+        if let Some(at) = declared {
+            d = d.note(at, "declared here".to_owned());
+        }
+        self.diags.push(d);
+    }
+
     /// Is this call a rounding step [7.4]? See `crate::rounding`.
     fn rounding_step(&self, call: &Call) -> Option<rounding::Kind> {
         match (self.library_call(&call.callee)?, call.args.len()) {
@@ -805,10 +1426,11 @@ impl Checker<'_, '_> {
     /// terms of them. The rest — `len`, the task, handle and view calls — and every
     /// user procedure wait for the signature table.
     fn call(&mut self, call: &Call) -> Typed {
-        let args: Vec<Typed> = call.args.iter().map(|a| self.expr(a)).collect();
         let Some(name) = self.library_call(&call.callee) else {
-            return Typed::Unknown;
+            // Not a library name: a user procedure, or a procedure parameter [7.2].
+            return self.user_call(call).unwrap_or(Typed::Unknown);
         };
+        let args: Vec<Typed> = call.args.iter().map(|a| self.expr(a)).collect();
         let span = call.span;
         match name {
             // `divide(a, b, k)` and `divide(a, b, k, mode)`: "the quotient of `a` and
@@ -948,10 +1570,233 @@ impl Checker<'_, '_> {
                     None => Typed::Unknown,
                 }
             }
+            // `spawn(body, args...)` [8.1]. Its rules are about what may cross into
+            // another task, so they are checked here and not by a signature.
+            "spawn" => self.spawn(call),
+            // "`len(a)`: length of any array" [9]. Unhidable [4.1], because the language
+            // itself relies on it.
+            "len" => {
+                if !self.arity(call, &[1], "`len(a)`, for any array") {
+                    return Typed::Unknown;
+                }
+                if let Typed::Known(id) = args[0] {
+                    let k = self.types.kind(self.types.underlying(id)).clone();
+                    if !matches!(
+                        k,
+                        TypeKind::Array { .. }
+                            | TypeKind::RefArray(_)
+                            | TypeKind::TapArray(_)
+                            | TypeKind::Error
+                    ) {
+                        self.diags.error(
+                            call.args[0].span,
+                            format!(
+                                "`len` takes an array, and {} is not one [9]",
+                                self.types.describe(id)
+                            ),
+                        );
+                    }
+                } else if !matches!(args[0], Typed::Unknown) {
+                    self.diags.error(
+                        call.args[0].span,
+                        format!(
+                            "`len` takes an array, and {} is not one [9]",
+                            self.describe(args[0])
+                        ),
+                    );
+                }
+                Typed::number(Num::Int)
+            }
+            // "`fixedStr(x)`: the decimal text of a `fixed` value with all its scale
+            // digits" [9.2]. Polymorphic in the scale, so the compiler checks it [9].
+            "fixedStr" => {
+                if !self.arity(call, &[1], "`fixedStr(x)`, for a number") {
+                    return Typed::Unknown;
+                }
+                self.number_arg(call, &args, 0, name);
+                self.predefined_string()
+            }
             // Every other library name: its signature is ordinary library code, or one
             // of the task, handle and view built-ins, both of which are later slices.
             _ => Typed::Unknown,
         }
+    }
+
+    /// `spawn(body, args...)`: the body is a procedure name, the remaining arguments are
+    /// bound to its parameters, and what may be one is restricted [8.1].
+    fn spawn(&mut self, call: &Call) -> Typed {
+        if call.args.is_empty() {
+            self.diags.error(
+                call.span,
+                "`spawn` takes a task body and then its arguments: `spawn(body, ...)` \
+                 [8.1]"
+                    .to_owned(),
+            );
+            return Typed::Unknown;
+        }
+        // The body is the name of a procedure, as a procedure argument is [7.2].
+        let ExprKind::Designator(d) = &call.args[0].kind else {
+            self.diags.error(
+                call.args[0].span,
+                "the first argument of `spawn` is the name of the task body [8.1]".to_owned(),
+            );
+            return Typed::Unknown;
+        };
+        let module = match &d.base.module {
+            Some(m) => m.text.clone(),
+            None => self.module.to_owned(),
+        };
+        let Some(sig) = self.sigs.get(&module, &d.base.name.text).cloned() else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`{}` is not a procedure, so it cannot be a task body [8.1]",
+                    d.base.name.text
+                ),
+            );
+            return Typed::Unknown;
+        };
+        if sig.has_result {
+            self.diags.push(
+                Diagnostic::error(
+                    call.args[0].span,
+                    "a task body has no result: a task finishes, it does not return a \
+                     value to its parent [8.1]"
+                        .to_owned(),
+                )
+                .note(sig.span, "declared here".to_owned()),
+            );
+        }
+        // "If its first parameter has type `inbox of R` ... the task has an inbox and the
+        // parameter is bound to it. Otherwise the task has no inbox" [8.1]. The inbox is
+        // supplied by the runtime, so the arguments bind to the parameters after it.
+        let inbox = sig.params.first().and_then(|p| match p {
+            crate::sig::Param::Value(Some(id)) => match self.types.kind(self.types.underlying(*id))
+            {
+                TypeKind::Inbox(r) => Some(*r),
+                _ => None,
+            },
+            _ => None,
+        });
+        let bound = if inbox.is_some() { 1 } else { 0 };
+        let want = &sig.params[bound.min(sig.params.len())..];
+        let given = &call.args[1..];
+        if given.len() != want.len() {
+            self.diags.push(
+                Diagnostic::error(
+                    call.span,
+                    format!(
+                        "`{}` takes {} argument{} after its inbox, and this `spawn` \
+                         gives {} [8.1]",
+                        d.base.name.text,
+                        want.len(),
+                        if want.len() == 1 { "" } else { "s" },
+                        given.len()
+                    ),
+                )
+                .note(sig.span, "declared here".to_owned()),
+            );
+            return self.task_of(inbox);
+        }
+        for (i, (arg, p)) in given.iter().zip(want).enumerate() {
+            let crate::sig::Param::Value(Some(want_id)) = p else {
+                // A procedure parameter cannot be a `spawn` argument: procedures are
+                // second-class and a task body's call graph must be visible [7.2].
+                self.diags.error(
+                    arg.span,
+                    "a task body's procedure parameter cannot be given at `spawn`: \
+                     procedures are second-class [7.2, 8.1]"
+                        .to_owned(),
+                );
+                continue;
+            };
+            let got = self.expr(arg);
+            self.spawn_argument(*want_id, got, arg, i + 1, sig.span);
+        }
+        self.task_of(inbox)
+    }
+
+    /// `task of R` when the body has an inbox of `R`, and `task` when it has none [8.1].
+    fn task_of(&self, inbox: Option<TypeId>) -> Typed {
+        match inbox {
+            Some(r) => self
+                .types
+                .find(&TypeKind::Task(Some(r)))
+                .map_or(Typed::Unknown, Typed::Known),
+            None => self
+                .types
+                .find(&TypeKind::Task(None))
+                .map_or(Typed::Unknown, Typed::Known),
+        }
+    }
+
+    /// One `spawn` argument [8.1].
+    fn spawn_argument(&mut self, want: TypeId, got: Typed, arg: &Expr, index: usize, at: Span) {
+        let under = self.types.kind(self.types.underlying(want)).clone();
+        let exact = |n: &str| {
+            format!(
+                "argument {index} must be given a value of exactly type {n}, never a \
+                 record that contains one [8.1]"
+            )
+        };
+        match &under {
+            // "An `inbox` or a `task` cannot be an argument" [8.1].
+            TypeKind::Inbox(_) | TypeKind::Task(_) => {
+                self.diags.push(
+                    Diagnostic::error(
+                        arg.span,
+                        "an `inbox` or a `task` cannot be a `spawn` argument: an \
+                         inbox belongs to its own task, and a task handle is its \
+                         parent's [8.1]"
+                            .to_owned(),
+                    )
+                    .note(at, "declared here".to_owned()),
+                );
+                return;
+            }
+            // "A parameter of type `mailbox`, `File`, `Listener` or `publisher` must be
+            // given an argument of exactly that type" [8.1].
+            TypeKind::Mailbox(_) | TypeKind::Publisher(_) | TypeKind::Opaque { .. } => {
+                if let Typed::Known(g) = got
+                    && self.types.underlying(g) != self.types.underlying(want)
+                {
+                    self.diags
+                        .error(arg.span, exact(&self.types.describe(want)));
+                    return;
+                }
+                // "A `File`, `Listener` or `publisher` argument must be a variable. It is
+                // **moved**" [8.1].
+                let movable = matches!(under, TypeKind::Publisher(_) | TypeKind::Opaque { .. });
+                let variable = match &arg.kind {
+                    ExprKind::Designator(d) => self.is_variable(d),
+                    _ => false,
+                };
+                if movable && !variable {
+                    self.diags.error(
+                        arg.span,
+                        format!(
+                            "argument {index} is moved into the new task, so it must be \
+                             a variable: the variable becomes `nil` when the call \
+                             succeeds [8.1]"
+                        ),
+                    );
+                }
+                return;
+            }
+            _ => {}
+        }
+        // "Plain data is copied as a message is copied" [8.1], so it must be a type a
+        // message may carry [8.2].
+        if let Some(bad) =
+            crate::restrict::offender(self.types, want, crate::restrict::Use::Message)
+        {
+            self.diags.error(
+                arg.span,
+                crate::restrict::why(crate::restrict::Use::Message, &bad),
+            );
+            return;
+        }
+        self.argument(Some(want), got, arg, index, Some(at));
     }
 
     /// Check a built-in's argument count. `shape` completes "takes ...".
@@ -1612,6 +2457,341 @@ mod tests {
                  end;\n"
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_call_matches_the_signature_in_count_and_in_type() {
+        let e = check_one(
+            "proc take(a: int, b: bool)\nbegin\nend;\n\
+             proc start()\n  var n: int;\nbegin\n  take(n);\nend;\n",
+        );
+        assert!(e.iter().any(|m| m.contains("takes 2 arguments")), "{e:?}");
+        let e = check_one(
+            "proc take(a: int)\nbegin\nend;\n\
+             proc start()\n  var f: bool;\nbegin\n  take(f);\nend;\n",
+        );
+        assert!(e.iter().any(|m| m.contains("must match exactly")), "{e:?}");
+        // The matching call is accepted.
+        assert!(
+            check_one(
+                "proc take(a: int, b: bool)\nbegin\nend;\n\
+                 proc start()\n  var n: int;\n  var f: bool;\nbegin\n  take(n, f);\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_result_is_never_discarded_by_accident() {
+        // [7.2]: a call with a result is an expression; as a statement it needs `void`.
+        let e = check_one(
+            "proc gives(): int\nbegin\n  return 1;\nend;\n\
+             proc start()\nbegin\n  gives();\nend;\n",
+        );
+        assert!(e.iter().any(|m| m.contains("write `void`")), "{e:?}");
+        assert!(
+            check_one(
+                "proc gives(): int\nbegin\n  return 1;\nend;\n\
+                 proc start()\nbegin\n  void gives();\nend;\n"
+            )
+            .is_empty()
+        );
+        // And `void` on a procedure without a result has nothing to discard.
+        let e =
+            check_one("proc plain()\nbegin\nend;\nproc start()\nbegin\n  void plain();\nend;\n");
+        assert!(
+            e.iter()
+                .any(|m| m.contains("nothing for `void` to discard")),
+            "{e:?}"
+        );
+        // A call with no result is not an expression either.
+        let e = check_one(
+            "proc plain()\nbegin\nend;\n\
+             proc start()\n  var n: int;\nbegin\n  n := plain();\nend;\n",
+        );
+        assert!(
+            e.iter().any(|m| m.contains("is a statement and not an")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn return_matches_the_declared_result() {
+        let e = check_one("proc gives(): int\nbegin\n  return;\nend;\n");
+        assert!(
+            e.iter().any(|m| m.contains("`return` needs a value")),
+            "{e:?}"
+        );
+        let e = check_one("proc plain()\nbegin\n  return 1;\nend;\n");
+        assert!(e.iter().any(|m| m.contains("takes no value")), "{e:?}");
+        let e = check_one("proc gives(): int\nbegin\n  return true;\nend;\n");
+        assert!(!e.is_empty(), "a `bool` is not an `int`");
+    }
+
+    #[test]
+    fn exit_and_next_need_a_loop_and_defer_may_not_be_in_one() {
+        let e = check_one("proc start()\nbegin\n  exit;\nend;\n");
+        assert!(
+            e.iter().any(|m| m.contains("`exit` is only allowed")),
+            "{e:?}"
+        );
+        let e = check_one("proc start()\nbegin\n  next;\nend;\n");
+        assert!(
+            e.iter().any(|m| m.contains("`next` is only allowed")),
+            "{e:?}"
+        );
+        assert!(
+            check_one("proc start()\nbegin\n  while true do\n    exit;\n  end;\nend;\n").is_empty()
+        );
+        // [5.1]: `defer` inside a `while` would make the count depend on the run.
+        let e = check_one(
+            "proc plain()\nbegin\nend;\n\
+             proc start()\nbegin\n  while true do\n    defer plain();\n  end;\nend;\n",
+        );
+        assert!(
+            e.iter()
+                .any(|m| m.contains("cannot appear inside a `while`")),
+            "{e:?}"
+        );
+        assert!(
+            check_one("proc plain()\nbegin\nend;\nproc start()\nbegin\n  defer plain();\nend;\n")
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_nameless_handler_must_be_last() {
+        let e = check_one(
+            "exception Boom;\nproc start()\nbegin\n  try\n  catch do\n  catch Boom do\n  end;\nend;\n",
+        );
+        assert!(
+            e.iter().any(|m| m.contains("must be the last handler")),
+            "{e:?}"
+        );
+        assert!(
+            check_one(
+                "exception Boom;\nproc start()\nbegin\n  try\n  catch Boom do\n  catch do\n  end;\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_procedure_parameter_takes_a_procedure_name_that_matches_exactly() {
+        let ok = "proc less(a: int, b: int): bool\nbegin\n  return a < b;\nend;\n\
+                  proc sort(cmp: proc(int, int): bool)\nbegin\nend;\n";
+        assert!(check_one(&format!("{ok}proc start()\nbegin\n  sort(less);\nend;\n")).is_empty());
+        // A mismatched signature.
+        let e = check_one(&format!(
+            "{ok}proc other(a: int): bool\nbegin\n  return true;\nend;\n\
+             proc start()\nbegin\n  sort(other);\nend;\n"
+        ));
+        assert!(e.iter().any(|m| m.contains("match exactly")), "{e:?}");
+        // A variable is not a procedure.
+        let e = check_one(&format!(
+            "{ok}proc start()\n  var n: int;\nbegin\n  sort(n);\nend;\n"
+        ));
+        assert!(e.iter().any(|m| m.contains("name of a procedure")), "{e:?}");
+    }
+
+    #[test]
+    fn instantiations_nest_at_most_thirty_two_deep() {
+        // [4.4]: "Instantiations can nest at most 32 deep. A chain that goes deeper is a
+        // compile error that names the chain." The chain counted is the one from the
+        // module the instance is written in, so `Main` plus 32 generics is the limit.
+        let chain = |n: usize| {
+            let mut files = vec![(
+                "Main.alm".to_owned(),
+                "import I is G0(int);
+proc start()
+begin
+end;
+"
+                .to_owned(),
+            )];
+            for i in 0..n {
+                let mut text = "generic type T;
+"
+                .to_owned();
+                if i + 1 < n {
+                    text.push_str(&format!(
+                        "import Next is G{}(T);
+",
+                        i + 1
+                    ));
+                }
+                text.push_str(&format!(
+                    "proc use{i}(x: T): T
+begin
+  return x;
+end;
+"
+                ));
+                files.push((format!("G{i}.alm"), text));
+            }
+            let borrowed: Vec<(&str, &str)> = files
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            check_modules(&borrowed)
+        };
+        // Thirty-two generics under `Main` is a chain of 33 names, which is one too deep.
+        let e = chain(32);
+        assert!(
+            e.iter().any(|m| m.contains("nest more than 32 deep")),
+            "{e:?}"
+        );
+        // The diagnostic names the chain, which is the part of the rule worth pinning.
+        assert!(
+            e.iter()
+                .any(|m| m.contains("Main -> G0 -> G1") && m.contains("G31")),
+            "{e:?}"
+        );
+        // One shallower is accepted.
+        assert!(
+            !chain(31)
+                .iter()
+                .any(|m| m.contains("nest more than 32 deep")),
+            "{:?}",
+            chain(31)
+        );
+    }
+
+    #[test]
+    fn an_opaque_type_parameter_refuses_every_operation_four_four_names() {
+        // [4.4]: a value of type `T` "cannot be compared with `=`, ordered, used in
+        // arithmetic, compared with `nil`, indexed or have fields selected", and `=` is
+        // rejected on records that contain one.
+        let e = check_one(
+            "generic type T;\ntype Box is record v: T; end;\n\
+             proc bad(a: T, b: T, bx: Box): bool\n  var n: int;\nbegin\n  \
+             if a = b then end;\n  if a < b then end;\n  n := a + b;\n  \
+             if a ~ nil then end;\n  n := a[0];\n  n := a.v;\n  if bx = bx then end;\n  \
+             return true;\nend;\n",
+        );
+        for want in [
+            "`=` is not defined on",
+            "`<` works on numbers",
+            "`+` works on numbers",
+            "is not a reference, a mailbox or a view",
+            "cannot be indexed",
+            "has no fields",
+        ] {
+            assert!(
+                e.iter().any(|m| m.contains(want)),
+                "missing {want:?}: {e:?}"
+            );
+        }
+        assert!(
+            e.iter().any(|m| m.contains("it contains Main::T")),
+            "a record containing T: {e:?}"
+        );
+    }
+
+    #[test]
+    fn len_takes_an_array_and_gives_an_int() {
+        assert!(
+            check_one(
+                "proc start()\n  var a: ref array of int;\n  var n: int;\nbegin\n  \
+                 n := len(a);\nend;\n"
+            )
+            .is_empty()
+        );
+        let e = check_one("proc start()\n  var n: int;\nbegin\n  n := len(n);\nend;\n");
+        assert!(
+            e.iter().any(|m| m.contains("`len` takes an array")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn spawn_checks_its_body_and_its_arguments() {
+        let body = "type M is record x: int; end;\n\
+                    proc worker(queue: inbox of M, n: int)\nbegin\nend;\n";
+        assert!(
+            check_one(&format!(
+                "{body}proc start()\n  var h: task of M;\n  var n: int;\nbegin\n  \
+                 h := spawn(worker, n);\nend;\n"
+            ))
+            .is_empty()
+        );
+        // The count is after the inbox, which the runtime supplies [8.1].
+        let e = check_one(&format!(
+            "{body}proc start()\n  var h: task of M;\nbegin\n  h := spawn(worker);\nend;\n"
+        ));
+        assert!(e.iter().any(|m| m.contains("after its inbox")), "{e:?}");
+        // "An `inbox` or a `task` cannot be an argument" [8.1].
+        let e = check_one(
+            "type M is record x: int; end;\n\
+             proc worker(a: inbox of M)\nbegin\nend;\n\
+             proc outer(queue: inbox of M)\nbegin\n  void spawn(worker, queue);\nend;\n",
+        );
+        assert!(!e.is_empty(), "an inbox as a second argument: {e:?}");
+        // A task body has no result [8.1].
+        let e = check_one(
+            "proc gives(): int\nbegin\n  return 1;\nend;\n\
+             proc start()\nbegin\n  void spawn(gives);\nend;\n",
+        );
+        assert!(
+            e.iter().any(|m| m.contains("a task body has no result")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_message_a_published_value_and_a_shared_value_refuse_what_cannot_travel() {
+        // [8.2]: a message may not contain a `mailbox`; [8.12] nor a `reply`; [4.2] the
+        // shared value must satisfy both.
+        let e = check_one(
+            "type M is record x: int; end;\n\
+             type Bad is record mb: mailbox of M; end;\n\
+             type Q is inbox of Bad;\nproc start()\nbegin\nend;\n",
+        );
+        assert!(
+            e.iter().any(|m| m.contains("a message cannot contain")),
+            "{e:?}"
+        );
+        let e = check_one(
+            "type M is record x: int; end;\n\
+             type Bad is record r: reply of M; end;\n\
+             type V is view of Bad;\nproc start()\nbegin\nend;\n",
+        );
+        assert!(
+            e.iter()
+                .any(|m| m.contains("a published value cannot contain")),
+            "{e:?}"
+        );
+        // A `tap` cannot be in any of them [7.6].
+        let e = check_one(
+            "type M is record x: int; end;\n\
+             type Bad is record t: tap M; end;\n\
+             type Q is inbox of Bad;\nproc start()\nbegin\nend;\n",
+        );
+        assert!(e.iter().any(|m| m.contains("cannot contain tap")), "{e:?}");
+    }
+
+    #[test]
+    fn start_has_one_of_four_forms() {
+        assert!(check_one("proc start()\nbegin\nend;\n").is_empty());
+        assert!(check_one("proc start(): int\nbegin\n  return 0;\nend;\n").is_empty());
+        assert!(
+            check_one(
+                "type M is record x: int; end;\n\
+                 proc start(queue: inbox of M)\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+        let e = check_one("proc start(): bool\nbegin\n  return true;\nend;\n");
+        assert!(
+            e.iter().any(|m| m.contains("`start` gives an `int`")),
+            "{e:?}"
+        );
+        let e = check_one("proc start(n: int)\nbegin\nend;\n");
+        assert!(
+            e.iter()
+                .any(|m| m.contains("only parameter may be an `inbox of R`")),
+            "{e:?}"
         );
     }
 

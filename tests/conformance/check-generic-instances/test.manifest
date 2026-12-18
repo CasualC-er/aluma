@@ -1,0 +1,4 @@
+# name: generic instances: arity, kinds, fitting and the built-in rule [4.4]
+# source: documentation/language_reference.md:4.4
+mode = compile-error
+main = Main.alm

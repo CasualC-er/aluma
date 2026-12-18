@@ -1,8 +1,13 @@
-import IntList;
+proc max(a: String, b: String): String
+begin
+  if stringcmp(a, b) >= 0 then
+    return a;
+  end;
+  return b;
+end;
 
 proc start(): int
-  var l: IntList::List;
 begin
-  IntList::push(l, 1);
-  return IntList::pop(l);
+  writeLine(max("apple", "pear"));
+  return std::max(3, 9);
 end;

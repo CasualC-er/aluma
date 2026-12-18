@@ -1,0 +1,4 @@
+# name: parameters, calls, `void`, `return` and the statement rules [7.2, 5, 9.1]
+# source: documentation/language_reference.md:7.2
+mode = compile-error
+main = Calls.alm

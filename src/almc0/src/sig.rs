@@ -1,0 +1,134 @@
+//! The signature table: what every user procedure takes and gives [7.2].
+//!
+//! Built before any body is checked, because a call may precede the declaration it names
+//! — within a module declaration-before-use applies to *names* [4.3], but a call across
+//! modules has no such order, and a `proc` in an `also` group may be called by the
+//! procedure declared before it.
+//!
+//! Library procedures are not here: they are polymorphic in ways no table expresses
+//! (`len` over every array, `min` over every number type), so `check::call` handles them
+//! by name [4.1]. A module that declares its own procedure of a library name hides it,
+//! and then this table is what the call resolves against.
+
+use std::collections::BTreeMap;
+
+use alm_core::Span;
+
+use crate::ast::{DeclKind, ParamType};
+use crate::load::Loaded;
+use crate::types::{Lookup, TypeId, Types};
+
+/// One parameter of a user procedure.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Param {
+    /// An ordinary by-reference parameter [7.2]. `None` when its type did not resolve,
+    /// which has been reported already and must not be reported again at every call.
+    Value(Option<TypeId>),
+    /// A procedure parameter: `less: proc(int, int): bool` [7.2]. Second-class, so the
+    /// argument is the *name* of a procedure whose signature matches exactly.
+    Proc {
+        params: Vec<Option<TypeId>>,
+        result: Option<TypeId>,
+        /// `true` when the written signature had a result at all, so that "no result"
+        /// and "a result this checker could not resolve" stay apart.
+        has_result: bool,
+    },
+}
+
+/// What one procedure takes and gives.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Sig {
+    pub params: Vec<Param>,
+    /// `None` for a procedure with no result, which [7.2] makes a statement-only call.
+    pub result: Option<TypeId>,
+    pub has_result: bool,
+    /// Where it was declared, for the "declared here" note.
+    pub span: Span,
+    /// The names of the parameters, for a diagnostic that can say which one is wrong.
+    pub names: Vec<String>,
+}
+
+impl Sig {
+    /// The arity a call must match. Every parameter is required: there are no defaults
+    /// and no variadic procedures.
+    pub fn arity(&self) -> usize {
+        self.params.len()
+    }
+}
+
+/// Every user procedure in the program, by module and name.
+#[derive(Default, Debug)]
+pub struct Signatures {
+    by_name: BTreeMap<(String, String), Sig>,
+}
+
+impl Signatures {
+    pub fn get(&self, module: &str, name: &str) -> Option<&Sig> {
+        self.by_name.get(&(module.to_owned(), name.to_owned()))
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_name.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_name.is_empty()
+    }
+}
+
+/// Collect the signatures of every procedure in every module.
+///
+/// A type that does not resolve becomes `None` rather than an error: whatever made it
+/// unresolvable has already been reported by name resolution or by the type graph, and a
+/// second message about the same type would be noise. `None` then matches anything, so
+/// one bad declaration does not produce an error at every call of the procedure.
+pub fn collect(loaded: &Loaded, types: &Types, consts: &crate::consts::Consts) -> Signatures {
+    let mut out = Signatures::default();
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        let mut lookup = Lookup {
+            module: &m.name,
+            types,
+            consts,
+        };
+        for decl in &program.decls {
+            let DeclKind::Proc {
+                name,
+                params,
+                result,
+                ..
+            } = &decl.kind
+            else {
+                continue;
+            };
+            let mut ps = Vec::with_capacity(params.len());
+            let mut names = Vec::with_capacity(params.len());
+            for p in params {
+                names.push(p.name.text.clone());
+                ps.push(match &p.ty {
+                    ParamType::Value(t) => Param::Value(lookup.resolve(t)),
+                    ParamType::Proc {
+                        params: inner,
+                        result,
+                        ..
+                    } => Param::Proc {
+                        params: inner.iter().map(|t| lookup.resolve(t)).collect(),
+                        result: result.as_ref().and_then(|t| lookup.resolve(t)),
+                        has_result: result.is_some(),
+                    },
+                });
+            }
+            out.by_name.insert(
+                (m.name.clone(), name.text.clone()),
+                Sig {
+                    params: ps,
+                    result: result.as_ref().and_then(|t| lookup.resolve(t)),
+                    has_result: result.is_some(),
+                    span: name.span,
+                    names,
+                },
+            );
+        }
+    }
+    out
+}

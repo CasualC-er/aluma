@@ -89,21 +89,21 @@ is what makes "alongside" checkable.
 - [x] `divide`/`rescale` with and without a mode; the six rounding modes [7.4]
 - [x] Named number types and tags: `+ -` and comparison rules, everything else untagged, assignment and argument rules [7.4] — *`_` keeps the tag, amendment A-006; the argument rules wait on calls, item below*
 - [x] `=` only on reference-free values; `~` only on refs/mailboxes/views [7.1]
-- [ ] Parameter rules: all by reference, variable arguments match exactly, non-variable arguments become temporaries [7.2]
-- [ ] Procedure parameters: `proc(T,...):T` types, exact match, second-class [7.2]
-- [ ] Statement checks: `void` required and forbidden cases, `exit`/`next` inside `while` only, `defer` not inside `while`, nameless handler last [5]
-- [ ] Message-type reachability: no `inbox`/`mailbox`/`publisher`/`task`/`File`/`Listener` [8.2]
-- [ ] `spawn` argument rules: exact types for `mailbox`/`File`/`Listener`/`publisher`, no `inbox`/`task` [8.1]
-- [ ] `share` type restrictions [4.2] — *the no-assignment rule is done, with the rest of the assignment-target rules; what is left is which types a `share` may hold*
-- [ ] Published-type restrictions [8.12]
-- [ ] `start` in the main module only, in one of the four forms [9.1]
-- [ ] Builtin signature checking for the polymorphic set [9] — *done: `strFixed`, `abs`, `min`, `max`, `scaleOf`, `power`, `floor`, `ceiling`, `truncate`, `sign`, `units`, `fromUnits`, `divide`, `rescale`, the numeric ones [7.4] needed. Left: `len`, `fixedStr` (both want `String`, which needs `lib/std/`), and the task, handle and view calls, which want their types*
-- [ ] Generic modules: `generic type/const/proc` lines, argument fitting, procedure-argument exact match, builtins rejected as arguments [4.4]
-- [ ] Generic instances in name resolution (review.md, resolve.rs:663, still open): a name qualified by an instance (`Names::Nope`) is not checked, the arguments of an instance import (`G(Missing)`) are not resolved, and `import G;` of a generic module without arguments is accepted
-- [ ] Instance interning: one instance per (generic, arguments) program-wide; argument equality by type identity / constant value / procedure declaration [4.4]
-- [ ] Opaque `T`: reject `=`, ordering, arithmetic, `nil` comparison, indexing, field selection, transitively through records and arrays; check once per module [4.4]
-- [ ] Nested instantiation depth limit 32, error naming the chain [4.4]
-- [ ] Message/share type checks for instantiated types reported at the import [4.4]
+- [x] Parameter rules: all by reference, variable arguments match exactly, non-variable arguments become temporaries [7.2] — *`almc0::sig` is the signature table, built before any body, because a call may precede its declaration*
+- [x] Procedure parameters: `proc(T,...):T` types, exact match, second-class [7.2] — *they live outside `locals`, having no type a variable could have; passing one on is allowed [7.2]*
+- [x] Statement checks: `void` required and forbidden cases, `exit`/`next` inside `while` only, `defer` not inside `while`, nameless handler last [5] — *`void` is decided from the signature, so it is silent for library procedures until their signatures land*
+- [x] Message-type reachability: no `inbox`/`mailbox`/`publisher`/`task`/`File`/`Listener`/`tap` [8.2] — *`almc0::restrict`, one walk for all three rules, checked where the type is written*
+- [x] `spawn` argument rules: exact types for `mailbox`/`File`/`Listener`/`publisher`, no `inbox`/`task`, the movable ones must be variables, plain data must be a message type [8.1]
+- [x] `share` type restrictions [4.2]
+- [x] Published-type restrictions [8.12]
+- [x] `start` in the main module only, in one of the four forms [9.1] — *the module rule is the loader's; the four forms are checked here*
+- [ ] Builtin signature checking for the polymorphic set [9] — *done: the numeric set [7.4], plus `len`, `fixedStr` and `spawn`. Left: the task, handle and view calls (`send`, `receive`, `await`, `sync`, `self`, `replyTo`, `answer`, `cancel`, `awaitEnd`, `disown`, `ended`, `failed`, `closing`, `newView`, `publish`, `latest`, `version`, `awaitChange`, `round`, `link`), which are ~20 arity-and-type checks best written beside the runtime that gives them meaning (Phase 6)*
+- [x] Generic modules: `generic type/const/proc` lines, argument fitting, procedure-argument exact match, builtins rejected as arguments [4.4] — *`almc0::generic`; the declared signature resolves in the generic module's scope, not the importer's, which is what made a wrong procedure fit*
+- [x] Generic instances in name resolution (review.md, resolve.rs:663) — *all three closed, and (a) was already fixed; an argument resolves as the kind its parameter asks for, because the parser cannot tell a type name from a constant name*
+- [x] Instance interning: one instance per (generic, arguments) program-wide; argument equality by type identity / constant value / procedure declaration [4.4] — *the table is built and is what Phase 3 lowers one copy per instance from*
+- [x] Opaque `T`: reject `=`, ordering, arithmetic, `nil` comparison, indexing, field selection, transitively through records and arrays; check once per module [4.4] — *already fell out of the type predicates; now pinned by a test that exercises all seven*
+- [x] Nested instantiation depth limit 32, error naming the chain [4.4]
+- [ ] Message/share type checks for instantiated types reported at the import [4.4] — *the walk and the instance table are both in place; what is missing is applying the walk to the substituted type at the import*
 - [ ] A negative test per compile error above
 
 ## Phase 3 — IR and lowering (`almc0`, `alm-core`)

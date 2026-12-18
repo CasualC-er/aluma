@@ -1,5 +1,8 @@
 # name: A generic module
-# source: documentation/language_reference.md:1480
+# source: documentation/language_reference.md:1605
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
-mode = compile-ok
-main = Stack.alm
+mode = run
+main = AGenericModule.alm
+exit = 0
+
+[stdout] ignore

@@ -181,8 +181,8 @@ enumerate those, and rows are added here as each is implemented.
 | `div` and `mod` take two `int` values [7.3] | `check.rs::div_and_mod_take_two_ints` | tested |
 | arithmetic, `_` and ordering need numbers | `check.rs::arithmetic_needs_numbers`, `check.rs::ordering_compares_numbers_or_two_chars` | tested |
 | two numbers compare with `=` whatever their scales [7.4] | `check.rs::two_numbers_compare_with_equals_whatever_their_scales` | tested |
-| calls: argument count, types, and the exact match of a procedure parameter [7.2] | — | todo |
-| `void` required and forbidden [5] | — | todo |
+| calls: argument count, types, and the exact match of a procedure parameter [7.2] | `check.rs::a_call_matches_the_signature_in_count_and_in_type`, `check.rs::a_procedure_parameter_takes_a_procedure_name_that_matches_exactly`, `tests/conformance/check-calls-and-statements` | tested |
+| `void` required and forbidden [5] | `check.rs::a_result_is_never_discarded_by_accident`, `tests/conformance/check-calls-and-statements` | tested |
 | what may be assigned to what: underlying type and declared name (amendment A-005) | `check.rs::two_declared_types_with_one_underlying_type_do_not_mix`, `check.rs::an_unnamed_value_goes_into_a_variable_of_a_named_type`, `check.rs::an_unrelated_type_is_not_assignable`, `check.rs::a_record_variable_does_not_take_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
 | a tagged value does not go into a differently tagged variable; an untagged one goes either way [7.4] | `check.rs::a_tagged_value_does_not_go_into_a_differently_tagged_variable`, `check.rs::an_untagged_value_goes_either_way`, `tests/conformance/check-assignment-and-tags` | tested |
 | `+` and `-` keep a tag; every other operation gives an untagged result; `_` keeps it (amendment A-006) [7.4] | `check.rs::a_tag_mixes_with_an_untagged_value_and_keeps_the_tag`, `check.rs::every_other_operation_gives_an_untagged_result`, `check.rs::negation_keeps_the_tag`, `tests/conformance/check-assignment-and-tags` | tested |
@@ -195,13 +195,30 @@ enumerate those, and rows are added here as each is implemented.
 | a scale argument is a constant `int` of 0 or more [7.4] | `check.rs::a_scale_argument_is_a_constant_expression`, `tests/conformance/check-rounding-steps` | tested |
 | the whole-part, unit and `power` built-ins and their result scales [9.5] | `check.rs::the_whole_part_and_unit_built_ins_give_an_int`, `check.rs::power_of_a_fixed_base_multiplies_the_scale`, `tests/conformance/check-rounding-steps` | tested |
 | a built-in reports its argument count, and a module may hide one [4.1], [9] | `check.rs::a_built_in_reports_its_argument_count_and_its_operands`, `check.rs::a_module_may_hide_a_built_in` | tested |
-| selectors on a call result [6] | — | todo (needs call result types) |
+| selectors on a call result [6] | `check.rs::a_call_matches_the_signature_in_count_and_in_type` (a field of a `ref` result) | tested |
 
 ## Other semantics [4.2]–[4.4], [7] — Phase 2
 
-Rows are added as each rule is implemented, with its negative test. The enumeration to
-work through is the Phase 2 checklist in `TODO.md`, which was derived from these
-sections; nothing there may be ticked without a row here.
+| Rule | Test | Status |
+|---|---|---|
+| `return` matches the declared result, and a procedure without one may not return a value [5.1] | `check.rs::return_matches_the_declared_result`, `tests/conformance/check-calls-and-statements` | tested |
+| `exit` and `next` only inside `while`; `defer` not inside `while` [5.1] | `check.rs::exit_and_next_need_a_loop_and_defer_may_not_be_in_one`, `tests/conformance/check-calls-and-statements` | tested |
+| a nameless handler is the last one [5.2] | `check.rs::a_nameless_handler_must_be_last` | tested |
+| a message, a published value and a shared value refuse what cannot travel [4.2], [8.2], [8.12] | `check.rs::a_message_a_published_value_and_a_shared_value_refuse_what_cannot_travel`, `tests/conformance/check-ownership-and-taps` | tested |
+| `spawn`: the movable arguments are variables of the exact type, no `inbox` or `task`, plain data is a message type [8.1] | `check.rs::spawn_checks_its_body_and_its_arguments`, `tests/conformance/check-calls-and-statements` | tested |
+| `start` has one of the four forms [9.1] | `check.rs::start_has_one_of_four_forms` | tested |
+| `len` takes an array and gives an `int`; `fixedStr` parses a string [9] | `check.rs::len_takes_an_array_and_gives_an_int` | tested |
+| a generic module is not the main module and declares no `start` [4.4] | `tests/conformance/check-generic-instances` | tested |
+| an instance gives one argument per `generic` line, of the kind that line asks for [4.4] | `resolve.rs::an_instance_gives_one_argument_per_generic_line`, `resolve.rs::the_three_instance_holes_of_review_pass_five` | tested |
+| a constant argument fits its declared type; a procedure argument matches the declared signature with the type parameters replaced [4.4] | `tests/conformance/check-generic-instances` | tested |
+| an opaque `T` refuses `=`, ordering, arithmetic, `nil`, indexing and field selection, transitively [4.4] | `check.rs::an_opaque_type_parameter_refuses_every_operation_four_four_names` | tested |
+| instantiations nest at most 32 deep, and the error names the chain [4.4] | `check.rs::instantiations_nest_at_most_thirty_two_deep` | tested |
+| one instance per (generic module, arguments), wherever imported [4.4] | `almc0::generic::Instances` — interned, but observable only once Phase 3 lowers one copy per instance | todo |
+| the message and share checks applied to an instantiated type, reported at the import [4.4] | — | todo |
+
+Further rows are added as each remaining rule is implemented, with its negative test. The
+enumeration to work through is the Phase 2 checklist in `TODO.md`, which was derived from
+these sections; nothing there may be ticked without a row here.
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 
