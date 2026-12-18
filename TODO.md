@@ -111,6 +111,7 @@ is what makes "alongside" checkable.
 - [ ] IR types; `documentation/ir.md` filled in
 - [ ] Textual IR form (for debugging) and binary form (the artifact)
 - [ ] Canonical serialization (D8): first-occurrence ordering, no timestamps, no host paths
+- [ ] `--max-digits`' **maximum** stated normatively in `documentation/ir.md`, not left to the host type — a scale in `almc` is an Alúma `int` [7.3] and in `almc0` a `u32`, so two compilers capping by their host's width would accept different programs from the same source (QUESTIONS §6)
 - [ ] IR verifier in `alm-core`: types, place legality, slot-map coverage, charge-site presence, `try`-region nesting (D13.3)
 - [ ] Place model: frame slot / field / element / read-only object (D3)
 - [ ] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2]

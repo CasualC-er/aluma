@@ -190,7 +190,11 @@ enumerate those, and rows are added here as each is implemented.
 | only a variable is assigned to: not a constant, enumeration name, procedure or shared value [4], [4.1], [4.2] | `check.rs::a_constant_an_enumeration_name_and_a_procedure_are_not_variables`, `check.rs::a_shared_value_is_not_a_variable`, `tests/conformance/check-assignment-and-tags` | tested |
 | `rounded` is written on an assignment of a number [7.4] | `check.rs::rounded_rounds_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
 | a constant and an enumeration name are numbers in an expression [4], [4.1] | `check.rs::a_constant_and_an_enumeration_name_are_numbers` | tested |
-| the rounding-step set, and single rounding [7.4] | `rounding.rs` (six tests), `check.rs::a_rounded_assignment_that_rounds_once_says_nothing`, `check.rs::a_rounded_assignment_that_rounds_twice_says_so` | tested |
+| the rounding-step set, and single rounding [7.4] | `rounding.rs` (six tests), `check.rs::a_rounded_assignment_that_rounds_once_says_nothing`, `check.rs::a_rounded_assignment_that_rounds_twice_says_so`, `tests/conformance/check-double-rounding` | tested |
+| a multi-step `rounded` assignment warns and still compiles (QUESTIONS §7) | `tests/conformance/check-double-rounding` | tested |
+| `scaleOf(x)` folds to a constant `int`, for a variable as well as a constant (A-004) [9.5] | `consts.rs::scale_of_is_the_one_call_that_folds`, `check.rs::scale_of_supplies_a_scale`, `types.rs::the_scale_of_a_number_type` | tested |
+| no other call folds in a constant expression (A-004) [4] | `consts.rs::scale_of_is_the_one_call_that_folds`, `tests/conformance/consts-no-calls` | tested |
+| a `share` read has its declared type [4.2] | `check.rs::scale_of_supplies_a_scale` | tested |
 | `divide` and `rescale`, with and without a mode; the six modes [7.4], [9.5] | `check.rs::divide_and_rescale_give_the_scale_they_are_asked_for`, `check.rs::a_rounding_mode_is_one_of_the_six`, `tests/conformance/check-rounding-steps` | tested |
 | a scale argument is a constant `int` of 0 or more [7.4] | `check.rs::a_scale_argument_is_a_constant_expression`, `tests/conformance/check-rounding-steps` | tested |
 | the whole-part, unit and `power` built-ins and their result scales [9.5] | `check.rs::the_whole_part_and_unit_built_ins_give_an_int`, `check.rs::power_of_a_fixed_base_multiplies_the_scale`, `tests/conformance/check-rounding-steps` | tested |

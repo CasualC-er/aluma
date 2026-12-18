@@ -1,7 +1,10 @@
-//! Parsing of `test.manifest` and of the `#!error` annotations in sources.
+//! Parsing of `test.manifest` and of the `#!error` and `#!warning` annotations in
+//! sources.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+pub use alm_core::diag::Severity;
 
 /// The sections a manifest may contain. Only these names start a section.
 const SECTIONS: &[&str] = &["stdout", "stderr", "diagnostics", "stdin"];
@@ -73,13 +76,19 @@ fn strip_one_newline(s: &str) -> &str {
     s.strip_suffix('\n').unwrap_or(s)
 }
 
-/// An expected error at a particular line of a particular module, from a `#!error`
-/// annotation.
+/// An expected diagnostic at a particular line of a particular module, from a
+/// `#!error` or `#!warning` annotation.
+///
+/// The severity is part of the expectation, not decoration. A warning that should have
+/// been an error, or an error where a warning was meant, is exactly the kind of
+/// regression this corpus exists to catch — see `QUESTIONS.md` §7, where the double
+/// rounding of [7.4] is a warning precisely because it must not reject the program.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct ExpectedError {
+pub struct Expected {
     pub module: String,
     /// One-based line number of the annotated line.
     pub line: u32,
+    pub severity: Severity,
     /// `Some(text)`: the message must contain `text`. `None`: any message.
     pub contains: Option<String>,
 }
@@ -108,8 +117,9 @@ pub struct Manifest {
     pub stderr: Expect,
     /// Expected whole diagnostic text, for `mode = compile-error`.
     pub diagnostics: Expect,
-    /// Per-line expectations gathered from the sources' `#!error` annotations.
-    pub expected_errors: Vec<ExpectedError>,
+    /// Per-line expectations gathered from the sources' `#!error` and `#!warning`
+    /// annotations.
+    pub expected: Vec<Expected>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -134,6 +144,8 @@ pub enum ParseError {
     },
     MissingKey(&'static str),
     /// `mode = run` but the sources carry `#!error` annotations, or the reverse.
+    /// `#!warning` never conflicts with a mode: a warning does not reject a program, so
+    /// a program that compiles, or even runs, may carry one.
     ModeConflict(String),
     /// A `compile-error` test that pins nothing about the diagnostics.
     NothingAsserted(String),
@@ -313,15 +325,19 @@ impl Manifest {
                 .remove("stderr")
                 .unwrap_or(Expect::Exact(String::new())),
             diagnostics: sections.remove("diagnostics").unwrap_or(Expect::Ignore),
-            expected_errors: Vec::new(),
+            expected: Vec::new(),
         })
     }
 
-    /// Fold in the `#!error` annotations of one module's source, and check that they
-    /// agree with the declared mode.
+    /// Fold in the `#!error` and `#!warning` annotations of one module's source, and
+    /// check that they agree with the declared mode.
+    ///
+    /// Only the *errors* can conflict with the mode. A `#!warning` is compatible with
+    /// every mode, because a warning leaves the program compiling and running.
     pub fn add_annotations(&mut self, module: &str, source: &str) -> Result<(), ParseError> {
         let found = annotations(module, source);
-        if !found.is_empty() && self.mode != Mode::CompileError {
+        let errors = found.iter().any(|e| e.severity == Severity::Error);
+        if errors && self.mode != Mode::CompileError {
             return Err(ParseError::ModeConflict(format!(
                 "{module} carries #!error annotations but mode = {}",
                 match self.mode {
@@ -331,7 +347,7 @@ impl Manifest {
                 }
             )));
         }
-        self.expected_errors.extend(found);
+        self.expected.extend(found);
         Ok(())
     }
 
@@ -350,7 +366,7 @@ impl Manifest {
             )));
         }
         if self.mode == Mode::CompileError
-            && self.expected_errors.is_empty()
+            && !self.expected.iter().any(|e| e.severity == Severity::Error)
             && self.diagnostics == Expect::Ignore
         {
             return Err(ParseError::NothingAsserted(format!(
@@ -481,34 +497,46 @@ fn split_args(value: &str) -> Vec<String> {
     out
 }
 
-/// Collect `#!error` annotations from a source file.
+/// Collect `#!error` and `#!warning` annotations from a source file.
 ///
 /// The annotation is a comment, so it can only appear where a comment can. An
 /// annotation inside a string literal is not one: `"#!error"` is text [2]. Rather
 /// than lex Alúma here, the scan skips char and string literals, which is enough
 /// because an annotation is always the last thing on its line.
-pub fn annotations(module: &str, source: &str) -> Vec<ExpectedError> {
+pub fn annotations(module: &str, source: &str) -> Vec<Expected> {
     let mut out = Vec::new();
     for (i, line) in source.lines().enumerate() {
-        if let Some(rest) = comment_body(line) {
-            let rest = rest.trim_start();
-            if let Some(after) = rest.strip_prefix("!error") {
-                let contains = match after.trim_start().strip_prefix(':') {
-                    Some(text) => {
-                        let text = text.trim();
-                        (!text.is_empty()).then(|| text.to_owned())
-                    }
-                    None => None,
-                };
-                out.push(ExpectedError {
-                    module: module.to_owned(),
-                    line: i as u32 + 1,
-                    contains,
-                });
+        let Some(rest) = comment_body(line) else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        let Some((severity, after)) = severity_prefix(rest) else {
+            continue;
+        };
+        let contains = match after.trim_start().strip_prefix(':') {
+            Some(text) => {
+                let text = text.trim();
+                (!text.is_empty()).then(|| text.to_owned())
             }
-        }
+            None => None,
+        };
+        out.push(Expected {
+            module: module.to_owned(),
+            line: i as u32 + 1,
+            severity,
+            contains,
+        });
     }
     out
+}
+
+/// `!error` or `!warning` at the start of a comment body, and what follows it.
+fn severity_prefix(rest: &str) -> Option<(Severity, &str)> {
+    if let Some(after) = rest.strip_prefix("!error") {
+        return Some((Severity::Error, after));
+    }
+    rest.strip_prefix("!warning")
+        .map(|after| (Severity::Warning, after))
 }
 
 /// The text after the first `#` that starts a comment on this line, if any.
@@ -858,6 +886,6 @@ mod tests {
 
         let mut ok = Manifest::parse("t", "mode = compile-error\nmain = M.alm\n").unwrap();
         ok.add_annotations("M.alm", "x := 1; #!error\n").unwrap();
-        assert_eq!(ok.expected_errors.len(), 1);
+        assert_eq!(ok.expected.len(), 1);
     }
 }

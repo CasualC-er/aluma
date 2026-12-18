@@ -1029,9 +1029,16 @@ impl Checker<'_, '_> {
                 SymbolKind::EnumName => return Typed::number(Num::Int),
                 // Resolution already reports a type used as a value.
                 SymbolKind::Type => return Typed::Unknown,
-                // A `share` has a declared type, which needs the signature table of
-                // the next slice to read; what cannot be done with it is checked by
-                // `is_variable` below [4.2].
+                // "`share ident : type is expr ;`" [4.2] has a declared type, now in the
+                // signature table. What cannot be *done* with it — assignment — is
+                // `is_variable`'s business, not this one's.
+                SymbolKind::Share => {
+                    return match self.sigs.share(module, &q.name.text) {
+                        Some(Some(id)) => Typed::Known(id),
+                        // Declared, but its type did not resolve: already reported.
+                        Some(None) | None => Typed::Unknown,
+                    };
+                }
                 _ => return Typed::Unknown,
             }
         }
@@ -1856,7 +1863,17 @@ impl Checker<'_, '_> {
 
     /// A constant `int` argument of 0 or more, within this compiler's digit limit.
     fn constant_count(&mut self, e: &Expr, name: &str, what: &str) -> Option<u32> {
-        let value = crate::consts::evaluate_expr(self.module, self.consts, e, self.diags)?;
+        // `scaleOf(x)` folds, and only here can it fold for a *variable* `x`: the
+        // constant pass runs before the type graph exists. The scales are collected
+        // first, because the walk needs the checker and the hook cannot borrow it.
+        let scales = self.scale_of_sites(e);
+        let value = crate::consts::evaluate_expr_with(
+            self.module,
+            self.consts,
+            e,
+            &|arg: &Expr| scales.get(&arg.span).copied(),
+            self.diags,
+        )?;
         let Some(n) = value.as_int() else {
             self.diags.error(
                 e.span,
@@ -1887,6 +1904,73 @@ impl Checker<'_, '_> {
             return None;
         }
         Some(n as u32)
+    }
+
+    /// Type every `scaleOf(x)` in this expression, giving the scale of each argument by
+    /// its span.
+    ///
+    /// [9.5] makes `scaleOf(x)` "the scale of the `fixed` expression `x`, as a constant
+    /// `int`", and amendment A-004 is the reason it may fold rather than an exception to
+    /// it: the value comes from `x`'s **type**, which is fixed by the program text (see
+    /// `consts::evaluate_expr_with`).
+    ///
+    /// The walk covers every expression form, deliberately. A partial walk would make
+    /// `scaleOf` fold in some positions and not others, which is exactly the kind of
+    /// difference `almc` would have to reproduce exception for exception.
+    fn scale_of_sites(&mut self, e: &Expr) -> BTreeMap<Span, u32> {
+        let mut out = BTreeMap::new();
+        self.collect_scale_of(e, &mut out);
+        out
+    }
+
+    fn collect_scale_of(&mut self, e: &Expr, out: &mut BTreeMap<Span, u32>) {
+        match &e.kind {
+            ExprKind::Call { call, selectors } => {
+                for a in &call.args {
+                    self.collect_scale_of(a, out);
+                }
+                for sel in selectors {
+                    if let Selector::Index(i) = sel {
+                        self.collect_scale_of(i, out);
+                    }
+                }
+                if call.args.len() == 1 && self.library_call(&call.callee) == Some("scaleOf") {
+                    // Both forms carry a scale: a declared type has one in the type
+                    // graph, and an undeclared number — a literal, or the result of
+                    // arithmetic — carries its own [7.4].
+                    let scale = match self.expr(&call.args[0]) {
+                        Typed::Known(id) => self.types.scale_of(id),
+                        Typed::Number(n) => Some(n.num.scale()),
+                        Typed::Nil | Typed::Unknown => None,
+                    };
+                    if let Some(scale) = scale {
+                        out.insert(call.args[0].span, scale);
+                    }
+                }
+            }
+            ExprKind::Designator(d) => {
+                for sel in &d.selectors {
+                    if let Selector::Index(i) = sel {
+                        self.collect_scale_of(i, out);
+                    }
+                }
+            }
+            ExprKind::NewArray { length, .. } => self.collect_scale_of(length, out),
+            ExprKind::Not(x) | ExprKind::Negate(x) | ExprKind::Paren(x) => {
+                self.collect_scale_of(x, out);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_scale_of(left, out);
+                self.collect_scale_of(right, out);
+            }
+            ExprKind::Int { .. }
+            | ExprKind::Fixed { .. }
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::New(_) => {}
+        }
     }
 
     /// The mode argument of `divide` or `rescale`: "a constant naming a mode" [7.4].
@@ -3251,6 +3335,67 @@ end;
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn scale_of_supplies_a_scale() {
+        // [9.5]: `scaleOf(x)` is "the scale of the `fixed` expression `x`, as a constant
+        // `int`". Amendment A-004 rejects calls in constant expressions because a
+        // call's value "would come from executing something"; `scaleOf` reads `x`'s
+        // type, which the program text fixes, so it folds. QUESTIONS.md §8.
+
+        // The case that motivated it: a scale taken from another variable's type.
+        let e = check_one(
+            "proc start()\n  var a: fixed(9,2);\n  var b: fixed(9,4);\n  \
+             var w: fixed(9,4);\nbegin\n  w := rescale(a, scaleOf(b));\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // It is a *value*, so arithmetic on it still folds.
+        let e = check_one(
+            "proc start()\n  var a: fixed(9,2);\n  var b: fixed(9,2);\n  \
+             var w: fixed(9,4);\nbegin\n  w := rescale(a, scaleOf(b) + 2);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // The *value* of the scale is not observable in the checker: it changes the
+        // result type, and a `fixed` of any scale may be assigned to a `fixed` of any
+        // other — that is a rounding step, and `LostPrecision` at run time [7.4]. So
+        // `Types::scale_of` is pinned directly (`types.rs::the_scale_of_a_number_type`),
+        // and lowering will pin the arithmetic in Phase 3.
+        //
+        // The two paths cannot be contrasted by putting a *variable* in a `const`: name
+        // resolution rejects a non-constant name in a constant expression before the
+        // evaluator sees it (`resolve.rs::a_name_must_denote_the_right_kind_of_thing`).
+        // Acceptance above is itself the evidence that the type hook fired: `scaleOf(b)`
+        // of a variable has no constant value for the constant pass to find.
+
+        // A `share` value has a type, so its scale is readable in a scale argument
+        // [4.2]. Until the signature table carried share types, a share read was
+        // `Typed::Unknown` and every use of one went unchecked.
+        let e = check_one(
+            "share S: fixed(9,4) is 1v5000;\nproc start()\n  var a: fixed(9,2);\n  \
+             var w: fixed(9,4);\nbegin\n  w := rescale(a, scaleOf(S));\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // In a `const`, where there is no type graph yet, a constant argument still has
+        // a scale of its own.
+        let e = check_one(
+            "const Places is scaleOf(1v50);\nproc start()\n  var a: fixed(9,2);\n  \
+             var w: fixed(9,2);\nbegin\n  w := rescale(a, Places);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // "`int` behaves as a `fixed` of scale 0" [7.4].
+        let e = check_one(
+            "const Zero is scaleOf(7);\nproc start()\n  var a: fixed(9,2);\n  \
+             var w: fixed(9,0);\nbegin\n  w := rescale(a, Zero);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // Hiding, and the fact that no *other* call folds, are constant-stage facts:
+        // see `consts.rs::scale_of_is_the_one_call_that_folds`.
     }
 
     #[test]

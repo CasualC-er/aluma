@@ -56,15 +56,26 @@ impl Sig {
     }
 }
 
-/// Every user procedure in the program, by module and name.
+/// Every user procedure in the program, by module and name, and the declared type of
+/// every `share` value.
 #[derive(Default, Debug)]
 pub struct Signatures {
     by_name: BTreeMap<(String, String), Sig>,
+    /// `share` values: their declared type, and where they were declared [4.2].
+    shares: BTreeMap<(String, String), (Option<TypeId>, Span)>,
 }
 
 impl Signatures {
     pub fn get(&self, module: &str, name: &str) -> Option<&Sig> {
         self.by_name.get(&(module.to_owned(), name.to_owned()))
+    }
+
+    /// The declared type of a `share`. `Some(None)` means it was declared but its type
+    /// did not resolve, which has been reported already.
+    pub fn share(&self, module: &str, name: &str) -> Option<Option<TypeId>> {
+        self.shares
+            .get(&(module.to_owned(), name.to_owned()))
+            .map(|(id, _)| *id)
     }
 
     pub fn len(&self) -> usize {
@@ -92,6 +103,18 @@ pub fn collect(loaded: &Loaded, types: &Types, consts: &crate::consts::Consts) -
             consts,
         };
         for decl in &program.decls {
+            // "`share ident : type is expr ;`" [4.2]: a declared type, read here for the
+            // same reason a parameter's is — a reference to it may precede it in another
+            // module, and the checker needs the type to check fields, elements and
+            // arithmetic on it. Before this, a `share` read typed as `Unknown` and every
+            // such use went unchecked.
+            if let DeclKind::Share { name, ty, .. } = &decl.kind {
+                out.shares.insert(
+                    (m.name.clone(), name.text.clone()),
+                    (lookup.resolve(ty), name.span),
+                );
+                continue;
+            }
             let DeclKind::Proc {
                 name,
                 params,

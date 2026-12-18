@@ -19,7 +19,8 @@ branch per phase, or a PR now.
 
 ***Answer***: open a pr after phase 2 is complete.
 
-*Done*: noted. I will open it when the Phase 2 checklist in TODO.md is clear.
+*Done*: PR #2, opened with Phase 2 at 32 of 35 and the three remaining items named in
+the description. All eight checks pass. Not merged.
 
 ## 2. A local may shadow a module-level name
 
@@ -117,6 +118,31 @@ second opinion, since the alternative reading is that a constant simply rounds.
   option rather than a wrapped type. Say the word if you still want `u128` and I will
   change it — it is a type alias and a handful of casts.
 
+  ***Answer***: this became moot for `almc` since we self-host on LLVM directly now.
+
+  *Done, and the conclusion stands but one of my two reasons does not.* You are right
+  that the question dissolves, and the route is sharper than the one I argued. **`almc`
+  has no `u32` to choose.** A scale in the self-hosted compiler is an Alúma `int` —
+  checked 64-bit signed [7.3] — because the language has no unsigned 64-bit type at all
+  (`byte` is the only unsigned one [7.3]). So `u128` is not merely unnecessary in `almc`:
+  it is **unrepresentable** there. A host-language width cannot be part of the language's
+  answer to anything.
+
+  My second reason — 16 bytes of scale in a structure the fixpoint test compares byte for
+  byte — was wrong for a reason worth recording: the artifact is a *serialized* form
+  (ADR-008), and a scale written as digits or as a varint does not carry its in-memory
+  width at all. The first reason, that the ceiling is memory rather than the counter,
+  survives untouched.
+
+  **What this does change.** The cap has to be a *stated constant shared by both
+  compilers*, not a consequence of the host type. If `almc0` capped at `u32::MAX` because
+  a `u32` holds the scale, while `almc` capped at `i64::MAX` because an `int` does, then
+  `fixed(p, 5000000000)` would be accepted by one compiler and rejected by the other — a
+  differential divergence produced by nothing in the source. `--max-digits` already makes
+  the limit explicit and names itself in the diagnostic, so the fix is to make its
+  **maximum** normative too, in `documentation/ir.md`, rather than leaving it to whatever
+  each host can hold. Recorded as a Phase 3 item.
+
 - An import chain deeper than 400 modules is refused, for the same reason [8.5.2] makes
   `StackOverflow` a checked exception rather than letting the machine stack decide: the
   loader recurses per module, and a 20,000-module chain aborted the compiler. A
@@ -150,6 +176,29 @@ The conformance harness has no `#!warning` annotation, so this is pinned by
 `tests/conformance/`. If you want warnings in the harness, that is a small addition to
 `almtest::manifest` and I will make it when something else needs one.
 
+***Answer***: 7 is great, add the warning to the testing rig (and who knows, we may run
+into more things like this).
+
+*Done.* The warning stays, and the harness now reads warnings:
+
+- `#!warning[: text]` alongside `#!error`, and unlike `#!error` it is compatible with
+  **every** mode — a warning leaves the program compiling and running, so a `run` or
+  `compile-ok` test may carry one.
+- **Severity is matched, not ignored.** An `#!error` is not satisfied by a warning on
+  that line and a `#!warning` is not satisfied by an error, because those are the two
+  ways a rule silently changes strength. When they disagree the failure names what was
+  reported instead.
+- `mode = compile-ok` no longer requires standard error to be *empty*; it requires every
+  diagnostic to be annotated. That part was a latent trap of the kind you anticipated:
+  the first warning to fire on a documented example would have failed its test with
+  "compiled, but reported:" and no indication that a warning was the point.
+- A `compile-error` test still needs at least one `#!error` or a `[diagnostics]`
+  section: warnings alone do not count as asserting a rejection.
+
+First user: `tests/conformance/check-double-rounding`, a `compile-ok` test in which four
+statements warn and five do not. It pins the counts (2, 3, 2, 2), the single-rounding
+cases that stay silent, and that `divide` *with* a mode is not a rounding step at all.
+
 ## 8. `scaleOf` cannot supply a scale, which is all it is for
 
 [9.5] says `scaleOf(x)` gives "the scale of the `fixed` expression `x`, as a constant
@@ -178,3 +227,26 @@ has the scale already, on `ConstValue::Fixed`), and folding `scaleOf` of a *vari
 additionally needs the type graph, which the constant evaluator runs before — so that
 half is a reordering and should be a separate decision. Say which of the two you want
 and I will write it up as an amendment to A-004 rather than a reversal of it.
+
+***Answer***: your interpretation of 8 is fine.
+
+*Done, both halves, and no reordering was needed.* `scaleOf` folds, written up as an
+amendment **to** A-004 rather than a reversal of it — the test A-004 states is the reason
+it may fold.
+
+The variable case did not need the passes reordered. The constant evaluator takes a hook
+for `scaleOf`; during the constant pass the hook answers nothing and a constant argument
+is folded from its own scale, while the checker — which has the type graph — passes a
+hook that answers for any typed expression. So `rescale(a, scaleOf(b))` and
+`const Places is scaleOf(1v50)` both work, with one rule and no duplicated logic.
+
+Two things fell out of writing it:
+
+- **The scale's *value* is not observable in the checker at all.** A `fixed` of any scale
+  may be assigned to a `fixed` of any other — that is a rounding step, `LostPrecision` at
+  run time [7.4] — so no accept/reject test can tell scale 4 from scale 0. It is pinned
+  directly at `types.rs::Types::scale_of` instead, and Phase 3 lowering is its first real
+  user.
+- **A `share` read typed as `Unknown`**, so every field, index and arithmetic use of a
+  shared value went unchecked. The code said it was waiting for the signature table,
+  which now exists, so `sig.rs` carries share types and `check.rs` reads them.

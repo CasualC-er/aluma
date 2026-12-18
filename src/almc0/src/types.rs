@@ -168,6 +168,19 @@ impl Types {
     }
 
     /// Follow `Named` types to what they are declared as.
+    /// The scale of a number type: `s` for a `fixed(p, s)`, and 0 for `int` and `byte`,
+    /// since "`int` behaves as a `fixed` of scale 0" [7.4]. `None` for anything else.
+    ///
+    /// This is what `scaleOf(x)` reads [9.5]. A declared type is followed to its
+    /// underlying type, because a tag changes what mixes with what, not the scale.
+    pub fn scale_of(&self, id: TypeId) -> Option<u32> {
+        match self.kind(self.underlying(id)) {
+            TypeKind::Fixed { scale, .. } => Some(*scale),
+            TypeKind::Int | TypeKind::Byte => Some(0),
+            _ => None,
+        }
+    }
+
     pub fn underlying(&self, id: TypeId) -> TypeId {
         match self.kind(id) {
             TypeKind::Named { underlying, .. } => self.underlying(*underlying),
@@ -1139,6 +1152,48 @@ mod tests {
                 !t.has_identity(t.declared("Main", name).unwrap()),
                 "`~` should not be defined on {name}"
             );
+        }
+    }
+
+    #[test]
+    fn the_scale_of_a_number_type() {
+        // [9.5]: `scaleOf(x)` is "the scale of the `fixed` expression `x`". The value is
+        // not observable through the checker — a `fixed` of any scale may be assigned to
+        // a `fixed` of any other, that being a rounding step [7.4] — so it is pinned
+        // here, at the one place that decides it. Phase 3 lowering is its first user.
+        let t = clean(
+            "type Price is fixed(9, 2);\n\
+             type Rate is Price;\n\
+             type Count is int;\n\
+             type R is record x: int; end;\n\
+             type Zs is record\n\
+               p: Price; rt: Rate; n: Count; i: int; y: byte;\n\
+               f0: fixed(9, 0); f9: fixed(18, 9);\n\
+               b: bool; c: char; r: ref R;\n\
+             end;\n",
+        );
+        let zs = t.declared("Main", "Zs").unwrap();
+        let TypeKind::Record { fields, .. } = t.kind(t.underlying(zs)) else {
+            panic!("a record")
+        };
+        let scale_of = |name: &str| {
+            let f = fields.iter().find(|f| f.name == name).expect(name);
+            t.scale_of(f.ty)
+        };
+        // A declared type is followed to its underlying type: a tag changes what mixes
+        // with what [7.4], not the scale. Two levels of naming included.
+        assert_eq!(scale_of("p"), Some(2));
+        assert_eq!(scale_of("rt"), Some(2));
+        // "`int` behaves as a `fixed` of scale 0" [7.4], named or not; `byte` is an
+        // integer too [7.3].
+        assert_eq!(scale_of("n"), Some(0));
+        assert_eq!(scale_of("i"), Some(0));
+        assert_eq!(scale_of("y"), Some(0));
+        assert_eq!(scale_of("f0"), Some(0));
+        assert_eq!(scale_of("f9"), Some(9));
+        // Everything else has no scale at all, rather than a scale of 0.
+        for name in ["b", "c", "r"] {
+            assert_eq!(scale_of(name), None, "{name} is not a number");
         }
     }
 

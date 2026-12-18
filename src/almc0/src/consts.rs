@@ -106,6 +106,8 @@ pub fn evaluate(loaded: &Loaded, diags: &mut Diagnostics) -> Consts {
                     let mut ev = Evaluator {
                         module: &m.name,
                         consts: &consts,
+                        scale_of: &|_| None,
+                        hides_scale_of: declares_scale_of(program),
                         diags,
                     };
                     if let Some(v) = ev.expr(value) {
@@ -133,21 +135,121 @@ pub fn evaluate_expr(
     expr: &Expr,
     diags: &mut Diagnostics,
 ) -> Option<ConstValue> {
+    evaluate_expr_with(module, consts, expr, &|_| None, diags)
+}
+
+/// Evaluate one expression, with a way to fold `scaleOf`.
+///
+/// `scaleOf(x)` is the one call that folds, and amendment A-004 is the reason rather
+/// than an exception to it: A-004 rejects calls because "a constant must be determined
+/// by the program text alone, and a call's value would come from executing something".
+/// `scaleOf(x)` reads `x`'s **type**, which is fixed by the program text and known to
+/// the compiler without executing anything — a question about the program, not a call
+/// into the library. Both compilers can therefore agree on its value without agreeing
+/// about any library code, which was A-004's other reason.
+///
+/// The hook exists because the scale of a *variable* needs the type graph, which is
+/// built **after** this pass (it depends on constants for array sizes and `fixed`
+/// precisions, so the dependency cannot run the other way). During the constant pass
+/// the hook folds nothing and `scaleOf` of a constant is handled directly below; the
+/// checker passes a hook that can answer for any typed expression, which is what makes
+/// `rescale(a, scaleOf(b))` work.
+pub fn evaluate_expr_with(
+    module: &str,
+    consts: &Consts,
+    expr: &Expr,
+    scale_of: &dyn Fn(&Expr) -> Option<u32>,
+    diags: &mut Diagnostics,
+) -> Option<ConstValue> {
     Evaluator {
         module,
         consts,
+        scale_of,
+        // The checker resolves names itself before calling the hook, so by the time a
+        // `scaleOf` reaches here through `evaluate_expr_with` it is the library's.
+        hides_scale_of: false,
         diags,
     }
     .expr(expr)
 }
 
+/// Does this module declare a name `scaleOf`, hiding the library's [4.1]?
+fn declares_scale_of(program: &crate::ast::Program) -> bool {
+    program.decls.iter().any(|d| match &d.kind {
+        DeclKind::Const { name, .. } => name.text == "scaleOf",
+        DeclKind::Proc { name, .. } => name.text == "scaleOf",
+        DeclKind::Type { name, .. } => name.text == "scaleOf",
+        DeclKind::Enum { names } => names.iter().any(|n| n.text == "scaleOf"),
+        _ => false,
+    })
+}
+
 struct Evaluator<'a, 'd> {
     module: &'a str,
     consts: &'a Consts,
+    /// See `evaluate_expr_with`.
+    scale_of: &'a dyn Fn(&Expr) -> Option<u32>,
+    /// Whether this module declares its own `scaleOf`, which hides the library's
+    /// [4.1]. `scaleOf` is not on the unhidable list, so a module may take the name,
+    /// and then a call of it is an ordinary call and A-004 applies.
+    hides_scale_of: bool,
     diags: &'d mut Diagnostics,
 }
 
 impl Evaluator<'_, '_> {
+    /// Is this call the library's `scaleOf`?
+    ///
+    /// `scaleOf` is not on [4.1]'s unhidable list, so a module's own declaration of the
+    /// name wins and the call is an ordinary one. `std::scaleOf` always reaches the
+    /// library's, which is what the unqualified form cannot do once hidden.
+    fn is_scale_of(&self, call: &Call) -> bool {
+        if call.callee.name.text != "scaleOf" {
+            return false;
+        }
+        match &call.callee.module {
+            Some(m) => m.text == "std",
+            None => !self.hides_scale_of,
+        }
+    }
+
+    /// Fold `scaleOf(x)`: "the scale of the `fixed` expression `x`, as a constant
+    /// `int`" [9.5].
+    fn scale_of_call(&mut self, call: &Call) -> Option<ConstValue> {
+        if call.args.len() != 1 {
+            self.error(
+                call.span,
+                format!(
+                    "`scaleOf(x)` takes one argument, and this call has {} [9.5]",
+                    call.args.len()
+                ),
+            );
+            return None;
+        }
+        let arg = &call.args[0];
+        // The type hook first: it answers for a variable, which constant evaluation
+        // cannot, and it answers for a literal too, so asking it first keeps the two
+        // paths from disagreeing.
+        if let Some(scale) = (self.scale_of)(arg) {
+            return Some(ConstValue::Int(i64::from(scale)));
+        }
+        // No type graph (the constant pass): a constant argument still has a scale.
+        match self.expr(arg)? {
+            ConstValue::Fixed(d) => Some(ConstValue::Int(i64::from(d.scale()))),
+            // "`int` behaves as a `fixed` of scale 0" [7.4].
+            ConstValue::Int(_) => Some(ConstValue::Int(0)),
+            other => {
+                self.error(
+                    arg.span,
+                    format!(
+                        "`scaleOf` takes a number, and this is {} [9.5]",
+                        other.describe()
+                    ),
+                );
+                None
+            }
+        }
+    }
+
     fn expr(&mut self, e: &Expr) -> Option<ConstValue> {
         match &e.kind {
             ExprKind::Int { value } => Some(ConstValue::Int(*value)),
@@ -194,6 +296,13 @@ impl Evaluator<'_, '_> {
             }
             ExprKind::Designator(d) => self.designator(d),
             ExprKind::Call { call, .. } => {
+                // `scaleOf(x)` is "the scale of the `fixed` expression `x`, as a
+                // constant `int`" [9.5] — a query about the program's text, not a call
+                // into the library. See `evaluate_expr_with` for why this is A-004's
+                // reasoning rather than an exception to it.
+                if self.is_scale_of(call) {
+                    return self.scale_of_call(call);
+                }
                 self.error(
                     call.span,
                     "a constant expression cannot call a procedure: a constant must be \
@@ -584,6 +693,41 @@ mod tests {
                 "{expr}: expected {wanted:?}, got {d:#?}"
             ),
             Ok(v) => panic!("{expr} should have been rejected, gave {v:?}"),
+        }
+    }
+
+    #[test]
+    fn scale_of_is_the_one_call_that_folds() {
+        // [9.5] makes `scaleOf(x)` "the scale of the `fixed` expression `x`, as a
+        // constant `int`". Amendment A-004 is the *reason* it may fold rather than an
+        // exception to it: A-004 rejects calls because a call's value "would come from
+        // executing something", and `scaleOf` reads `x`'s type, which the program text
+        // fixes. QUESTIONS.md §8.
+        assert_eq!(int("scaleOf(1v50)"), 2);
+        assert_eq!(int("scaleOf(1v5000)"), 4);
+        // "`int` behaves as a `fixed` of scale 0" [7.4].
+        assert_eq!(int("scaleOf(7)"), 0);
+        // It is a value, so it composes.
+        assert_eq!(int("scaleOf(1v50) + 1"), 3);
+        // `std::` reaches the library's whatever a module declares [4.1].
+        assert_eq!(int("std::scaleOf(1v500)"), 3);
+
+        // Arity is checked here too, since this is where the call is consumed.
+        fails("scaleOf(1v50, 2)", "takes one argument");
+        fails("scaleOf(true)", "takes a number");
+
+        // Every *other* call is still rejected, which is the rule A-004 states.
+        fails("power(2, 10)", "cannot call a procedure");
+        fails("power(2, 10)", "A-004");
+        fails("strFixed(\"1.5\", 2)", "A-004");
+
+        // A module that declares its own `scaleOf` hides the library's [4.1] — it is not
+        // on the unhidable list — and then the call is an ordinary one.
+        let source = "proc scaleOf(x: int): int\nbegin\n  return 1;\nend;\n\
+                      const Places is scaleOf(1);\n";
+        match eval_source(source) {
+            Err(d) => assert!(d.iter().any(|x| x.contains("A-004")), "{d:#?}"),
+            Ok(v) => panic!("a declared `scaleOf` hides the library's, got {v:?}"),
         }
     }
 

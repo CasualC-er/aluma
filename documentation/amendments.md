@@ -162,11 +162,36 @@ can be written today; retracting permission would break every program that relie
 it. If a case for folding a named set of pure built-ins ever arises, it is an amendment
 of its own with that set written out.
 
-**Consequence for the reference.** [4] should say that a constant expression is built
-from literals, named constants, enumeration names and operators, and that it contains no
-calls.
+**`scaleOf` is the one exception, and it follows from this rule rather than against
+it.** [9.5] defines `scaleOf(x)` as "the scale of the `fixed` expression `x`, **as a
+constant `int`**", and the only places a scale is wanted — the `k` of `divide`,
+`rescale`, `strFixed` and `fromUnits`, and a `const` — are exactly the places that
+require a constant. Read strictly, this rule made `scaleOf` type-check everywhere and
+be usable nowhere.
 
-**Implemented in.** `almc0::consts` rejects every call, naming the rule.
+It folds because of the test this rule states, not despite it: `scaleOf(x)` reads `x`'s
+**type**, which the program text fixes and the compiler knows without executing
+anything. It is a question about the program, not a call into the library. Both reasons
+above are satisfied — the value is known at compile time by construction, and the two
+compilers can agree on it without agreeing about any library code, because no library
+code is involved.
+
+Its argument is *not* restricted to a constant: `scaleOf` of a variable is the useful
+case (`rescale(a, scaleOf(b))`), and the scale of a variable is a property of its
+declaration. A module that declares its own `scaleOf` hides the library's [4.1] — the
+name is not on the unhidable list — and then the call is an ordinary one and this rule
+applies again. `std::scaleOf` always reaches the library's.
+
+**Consequence for the reference.** [4] should say that a constant expression is built
+from literals, named constants, enumeration names, operators and `scaleOf`, and that it
+contains no other calls.
+
+**Implemented in.** `almc0::consts` rejects every call but `scaleOf`, naming the rule
+(`consts.rs::scale_of_is_the_one_call_that_folds`). Folding `scaleOf` of a *variable*
+needs the type graph, which is built after the constant pass — the dependency runs that
+way because array sizes and `fixed` precisions are constants — so the checker supplies
+the scale through a hook (`check.rs::scale_of_supplies_a_scale`). The scale itself comes
+from `types.rs::Types::scale_of`.
 
 ---
 
