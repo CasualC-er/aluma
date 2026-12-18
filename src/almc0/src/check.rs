@@ -30,7 +30,7 @@
 //! the compiler checks specially — a separate Phase 2 item. So a call to `len(a)` has
 //! an unknown result here, deliberately, rather than a wrong one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use alm_core::diag::{Diagnostic, Diagnostics};
 use alm_core::span::Span;
@@ -154,6 +154,7 @@ pub fn check(
             } = &decl.kind
             {
                 let mut locals: BTreeMap<String, TypeId> = BTreeMap::new();
+                let mut borrows: BTreeSet<String> = BTreeSet::new();
                 let mut proc_params: BTreeMap<String, crate::sig::Param> = BTreeMap::new();
                 let mut builder = crate::types::Lookup {
                     module: &m.name,
@@ -164,6 +165,13 @@ pub fn check(
                     match &p.ty {
                         ParamType::Value(t) => {
                             if let Some(id) = builder.resolve(t) {
+                                // A `ref` parameter is a **borrow** [7.2]. Recorded by
+                                // name, because the clauses below are about the
+                                // parameter itself and not about anything reached
+                                // through it: `p.next` is an owning field.
+                                if builder.types.is_ref(id) {
+                                    borrows.insert(p.name.text.clone());
+                                }
                                 locals.insert(p.name.text.clone(), id);
                             }
                         }
@@ -196,6 +204,7 @@ pub fn check(
                     consts,
                     options,
                     locals,
+                    borrows,
                     sigs: &sigs,
                     proc_params,
                     result: sig.and_then(|s| s.result),
@@ -438,6 +447,8 @@ struct Checker<'a, 'd> {
     options: &'a alm_core::options::Options,
     /// Parameters and locals of the procedure being checked.
     locals: BTreeMap<String, TypeId>,
+    /// The names of the `ref` parameters, which borrow [7.2].
+    borrows: BTreeSet<String>,
     /// Every user procedure in the program [7.2].
     sigs: &'a crate::sig::Signatures,
     /// The procedure parameters of the procedure being checked. They are second-class
@@ -466,6 +477,7 @@ impl Checker<'_, '_> {
                 if self.is_variable(target) {
                     self.assign(into, from, *rounded, target.span, value.span);
                 }
+                self.borrow_does_not_escape(value, into.id(), "assigned to", target.span);
                 if *rounded {
                     self.one_rounding(value);
                 }
@@ -513,6 +525,7 @@ impl Checker<'_, '_> {
             }
             StmtKind::Return(Some(e)) => {
                 let got = self.expr(e);
+                self.borrow_does_not_escape(e, self.result, "returned as", stmt.span);
                 if self.has_result {
                     self.assign(
                         self.result.map_or(Typed::Unknown, Typed::Known),
@@ -2101,6 +2114,70 @@ impl Checker<'_, '_> {
     /// own name.** Range and precision are not checked here: [7.4] makes those
     /// `Overflow` and `LostPrecision` at run time, and nothing a legal program writes
     /// is rejected for them.
+    /// The borrow clauses of [7.2].
+    ///
+    /// "A borrow therefore cannot be the source of a move, cannot be stored in a field
+    /// or array element, and cannot be returned; where a reference must outlive the
+    /// call, assign it to a `tap` and store or return that."
+    ///
+    /// Read as three cases the sentence lists separately, it says one thing: **a borrow
+    /// may not reach an owning place.** A field or an element of `ref` type owns, which
+    /// is why those two are named; a local of `ref` type owns just as much, and nothing
+    /// would distinguish it. Converting to a `tap` is always allowed and is the escape
+    /// the same sentence offers, so the test is on the *target's* kind and not on the
+    /// shape of the target. Logged as amendment A-009, since the reference's wording is
+    /// narrower than the rule it states the reason for.
+    fn borrow_does_not_escape(
+        &mut self,
+        value: &Expr,
+        into: Option<TypeId>,
+        how: &str,
+        target: Span,
+    ) {
+        let Some(id) = into else { return };
+        if !self.types.is_ref(id) {
+            // A `tap` target is the sanctioned way out, and a non-reference target
+            // cannot have taken a reference at all.
+            return;
+        }
+        let Some(name) = self.borrowed_name(value) else {
+            return;
+        };
+        self.diags.push(
+            Diagnostic::error(
+                value.span,
+                format!(
+                    "`{name}` is a `ref` parameter, so it borrows the caller's object \
+                     and cannot be {how} {} [7.2]",
+                    self.types.describe(id)
+                ),
+            )
+            .note(
+                target,
+                "a borrow lasts only for the call; to keep reaching the object \
+                 afterwards, assign it to a `tap` and use that [7.2, 7.6]"
+                    .to_owned(),
+            ),
+        );
+    }
+
+    /// The name of the `ref` parameter this expression *is*, if it is one.
+    ///
+    /// Only a bare name. Anything reached through a borrow — `p.next`, `p[0]` — is a
+    /// field or an element of the caller's object, which owns in its own right, so
+    /// moving out of it is an ordinary move and not an escaping borrow.
+    fn borrowed_name(&self, value: &Expr) -> Option<String> {
+        let ExprKind::Designator(d) = &value.kind else {
+            return None;
+        };
+        if !d.selectors.is_empty() || d.base.module.is_some() {
+            return None;
+        }
+        self.borrows
+            .contains(&d.base.name.text)
+            .then(|| d.base.name.text.clone())
+    }
+
     fn assign(&mut self, into: Typed, from: Typed, rounded: bool, target: Span, value: Span) {
         let Some(id) = into.id() else { return };
         let target_num = self.numeric(into);
@@ -2376,6 +2453,151 @@ mod tests {
         assert_eq!(d.len(), 1, "expected one diagnostic, got {d:#?}");
         assert!(d[0].contains(wanted), "expected {wanted:?} in {:?}", d[0]);
         d[0].clone()
+    }
+
+    #[test]
+    fn a_tap_cannot_be_sent_received_published_or_shared() {
+        // [8.2], [8.12], [4.2]: a `tap` names a slot in one task's heap [7.6], so it is
+        // meaningless anywhere the value is copied to another task or built before
+        // round 1. Reported where the type is *written*, so the error names the line
+        // that has to change.
+        only(
+            "type Cell is record value: int; end;\n\
+             type Msg is record peek: tap Cell; end;\n\
+             type Q is inbox of Msg;\n\
+             proc start()\nbegin\nend;\n",
+            "a message cannot contain tap Main::Cell [8.2]",
+        );
+        only(
+            "type Cell is record value: int; end;\n\
+             type Snap is record peek: tap Cell; end;\n\
+             type P is publisher of Snap;\n\
+             proc start()\nbegin\nend;\n",
+            "a published value cannot contain tap Main::Cell [8.12]",
+        );
+        only(
+            "type Cell is record value: int; end;\n\
+             share seen: tap Cell is nil;\n\
+             proc start()\nbegin\nend;\n",
+            "a shared value cannot contain tap Main::Cell [4.2]",
+        );
+        // Reached through a reference, not only directly: the rule is about the types
+        // "directly or through references" [8.2].
+        only(
+            "type Cell is record value: int; end;\n\
+             type Inner is record peek: tap Cell; end;\n\
+             type Msg is record deep: ref Inner; end;\n\
+             type Q is inbox of Msg;\n\
+             proc start()\nbegin\nend;\n",
+            "a message cannot contain tap Main::Cell [8.2]",
+        );
+    }
+
+    #[test]
+    fn a_borrow_cannot_be_stored_in_a_field_or_an_element() {
+        // [7.2]: "A borrow therefore cannot be the source of a move, cannot be stored in
+        // a field or array element, and cannot be returned."
+        let d = only(
+            "type Cell is record value: int; link: ref Cell; end;\n\
+             proc keep(c: ref Cell, into: ref Cell)\nbegin\n  into.link := c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "`c` is a `ref` parameter",
+        );
+        assert!(d.contains("assign it to a `tap`"), "offer the way out: {d}");
+
+        // An element that *holds* a reference: `ref array of Cell` holds records by
+        // value, so it could not have taken one at all.
+        only(
+            "type Cell is record value: int; end;\n\
+             proc keep(c: ref Cell, a: ref array of ref Cell)\nbegin\n  \
+             a[0] := c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "`c` is a `ref` parameter",
+        );
+    }
+
+    #[test]
+    fn a_borrow_cannot_be_returned() {
+        only(
+            "type Cell is record value: int; end;\n\
+             proc pass(c: ref Cell): ref Cell\nbegin\n  return c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "cannot be returned as",
+        );
+    }
+
+    #[test]
+    fn a_borrow_cannot_be_the_source_of_a_move() {
+        // Including into another borrow, which aliases the caller's owning variable and
+        // so owns just as much [7.2].
+        only(
+            "type Cell is record value: int; end;\n\
+             proc take(c: ref Cell)\n  var mine: ref Cell;\nbegin\n  mine := c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "cannot be assigned to",
+        );
+        only(
+            "type Cell is record value: int; end;\n\
+             proc two(a: ref Cell, b: ref Cell)\nbegin\n  a := b;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "cannot be assigned to",
+        );
+    }
+
+    #[test]
+    fn a_borrow_may_become_a_tap_and_the_tap_may_escape() {
+        // The escape [7.2] itself offers, and the shape the reference's own search
+        // example uses: "to walk a structure without disturbing the caller, assign the
+        // parameter to a `tap` local".
+        assert!(
+            check_one(
+                "type Cell is record value: int; link: ref Cell; end;\n\
+                 proc find(root: ref Cell, k: int): tap Cell\n  var cur: tap Cell;\n\
+                 begin\n  cur := root;\n  return cur;\nend;\n\
+                 proc start()\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+        // And directly, without the local.
+        assert!(
+            check_one(
+                "type Cell is record value: int; end;\n\
+                 proc pass(c: ref Cell): tap Cell\nbegin\n  return c;\nend;\n\
+                 proc start()\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved() {
+        // "passing an argument to it never moves" [7.2] — so handing a borrow to another
+        // `ref` parameter is ordinary. And a field reached *through* a borrow is the
+        // caller's own owning field, so moving out of it is an ordinary move.
+        assert!(
+            check_one(
+                "type Cell is record value: int; link: ref Cell; end;\n\
+                 proc inner(c: ref Cell)\nbegin\n  c.value := 1;\nend;\n\
+                 proc outer(c: ref Cell)\n  var mine: ref Cell;\nbegin\n  \
+                 inner(c);\n  mine := c.link;\nend;\n\
+                 proc start()\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_local_ref_may_still_be_moved_and_a_tap_may_be_stored() {
+        // The check must not have caught ownership in general: a local owns, and moving
+        // one owner to another is what [7.6] is about.
+        assert!(
+            check_one(
+                "type Cell is record value: int; link: ref Cell; end;\n\
+                 proc start()\n  var a: ref Cell;\n  var b: ref Cell;\n  var t: tap Cell;\n\
+                 begin\n  a := new(Cell);\n  b := a;\n  t := b;\nend;\n"
+            )
+            .is_empty()
+        );
     }
 
     #[test]

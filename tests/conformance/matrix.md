@@ -224,6 +224,19 @@ Further rows are added as each remaining rule is implemented, with its negative 
 enumeration to work through is the Phase 2 checklist in `TODO.md`, which was derived from
 these sections; nothing there may be ticked without a row here.
 
+## Ownership [7.2], [7.6], [8.2], [8.12], [4.2] — Phase 3
+
+| Rule | Test | Status |
+|---|---|---|
+| taking a tap: `ref R` to `tap R` is accepted, the reverse refused [7.6] | `check.rs::a_local_ref_may_still_be_moved_and_a_tap_may_be_stored`, `tests/conformance/check-ownership-and-taps` | tested |
+| a borrow may not reach an owning place — field, element, local or the caller's result (A-009) | `check.rs::a_borrow_cannot_be_stored_in_a_field_or_an_element`, `::a_borrow_cannot_be_returned`, `::a_borrow_cannot_be_the_source_of_a_move`, `tests/conformance/check-borrow-clauses` | tested |
+| a borrow may become a `tap`, and that `tap` may be stored or returned [7.2] | `check.rs::a_borrow_may_become_a_tap_and_the_tap_may_escape` | tested |
+| a borrow may be passed on, and what it reaches may be moved [7.2] | `check.rs::a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved` | tested |
+| a `tap` is refused in a message type [8.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
+| a `tap` is refused in a published type [8.12] and in a shared value [4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
+| a move empties the source, and overwriting a non-`nil` owner releases first [7.6] | — | todo (lowering) |
+| `byte` range-checked on assignment, with no wrapping [7.3] | — | todo (lowering) |
+
 ## The IR and its artifact (`documentation/ir.md`) — Phase 3
 
 Not rules of the language: rules of the form the two compilers must agree on, byte for

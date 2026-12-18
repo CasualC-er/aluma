@@ -363,3 +363,46 @@ rather than clearing it. Clearing it was the original behaviour and produced the
 diagnostic: "`also` must follow another declaration, so it cannot come first", of a
 declaration with other declarations above it. Pinned by
 `resolve.rs::an_instance_import_between_two_members_breaks_the_group`.
+
+## A-009 — the borrow clauses are one rule, and it is about the target
+
+**Section.** [7.2], Parameters.
+
+**What it says.** "A borrow therefore cannot be the source of a move, cannot be stored in
+a field or array element, and cannot be returned; where a reference must outlive the
+call, assign it to a `tap` and store or return that."
+
+**The gap.** Three cases are listed, and they do not cover the same ground. "Stored in a
+field or array element" names two places by *shape*; "cannot be the source of a move"
+names a relation; "cannot be returned" names a statement. A local of `ref` type is in
+none of the three lists by name, yet `mine := c` with `mine` an owning local is exactly
+the escape the first clause exists to stop. Read strictly by shape, storing a borrow in
+an owning local would be legal and storing it in a field would not, which is a
+distinction nothing in the section supports.
+
+**Decision.** The three clauses state one rule: **a borrow may not reach an owning
+place.** A field or an element of `ref` type owns, which is why those two are named; a
+local of `ref` type owns no less. A `tap` target is always allowed, which is the escape
+the same sentence offers, so the test is on the kind of the *target* and never on the
+shape of the target expression. Returning is the case where the owning place is the
+caller's.
+
+**Why this direction.** The sentence gives its own reason — "a borrow reaches the
+caller's object for the duration of the call without owning it" — and that reason does
+not distinguish a field from a local. Any other reading makes the rule an enumeration of
+syntax rather than a consequence of ownership, and leaves a hole that the simplest
+possible program falls into.
+
+**What is *not* restricted.** Passing a borrow on as an argument to another `ref`
+parameter, since [7.2] says "passing an argument to it never moves". And anything reached
+*through* a borrow: `c.next` is the caller's own owning field, so moving out of it is an
+ordinary move, not an escaping borrow.
+
+**Consequence for the reference.** [7.2] should state the rule once, in terms of owning
+places, and give the three cases as examples rather than as the rule.
+
+**Implemented in.** `almc0::check::borrow_does_not_escape`, called from the assignment and
+`return` statements. Pinned by `check.rs::a_borrow_cannot_be_stored_in_a_field_or_an_element`,
+`::a_borrow_cannot_be_returned`, `::a_borrow_cannot_be_the_source_of_a_move`, and — for
+the half that must stay legal — `::a_borrow_may_become_a_tap_and_the_tap_may_escape` and
+`::a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved`.

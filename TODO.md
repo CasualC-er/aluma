@@ -128,9 +128,9 @@ is what makes "alongside" checkable.
 - [x] Taking a tap: `ref R` to `tap R` is accepted, the reverse is rejected [7.6]
 - [x] A tap reaches fields, elements and `~` exactly as a borrow does [7.1, 7.6]
 - [ ] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
-- [ ] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6]
+- [x] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6] — *one rule, not three: a borrow may not reach an **owning place**, and a `tap` target is always allowed (A-009). An owning local is in none of [7.2]'s three lists by name, yet it is the escape the first clause exists to stop*
 - [ ] `byte` range check on assignment, and no wrapping [7.3]
-- [ ] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2]
+- [x] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2] — *`almc0::restrict` already walked all three with `tap` in every list; this adds the tests that pin it*
 - [ ] `new(R)` and `new(array of T, n)` with `NegativeSize` [7.6]
 - [ ] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`)
 - [ ] Selector chains on call results, reading from temporaries [6]
