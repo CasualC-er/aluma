@@ -727,11 +727,13 @@ pub struct Slot {
     /// `ir.md` §4, stored per slot rather than as a bitmap so that the verifier can
     /// check it against the slot's type.
     pub owns: bool,
-    /// `true` for a slot that holds a reference it does **not** own.
+    /// `true` for a slot that holds owning references it does **not** own.
     ///
-    /// Every parameter is one [7.2]. So is the temporary a converted argument goes into:
-    /// a `tap R` given to a `ref R` parameter becomes a borrow at the call (A-010), and
-    /// that borrow names the caller's object, not this frame's.
+    /// Exactly the slots for which `owns_references` is true and `owns` is false: a `ref`
+    /// parameter [7.2], and the temporary a converted argument goes into, since a `tap R`
+    /// given to a `ref R` parameter becomes a borrow at the call (A-010) that names the
+    /// caller's object. Not set on an `int` parameter, which has no reference to borrow,
+    /// nor on a `tap`, which owns nothing in the first place.
     ///
     /// The third state the slot map needs. Without it `owns` could only be read as
     /// "holds references and is not a parameter", and a borrowing temporary — neither a

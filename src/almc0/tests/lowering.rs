@@ -124,3 +124,92 @@ fn every_program_that_compiles_lowers_to_a_valid_ir() {
     );
     assert!(lowered > 0, "nothing lowered at all");
 }
+
+/// Read the IR of one corpus case, as text.
+fn emit(root: &Path, case: &str, main: &str) -> String {
+    let compiler = PathBuf::from(env!("CARGO_BIN_EXE_almc0"));
+    let dir = root.join("tests/conformance").join(case);
+    let out = Command::new(&compiler)
+        .arg("--emit-ir")
+        .arg("--path")
+        .arg(&dir)
+        .arg(dir.join(main))
+        .output()
+        .expect("the compiler runs");
+    assert!(
+        out.status.success(),
+        "{case} did not compile:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+/// The shapes `try`, `defer` and `raise` lower to.
+///
+/// A snapshot of the whole file would fail on every unrelated change to lowering, so
+/// this pins the decisions instead: what the region table says, where a handler sits
+/// relative to the region it belongs to, how a deferred call binds its argument, and —
+/// the one that was a bug — that the frame's owners are *not* released before `ret`.
+#[test]
+fn try_defer_and_raise_lower_to_the_shapes_the_spec_fixes() {
+    let root = repo_root();
+    let ir = emit(&root, "lower-exceptions", "Unwind.alm");
+    let start = ir
+        .split("proc Unwind::start")
+        .nth(1)
+        .expect("start is in the IR");
+    let has = |needle: &str| {
+        assert!(
+            start.contains(needle),
+            "expected `{needle}` in:\n{start}\n(full IR:\n{ir})"
+        );
+    };
+
+    // The handler table is by name, not by position, and the nameless handler is the
+    // catch-all [5]. Both arms of one `catch` share a target, and a predefined exception
+    // is spelled with an empty module.
+    has("catch Unwind::Empty,::DivideByZero -> L2");
+    has("catch * -> L3");
+    // The nested `try` is a region of its own, opened and left inside the outer one.
+    has("region 1\n      catch ::Overflow -> L5");
+    has("tryenter 0");
+    has("tryenter 1");
+    has("tryleave 1");
+
+    // A handler runs *outside* the region it belongs to, so it neither re-enters it nor
+    // leaves it: the branch out of region 1's handler reaches the block that leaves
+    // region 0, and region 0's own handlers leave nothing.
+    let handler = start.split("L5:").nth(1).expect("region 1's handler");
+    let handler = handler.split("L4:").next().unwrap();
+    assert!(
+        !handler.contains("tryleave") && !handler.contains("tryenter"),
+        "a handler must not enter or leave its own region:\n{handler}"
+    );
+
+    // One record per `defer` statement, bound to the *place* of a variable argument so
+    // the call reads it when it runs [5.1].
+    has("defers=1");
+    has("deferrec 0 Unwind::cleanup(s0)");
+
+    // A bare `raise` in a handler re-raises [5]; a named one carries its module.
+    has("reraise");
+    assert!(
+        ir.contains("raise Unwind::Empty"),
+        "a module exception keeps its module:\n{ir}"
+    );
+
+    // The bug this file was written for. [5.1] fixes the order at a return — result,
+    // then the deferred calls, then the frame — and "objects the recorded call refers to
+    // stay reachable until it has run". Lowering releasing the frame's owners before
+    // `ret` would hand `cleanup` a `nil` it was recorded with a live object for, so `ret`
+    // owns frame release and lowering emits none of it (`ir.md` §3.5).
+    let exit = start.rsplit("L1:").next().expect("the exit block");
+    assert_eq!(
+        exit.trim(),
+        "ret",
+        "the exit block must be `ret` alone, with no release before it:\n{exit}"
+    );
+    // `owner` is an owning slot, so there *is* something to release — the assertion
+    // above would pass vacuously otherwise.
+    has("owns");
+}

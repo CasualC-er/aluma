@@ -191,10 +191,22 @@ live-size count [8.5.1].
 | `brif p L1 L2` | on a `bool` place |
 | `call d? f args` | a named procedure; 1 step to enter [8.4] |
 | `callp d? p args` | through a procedure parameter [7.2]; same cost |
-| `ret p?` | leaves the frame, running deferred calls first [5.1] |
+| `ret p?` | leaves the frame: result, then deferred calls, then the frame's owners |
 
 `exit`, `next`, `if` and `while` are all `br` and `brif`; the language has no `goto` and
 no `case`, so every branch target is a block of the procedure being lowered.
+
+**`ret` releases the frame; lowering does not.** [5.1] fixes the order — "a `return e`
+computes its result first. The deferred calls then run, and then control goes back to the
+caller" — together with "objects the recorded call refers to stay reachable until it has
+run". So the frame's owners are released *after* the deferred calls, and `ret` is the only
+place that can know that. Lowering emitting a `release` per owning slot before each `ret`
+would hand a deferred call a `nil` it was recorded with a live object for. §4's slot map is
+what drives the walk, and the release charges of [8.4] are counted there.
+
+An explicit `release` is therefore emitted only where the *program text* names the event:
+an owner being overwritten [7.6]. That is the one release with an expression a report can
+quote, which is the other reason to keep the two apart.
 
 ### 3.6 Exceptions (ADR-006)
 
@@ -210,15 +222,51 @@ No `invoke`, no landing pads, no personality routine: [8.4] charges one step per
 frame, which a foreign unwinder cannot count, and [5.1]'s `defer` ordering becomes
 ordinary control flow.
 
+**The failure edge is not a branch in the block graph.** An instruction that fails
+transfers to the **innermost open region's handler table**, and if no region is open it
+leaves the frame with the exception still in flight. Lowering emits no branch for it;
+`almbe` emits the status test after each instruction that can fail, and the open-region
+stack — which §8.5 proves is the same on every path to a block — says where it goes.
+
+Three reasons it is done this way rather than with an explicit edge per failure:
+
+- **A handler is chosen by name, not by position.** [5.2] lets one `catch` list several
+  exceptions and lets the last one name none, so the choice is a lookup in the region's
+  handler table. An explicit edge would need an instruction that compares the in-flight
+  exception against a name, and that instruction would exist only to re-encode a table
+  the procedure already carries.
+- **Nearly every instruction can fail.** A selector raises `NilReference`, `IndexRange`
+  or `StaleTap`, arithmetic raises `Overflow` or `DivideByZero`, an allocation raises
+  `OutOfMemory`. An edge each would split almost every block in two and make the block
+  graph a poor description of the program's actual control flow.
+- **It does not hide anything the verifier needs.** The regions and their handler labels
+  are explicit, handler entry is an explicit label, and §8.5 checks the stack. What is
+  implicit is only *which* instruction failed, and nothing in the IR depends on that: the
+  report record is captured at the raise (§6.3), not reconstructed from the edge.
+
+`status d` is therefore not emitted by lowering, and is reserved for `almrt`, which calls
+into program code on the program's behalf — at a task body, at a deferred call and at a
+`share` initializer — and must test the result rather than propagate it.
+
 ### 3.7 Deferred calls
 
 | Instruction | Meaning |
 |---|---|
 | `deferrec r f args` | build record `r`: a closed list of places and pre-evaluated temporaries, not a closure [1] |
 
-One record per `defer` statement bounds the frame [5.1]. The records run in reverse order
-on return, on fallthrough and on an exception, and a raising deferred call replaces the
-outgoing exception.
+One record per `defer` statement bounds the frame [5.1]; `defer` cannot appear inside a
+`while`, so the count is a property of the text. The operands are the call's arguments
+already resolved under [5.1]'s two rules: a variable argument is the *place* it names, so
+the call reads it when it runs, and anything else is a temporary slot written at the
+`deferrec`. A record is therefore a closed list, and `almbe` needs no closure for it.
+
+**Running the records is `ret`'s work, not lowering's.** They run in reverse order of
+recording on every exit — return, fallthrough, and an exception leaving the frame — and
+lowering emits nothing at the exit points to make that happen (§3.5). If a deferred call
+raises, the remaining records still run, and the exception the frame leaves with is the
+one from the *last* record that failed, in place of any exception already on its way out
+[5.1]. That ordering is why `ret` releases the frame's owners only after the records have
+run: "objects the recorded call refers to stay reachable until it has run".
 
 ### 3.8 Accounting
 

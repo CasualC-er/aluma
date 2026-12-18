@@ -1,0 +1,4 @@
+# name: try regions, deferred calls and raise lower to a verifiable IR [5]
+# source: documentation/language_reference.md:5
+mode = compile-ok
+main = Unwind.alm

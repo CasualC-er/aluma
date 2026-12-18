@@ -60,6 +60,7 @@ pub fn lower(
         constants: ir::Constants::default(),
         translated: BTreeMap::new(),
         record_names: record_names(types),
+        declared_exceptions: declared_exceptions(loaded),
         failed: false,
     };
     // Every record first, declared before any is defined: a record that holds a
@@ -128,6 +129,19 @@ fn record_names(types: &Types) -> BTreeMap<TypeId, (String, String)> {
     out
 }
 
+fn declared_exceptions(loaded: &Loaded) -> std::collections::BTreeSet<(String, String)> {
+    let mut out = std::collections::BTreeSet::new();
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        for decl in &program.decls {
+            if let DeclKind::Exception { name, .. } = &decl.kind {
+                out.insert((m.name.clone(), name.text.clone()));
+            }
+        }
+    }
+    out
+}
+
 struct Lowering<'a, 'd> {
     types: &'a Types,
     consts: &'a crate::consts::Consts,
@@ -139,6 +153,8 @@ struct Lowering<'a, 'd> {
     /// `almc0` type id to IR type id.
     translated: BTreeMap<TypeId, ir::TypeId>,
     record_names: BTreeMap<TypeId, (String, String)>,
+    /// `(module, name)` of every exception the program declares [4.1].
+    declared_exceptions: std::collections::BTreeSet<(String, String)>,
     failed: bool,
 }
 
@@ -384,6 +400,11 @@ struct Body<'a, 'b, 'd> {
     site_index: BTreeMap<String, u32>,
     /// `(exit target, next target)` of each enclosing `while`, for `exit` and `next` [5].
     loops: Vec<(ir::Label, ir::Label)>,
+    regions: Vec<ir::Region>,
+    /// One record per `defer` statement, which is what bounds the frame [5.1].
+    defers: u32,
+    /// Whether the statement being lowered is inside a handler, for a bare `raise` [5.1].
+    in_handler: usize,
 }
 
 impl Lowering<'_, '_> {
@@ -415,9 +436,10 @@ impl Lowering<'_, '_> {
             named.insert(p.name.text.clone(), slots.len() as u32);
             slots.push(ir::Slot {
                 ty,
-                // A parameter borrows: the caller releases it [7.2].
+                // A parameter borrows: the caller releases it [7.2]. The flag is set
+                // only where there is an owning reference to borrow.
                 owns: false,
-                borrows: true,
+                borrows: self.ir_types.owns_references(ty),
                 parameter: true,
             });
         }
@@ -464,6 +486,9 @@ impl Lowering<'_, '_> {
             sites: Vec::new(),
             site_index: BTreeMap::new(),
             loops: Vec::new(),
+            regions: Vec::new(),
+            defers: 0,
+            in_handler: 0,
         };
         // "entering a user-defined procedure | 1" [8.4].
         b.push(ir::Instr::Charge {
@@ -472,10 +497,7 @@ impl Lowering<'_, '_> {
         for s in &body.body {
             b.stmt(s);
         }
-        // The procedure's *name*, not the whole declaration: a frame-exit release has no
-        // expression for a report to name, and the declaration's span would make the
-        // snippet the entire procedure on one line.
-        b.finish(name.span);
+        b.finish();
         if b.low.failed {
             return None;
         }
@@ -488,6 +510,8 @@ impl Lowering<'_, '_> {
             places,
             blocks,
             sites,
+            regions,
+            defers,
             ..
         } = b;
         Some(ir::Procedure {
@@ -498,8 +522,8 @@ impl Lowering<'_, '_> {
             result,
             places,
             blocks,
-            regions: Vec::new(),
-            defers: 0,
+            regions,
+            defers,
             sites,
         })
     }
@@ -534,8 +558,7 @@ impl Body<'_, '_, '_> {
     /// Falling off the end of a procedure with a result is a program error the checker
     /// reports; here it only has to produce a block that ends in a terminator, which
     /// `ir.md` §8.5 requires of every block.
-    fn finish(&mut self, at: Span) {
-        self.release_owners(at);
+    fn finish(&mut self) {
         let instrs = std::mem::take(&mut self.current);
         let mut instrs = instrs;
         instrs.push(ir::Instr::Ret { value: None });
@@ -543,37 +566,6 @@ impl Body<'_, '_, '_> {
             label: self.label,
             instrs,
         });
-    }
-
-    /// Release every owning local, in slot order (`ir.md` §4).
-    ///
-    /// Parameters are skipped: a parameter borrows and the caller releases it [7.2].
-    /// Emitted on every exit path, since [7.6] says an owning local is released "when it
-    /// goes out of scope or its frame is unwound".
-    fn release_owners(&mut self, at: Span) {
-        let owners: Vec<u32> = self
-            .slots
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| s.owns)
-            .map(|(i, _)| i as u32)
-            .collect();
-        if owners.is_empty() {
-            return;
-        }
-        let site = self.site(at);
-        for i in owners {
-            // "releasing one object | 1" [8.4] — but a release walks the graph the slot
-            // owns, so the count is not known until it runs.
-            self.push(ir::Instr::ChargeDyn {
-                kind: ir::DynCost::ReleaseCount,
-                operand: ir::Place::Slot(i),
-            });
-            self.push(ir::Instr::Release {
-                place: ir::Place::Slot(i),
-                site,
-            });
-        }
     }
 
     /// A site index for this span's snippet, interning by text.
@@ -602,7 +594,7 @@ impl Body<'_, '_, '_> {
         self.slots.push(ir::Slot {
             ty,
             owns: false,
-            borrows: true,
+            borrows: self.low.ir_types.owns_references(ty),
             parameter: false,
         });
         ir::Place::Slot(i)
@@ -659,9 +651,9 @@ impl Body<'_, '_, '_> {
                 let after = self.fresh_label();
                 self.end_block(ir::Instr::Br { to }, after);
             }
-            StmtKind::Defer { .. } => self.low.not_yet(s.span, "`defer`"),
-            StmtKind::Raise(_) => self.low.not_yet(s.span, "`raise`"),
-            StmtKind::Try { .. } => self.low.not_yet(s.span, "`try`"),
+            StmtKind::Defer { call, .. } => self.defer_stmt(s, call),
+            StmtKind::Raise(name) => self.raise_stmt(s, name.as_ref()),
+            StmtKind::Try { body, handlers } => self.try_stmt(s, body, handlers),
         }
     }
 
@@ -736,7 +728,7 @@ impl Body<'_, '_, '_> {
         });
     }
 
-    fn return_stmt(&mut self, s: &Stmt, value: Option<&Expr>) {
+    fn return_stmt(&mut self, _s: &Stmt, value: Option<&Expr>) {
         self.push(ir::Instr::Charge {
             steps: steps::cost::SIMPLE_STATEMENT,
         });
@@ -760,7 +752,12 @@ impl Body<'_, '_, '_> {
                 Some(out)
             }
         };
-        self.release_owners(s.span);
+        // **No release of the frame's owners here.** `ret` does it, from the slot map
+        // (`ir.md` §4), and it has to, because of the order [5.1] fixes: "A `return e`
+        // computes its result first. The deferred calls then run, and then control goes
+        // back to the caller", and "objects the recorded call refers to stay reachable
+        // until it has run". Releasing the owners before `ret` would hand a deferred
+        // call a `nil` it was recorded with a live object for.
         let after = self.fresh_label();
         self.end_block(ir::Instr::Ret { value }, after);
     }
@@ -1196,6 +1193,24 @@ impl Body<'_, '_, '_> {
 
     /// Lower a call, with `dst` the place its result goes into.
     fn call(&mut self, call: &Call, dst: Option<ir::Place>) -> Option<()> {
+        let (module, name, args) = self.callee_and_args(call)?;
+        let site = self.site(call.span);
+        self.push(ir::Instr::Call {
+            dst,
+            module,
+            name,
+            args,
+            site,
+        });
+        Some(())
+    }
+
+    /// The callee's module-qualified name and its arguments, as places.
+    ///
+    /// Shared with `defer`, because [5.1] says "a deferred call is an ordinary call":
+    /// its arguments are evaluated and bound by exactly the same rules, and the record
+    /// differs from a call only in when it runs.
+    fn callee_and_args(&mut self, call: &Call) -> Option<(String, String, Vec<ir::Place>)> {
         let module = call
             .callee
             .module
@@ -1269,15 +1284,7 @@ impl Body<'_, '_, '_> {
             }
             args.push(place);
         }
-        let site = self.site(call.span);
-        self.push(ir::Instr::Call {
-            dst,
-            module,
-            name,
-            args,
-            site,
-        });
-        Some(())
+        Some((module, name, args))
     }
 }
 
@@ -1305,5 +1312,133 @@ fn trim_zeros(digits: &str) -> String {
         "0".to_owned()
     } else {
         trimmed.to_owned()
+    }
+}
+
+impl Body<'_, '_, '_> {
+    // -- Exceptions and deferred calls -------------------------------------
+
+    /// `try ... catch A, B do ... catch do ... end` [5.2].
+    ///
+    /// The region is the unit: it opens, the body runs, and on the normal path it is
+    /// left and the handlers are skipped. The **failure** edge is not emitted — an
+    /// instruction that fails transfers to the innermost open region's handler table,
+    /// which the procedure carries (`ir.md` §3.6). What lowering has to get right is the
+    /// region's extent, the handler labels, and the order the handlers appear in, since
+    /// [5.2] requires the nameless one last.
+    fn try_stmt(&mut self, s: &Stmt, body: &[Stmt], handlers: &[crate::ast::Handler]) {
+        if handlers.is_empty() {
+            // The grammar requires at least one `catch`; a region with none would also
+            // fail verification (`ir.md` §8.5).
+            self.low.gave_up(s.span, "a `try` with no handler");
+            return;
+        }
+        let region = self.regions.len() as u32;
+        let done = self.fresh_label();
+        let entries: Vec<ir::Label> = handlers.iter().map(|_| self.fresh_label()).collect();
+        let table: Vec<ir::Handler> = handlers
+            .iter()
+            .zip(&entries)
+            .map(|(h, to)| ir::Handler {
+                exceptions: h
+                    .exceptions
+                    .iter()
+                    .map(|q| self.exception_name(q))
+                    .collect(),
+                to: *to,
+            })
+            .collect();
+        self.regions.push(ir::Region { handlers: table });
+
+        self.push(ir::Instr::TryEnter { region });
+        for s in body {
+            self.stmt(s);
+        }
+        self.push(ir::Instr::TryLeave { region });
+        // The normal path jumps over every handler. The block that follows is the first
+        // handler's, which is why the labels were made before the body was lowered.
+        self.end_block(ir::Instr::Br { to: done }, entries[0]);
+
+        for (i, h) in handlers.iter().enumerate() {
+            self.in_handler += 1;
+            for s in &h.body {
+                self.stmt(s);
+            }
+            self.in_handler -= 1;
+            let next = entries.get(i + 1).copied().unwrap_or(done);
+            self.end_block(ir::Instr::Br { to: done }, next);
+        }
+    }
+
+    /// `raise Name`, or a bare `raise` inside a handler [5.1].
+    fn raise_stmt(&mut self, s: &Stmt, name: Option<&crate::ast::QIdent>) {
+        self.push(ir::Instr::Charge {
+            steps: steps::cost::SIMPLE_STATEMENT,
+        });
+        let after = self.fresh_label();
+        match name {
+            None => {
+                if self.in_handler == 0 {
+                    // The checker reports this; lowering must not emit a `reraise` with
+                    // nothing in flight, which `ir.md` §8.5 forbids.
+                    self.low.gave_up(s.span, "a bare `raise` outside a handler");
+                    return;
+                }
+                // "A bare re-`raise` keeps the original record" (`ir.md` §6.3, A-003).
+                self.end_block(ir::Instr::Reraise, after);
+            }
+            Some(q) => {
+                let (module, name) = self.exception_name(q);
+                let site = self.site(s.span);
+                self.end_block(ir::Instr::Raise { module, name, site }, after);
+            }
+        }
+    }
+
+    /// `defer p(args);` [5.1].
+    ///
+    /// "When the `defer` statement executes, the call is recorded. Arguments that are not
+    /// variables are evaluated then, into temporaries. Arguments that are variables are
+    /// bound by reference, as in any call" — which is exactly what argument lowering
+    /// already does, so a record is the ordinary argument list plus a name. It is a
+    /// closed list of places, not a closure [1].
+    fn defer_stmt(&mut self, s: &Stmt, call: &Call) {
+        self.push(ir::Instr::Charge {
+            steps: steps::cost::SIMPLE_STATEMENT,
+        });
+        let Some((module, name, args)) = self.callee_and_args(call) else {
+            return;
+        };
+        let record = self.defers;
+        self.defers += 1;
+        let site = self.site(s.span);
+        self.push(ir::Instr::DeferRec {
+            record,
+            module,
+            name,
+            args,
+            site,
+        });
+    }
+
+    /// An exception's module-qualified name, as the report prints it (`ir.md` §6.1).
+    ///
+    /// An unqualified name is this module's if this module declares it, and a predefined
+    /// one otherwise — predefined exceptions "need no declaration" [7.5] and are written
+    /// with no module. A module's own declaration wins, because [4.1] gives a module's
+    /// names priority over the library's.
+    fn exception_name(&self, q: &crate::ast::QIdent) -> (String, String) {
+        let name = q.name.text.clone();
+        if let Some(m) = &q.module {
+            return (m.text.clone(), name);
+        }
+        if self
+            .low
+            .declared_exceptions
+            .contains(&(self.module.clone(), name.clone()))
+        {
+            return (self.module.clone(), name);
+        }
+        (String::new(), name)
     }
 }

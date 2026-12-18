@@ -280,6 +280,17 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a `tap R` argument may be given to a `ref R` parameter, checked once at the call (A-010) | `check.rs::a_reference_and_its_tap_form_pass_to_each_others_parameter`, `tests/lowering.rs` | tested |
 | a converted argument goes into a **borrowing** temporary, which the release walk skips (A-010) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
 | a procedure may return one of its reference arguments, as a `tap` [7.2] | `tests/docs/guide/036-10-modules`, `tests/docs/language_reference/016-hiding-a-library-name` | tested |
+| a `try` is a region with a handler table keyed by **name**, not by position; both names of one `catch` share a target; a predefined exception is spelled with an empty module [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `tests/conformance/lower-exceptions` | tested |
+| a nested `try` is a region of its own, entered and left inside the enclosing one [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| a handler runs **outside** the region it belongs to: it neither enters nor leaves it (§8.5) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `ir::verify::tests` | tested |
+| the failure edge is not a branch in the block graph; lowering emits no edge to a handler (§3.6) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| a bare `raise` in a handler re-raises; a named one carries its module [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| one `deferrec` per `defer` statement, binding a variable argument to its **place** so the call reads it when it runs [5.1] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| `defer` cannot appear inside a `while` [5.1] | `check.rs::exit_and_next_need_a_loop_and_defer_may_not_be_in_one` | tested |
+| lowering emits **no** release of the frame's owners before `ret`; the deferred calls run first and keep what they refer to reachable [5.1] (§3.5) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| the records run in reverse order, and the frame leaves with the exception from the last one that failed [5.1] | — | todo (`almrt`) |
+| `reraise` appears only where an exception is in flight (§8.5) | — | todo |
+| `borrows` is set exactly where `owns_references` is true and `owns` is false: not on an `int` parameter, not on a `tap` (§4) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

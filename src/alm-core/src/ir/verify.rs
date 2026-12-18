@@ -393,11 +393,18 @@ impl<'a> Verifier<'a> {
                     p.params
                 ));
             }
-            if slot.parameter && !slot.borrows {
-                // Every parameter borrows [7.2], so the two flags cannot disagree.
+            if slot.parameter && slot.owns {
+                // [7.2]: a parameter borrows, so it never owns. Were it marked as an
+                // owner, the release walk of §4 would free the caller's object.
                 pending.push(format!(
-                    "slot {i} is a parameter but is not marked as borrowing; every \
-                     parameter borrows [7.2]"
+                    "slot {i} is a parameter and is marked as owning; a parameter \
+                     borrows and is released by the caller [7.2]"
+                ));
+            }
+            if slot.borrows && !types.owns_references(slot.ty) {
+                pending.push(format!(
+                    "slot {i} is marked as borrowing but its type owns no reference; \
+                     the flag says `owns_references` and not `owns`"
                 ));
             }
             if slot.borrows && slot.owns {
@@ -528,12 +535,23 @@ impl<'a> Verifier<'a> {
             .map(|(i, b)| (b.label.0, i))
             .collect();
         // A handler runs *outside* its own region: the region is left as the exception
-        // leaves it, so the handler's entry stack is the enclosing one.
+        // leaves it, so the handler's entry stack is the **enclosing** one — which for a
+        // nested `try` is not empty. Seeding every handler with an empty stack made a
+        // nested region report itself as a disagreement at the join.
+        //
+        // The enclosing stack of region `r` is the stack at its own `try.enter`, so a
+        // first walk that ignores handlers records it, and the real walk seeds from that.
+        let enclosing = self.enclosing_stacks(p, &index);
         let mut starts: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new())];
-        for r in &p.regions {
+        for (ri, r) in p.regions.iter().enumerate() {
+            let Some(outer) = enclosing.get(&(ri as u32)) else {
+                // Never entered on any path from the entry block. Its handlers are
+                // unreachable, so there is no stack to check them with.
+                continue;
+            };
             for h in &r.handlers {
                 if let Some(&bi) = index.get(&h.to.0) {
-                    starts.push((bi, Vec::new()));
+                    starts.push((bi, outer.clone()));
                 }
             }
         }
@@ -583,6 +601,47 @@ impl<'a> Verifier<'a> {
         for what in pending {
             self.fault(who, what);
         }
+    }
+
+    /// The open-region stack at each region's own `try.enter`.
+    ///
+    /// Walks only the ordinary edges, ignoring handlers, which is enough: a region is
+    /// entered on a normal path, and a handler runs with its own region already left.
+    fn enclosing_stacks(
+        &self,
+        p: &Procedure,
+        index: &BTreeMap<u32, usize>,
+    ) -> BTreeMap<u32, Vec<u32>> {
+        let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut work = vec![(0usize, Vec::new())];
+        while let Some((bi, stack)) = work.pop() {
+            if !seen.insert(bi) {
+                continue;
+            }
+            let Some(block) = p.blocks.get(bi) else {
+                continue;
+            };
+            let mut stack: Vec<u32> = stack;
+            for instr in &block.instrs {
+                match instr {
+                    Instr::TryEnter { region } => {
+                        out.entry(*region).or_insert_with(|| stack.clone());
+                        stack.push(*region);
+                    }
+                    Instr::TryLeave { .. } => {
+                        stack.pop();
+                    }
+                    _ => {}
+                }
+                for to in targets(instr) {
+                    if let Some(&next) = index.get(&to.0) {
+                        work.push((next, stack.clone()));
+                    }
+                }
+            }
+        }
+        out
     }
 
     // -- §8.2 and §8.4: the body ------------------------------------------
@@ -1110,7 +1169,9 @@ mod tests {
         let slot = |ty, parameter| Slot {
             ty,
             owns: false,
-            borrows: parameter,
+            // `tap Node`, `int` and `bool`: none of them owns a reference, so none of
+            // them borrows one either.
+            borrows: false,
             parameter,
         };
         let proc = Procedure {
@@ -1398,24 +1459,24 @@ mod tests {
         let owner = p.types.intern(IrType::Ref(TypeId(2)));
         p.modules[0].procedures[0].slots[0].ty = owner;
         p.modules[0].procedures[0].slots[0].owns = true;
-        rejects(&p, "both borrows and owns");
-
-        // And the other half of the pair: a parameter that is not marked as borrowing.
-        let mut p = sum();
-        p.modules[0].procedures[0].slots[0].borrows = false;
-        rejects(&p, "every parameter borrows");
+        rejects(&p, "released by the caller");
 
         // A borrowing temporary is neither a parameter nor an owner — the third state
         // the slot map needs (A-010). It must verify.
         let mut p = sum();
-        let nodetap = p.modules[0].procedures[0].slots[0].ty;
         p.modules[0].procedures[0].slots.push(Slot {
-            ty: nodetap,
+            ty: owner,
             owns: false,
             borrows: true,
             parameter: false,
         });
         assert_eq!(verify(&p), vec![]);
+
+        // And the flag is about `owns_references`, not about holding any reference: a
+        // `tap` owns nothing, so marking one as borrowing says nothing true.
+        let mut p = sum();
+        p.modules[0].procedures[0].slots[2].borrows = true;
+        rejects(&p, "owns no reference");
     }
 
     #[test]

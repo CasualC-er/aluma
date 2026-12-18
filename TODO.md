@@ -116,9 +116,9 @@ is what makes "alongside" checkable.
 - [x] Records are **nominal**, identified by `module::name`, with a declare-then-define path — *found by the verifier before any test ran: a `Node` holding a `ref Node` was unrepresentable under structural interning (`documentation/ir.md` §8.1)*
 - [x] The type graph is acyclic **once reference edges are removed** — *the real invariant behind `units` and the release walk; a record holding itself by value has no finite size, while one holding a `ref` to itself is the ordinary case*
 - [x] Place model: frame slot / field / element / read-only object (D3) — *every operand is a place, because [7.2]'s true aliasing is only representable if a parameter **is** the caller's storage*
-- [ ] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2]
+- [x] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2] — *and a third case A-010 added: a `tap R` given to a `ref R` parameter is converted into a borrowing temporary at the call, which is why `Slot` needs a `borrows` state distinct from both `parameter` and `owns`*
 - [x] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
-- [ ] Release points: scope exit and overwrite are emitted; the **unwind** paths wait on `try` lowering (D4)
+- [x] Release points: overwrite is emitted; **frame exit is not** — `ret` releases the frame from the slot map, on every exit alike (`documentation/ir.md` §3.5) — *the first shape was wrong and the unwind question is what found it: lowering released the frame's owners before `ret`, and [5.1] runs the deferred calls first and keeps "objects the recorded call refers to" reachable until they have. One instruction cannot be emitted per exit path when one of the exit paths is an exception nobody branched to*
 - [ ] Tap representation: slot and generation in the object header, and the generation compare at each dereference (D4)
 - [x] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
 - [x] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
@@ -134,9 +134,9 @@ is what makes "alongside" checkable.
 - [x] `new(R)` and `new(array of T, n)` lowered; `NegativeSize` is the backend's — *and the checker typed `new` as `Unknown` until lowering asked, so `n := new(Cell)` with `n` an `int` had compiled in silence*
 - [ ] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`)
 - [ ] Selector chains on call results, reading from temporaries [6]
-- [ ] `try` regions; multi-name handlers; nameless handler; `raise` and bare re-`raise`
-- [ ] `defer` records: bound places + pre-evaluated temporaries; reverse order; run on return, fallthrough and exception; a raising deferred call replaces the outgoing exception [5.1]
-- [ ] Charge sites per the step table, one per event, not coalesced (D5, [8.4]) — *statements, conditions, procedure entry, `fixed` arithmetic, allocation and release are charged; the task and I/O events wait on their phases*
+- [x] `try` regions; multi-name handlers; nameless handler; `raise` and bare re-`raise` — *the failure edge is **not** a branch in the block graph (`documentation/ir.md` §3.6): a handler is chosen by name from the innermost open region, nearly every instruction can fail, and drawing the edges would double the graph without telling the verifier anything it cannot read from the region table*
+- [x] `defer` records: bound places + pre-evaluated temporaries; reverse order; run on return, fallthrough and exception; the exception the frame leaves with is the one from the **last** record that failed [5.1] — *`deferrec` is lowering's whole contribution; running the records is `ret`'s, like frame release*
+- [x] Charge sites per the step table, one per event, not coalesced (D5, [8.4]) — *statements, conditions, procedure entry, `fixed` arithmetic, allocation and release are charged; the task and I/O events wait on their phases*
 - [ ] Safepoints
 - [ ] Size-unit computation per the size table, as compile-time constants where possible [8.4]
 - [ ] Lowering golden tests: textual IR snapshots for the doc corpus — *`tests/lowering.rs` lowers every compiling corpus program and verifies the result; the snapshots themselves are still to come*
