@@ -128,8 +128,35 @@ impl Typed {
     }
 }
 
-/// Check every module. Reports into `diags`; returns nothing, because nothing
-/// downstream needs the results until lowering.
+/// What checking learned that lowering needs, so that lowering does not type the
+/// program a second time.
+///
+/// Keyed by span, which is unique per expression: two expressions cannot occupy the
+/// same source range, since one of them would contain the other.
+///
+/// The value is a [`Typed`] and not a `TypeId` because a `TypeId` is not enough. An
+/// untyped numeric result carries a scale and no precision [7.4], which lowering needs
+/// in order to charge a `fixed` operation; and `nil` "has no type of its own" [3.3], so
+/// its type comes from the place it is assigned to.
+#[derive(Debug)]
+pub struct Facts {
+    pub expr_types: BTreeMap<Span, Typed>,
+    /// The signature table, built here and needed again by lowering, which must know a
+    /// call's result type and which of its parameters are `ref`.
+    pub sigs: crate::sig::Signatures,
+}
+
+impl Facts {
+    /// The recorded type of an expression.
+    pub fn of(&self, e: &Expr) -> Typed {
+        self.expr_types
+            .get(&e.span)
+            .copied()
+            .unwrap_or(Typed::Unknown)
+    }
+}
+
+/// Check every module. Reports into `diags`, and returns what lowering needs.
 pub fn check(
     loaded: &Loaded,
     symbols: &Symbols,
@@ -137,7 +164,7 @@ pub fn check(
     consts: &crate::consts::Consts,
     options: &alm_core::options::Options,
     diags: &mut Diagnostics,
-) {
+) -> Facts {
     // The signature table first: a call may precede the declaration it names, both
     // across modules and inside an `also` group [4.3, 7.2].
     let sigs = crate::sig::collect(loaded, types, consts);
@@ -146,6 +173,7 @@ pub fn check(
     // Generic instances: argument fitting, interning and the nesting limit [4.4]. The
     // instance table is what Phase 3 lowers one copy of each instance from.
     let _instances = crate::generic::check(loaded, types, consts, &sigs, diags);
+    let mut expr_types: BTreeMap<Span, Typed> = BTreeMap::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         for decl in &program.decls {
@@ -205,6 +233,7 @@ pub fn check(
                     options,
                     locals,
                     borrows,
+                    expr_types: &mut expr_types,
                     sigs: &sigs,
                     proc_params,
                     result: sig.and_then(|s| s.result),
@@ -218,6 +247,7 @@ pub fn check(
             }
         }
     }
+    Facts { expr_types, sigs }
 }
 
 /// The rules that depend only on declarations, not on any procedure body.
@@ -449,6 +479,8 @@ struct Checker<'a, 'd> {
     locals: BTreeMap<String, TypeId>,
     /// The names of the `ref` parameters, which borrow [7.2].
     borrows: BTreeSet<String>,
+    /// Filled in as expressions are typed, for lowering.
+    expr_types: &'d mut BTreeMap<Span, Typed>,
     /// Every user procedure in the program [7.2].
     sigs: &'a crate::sig::Signatures,
     /// The procedure parameters of the procedure being checked. They are second-class
@@ -615,7 +647,14 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Type an expression, recording the answer for lowering.
     fn expr(&mut self, e: &Expr) -> Typed {
+        let t = self.expr_inner(e);
+        self.expr_types.insert(e.span, t);
+        t
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Typed {
         match &e.kind {
             // A literal's type: `int`, `fixed` of its own scale, `char`, `bool`, and a
             // string literal is a `String`, which is `ref array of char` [3.4, 9].
@@ -653,7 +692,14 @@ impl Checker<'_, '_> {
                     Typed::Unknown
                 }
             }
-            ExprKind::New(_) | ExprKind::NewArray { .. } => Typed::Unknown,
+            // "`new(R)` creates a zeroed record, and `new(array of T, n)` creates a
+            // zeroed array of length `n` ... `new` yields an owning reference" [7.6].
+            //
+            // This arm said `Unknown` until lowering asked it for a type. The cost was
+            // not only a missing type: `n := new(Cell)` with `n` an `int` compiled in
+            // silence, and so did a `new(array of int, true)`.
+            ExprKind::New(ty) => self.new_record(ty),
+            ExprKind::NewArray { element, length } => self.new_array(element, length),
             ExprKind::Not(inner) => {
                 self.condition(inner, "`not`");
                 self.predefined("bool")
@@ -1025,7 +1071,84 @@ impl Checker<'_, '_> {
     }
 
     /// The type of a designator: a variable, then its selectors [10].
+    /// `new(R)`: `R` must be a record type, and the result is `ref R` [7.6].
+    fn new_record(&mut self, ty: &crate::ast::Type) -> Typed {
+        let Some(id) = self.resolve_written(ty) else {
+            return Typed::Unknown;
+        };
+        if !matches!(
+            self.types.kind(self.types.underlying(id)),
+            crate::types::TypeKind::Record { .. }
+        ) {
+            self.diags.error(
+                ty.span,
+                format!(
+                    "`new(R)` creates a record, and {} is not a record type [7.6]",
+                    self.types.describe(id)
+                ),
+            );
+            return Typed::Unknown;
+        }
+        self.reference_to(id, ty.span, false)
+    }
+
+    /// `new(array of T, n)`: the result is `ref array of T`, and `n` is an `int` whose
+    /// negative values raise `NegativeSize` at run time [7.6].
+    fn new_array(&mut self, element: &crate::ast::Type, length: &Expr) -> Typed {
+        let got = self.expr(length);
+        if self.numeric(got).map(|n| n.num) != Some(Num::Int) && got != Typed::Unknown {
+            self.diags.error(
+                length.span,
+                format!(
+                    "the length of a new array is an `int`, and this is {} [7.6]",
+                    self.describe(got)
+                ),
+            );
+        }
+        let Some(id) = self.resolve_written(element) else {
+            return Typed::Unknown;
+        };
+        self.reference_to(id, element.span, true)
+    }
+
+    /// `ref R`, or `ref array of T`, as the graph already holds it.
+    ///
+    /// The graph is built once, so this must *find* the id rather than make one, or two
+    /// spellings of one type would compare unequal and name equivalence would break
+    /// [3.5]. The type builder interns both forms for every `new` it walks.
+    fn reference_to(&mut self, inner: TypeId, at: Span, array: bool) -> Typed {
+        match self.types.reference_to(inner, array) {
+            Some(id) => Typed::Known(id),
+            None => {
+                // Only reachable if the builder and this disagree about what a `new`
+                // denotes, which is a compiler bug rather than a program error.
+                self.diags.error(
+                    at,
+                    "almc0: the type graph does not hold the reference type this `new` \
+                     yields; this is a bug in the compiler"
+                        .to_owned(),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    fn resolve_written(&self, ty: &crate::ast::Type) -> Option<TypeId> {
+        crate::types::Lookup {
+            module: self.module,
+            types: self.types,
+            consts: self.consts,
+        }
+        .resolve(ty)
+    }
+
     fn designator(&mut self, d: &Designator) -> Typed {
+        let t = self.designator_inner(d);
+        self.expr_types.insert(d.span, t);
+        t
+    }
+
+    fn designator_inner(&mut self, d: &Designator) -> Typed {
         let mut current = self.base(&d.base);
         for selector in &d.selectors {
             current = match selector {
@@ -2080,10 +2203,31 @@ impl Checker<'_, '_> {
         let (what, rule) = match symbol.kind {
             SymbolKind::Const | SymbolKind::GenericConst => ("a constant", "[4]"),
             SymbolKind::EnumName => ("an enumeration name, which is an `int` constant", "[4.1]"),
-            SymbolKind::Share => (
-                "a shared value, which is read-only data and not a variable",
-                "[4.2]",
-            ),
+            SymbolKind::Share => {
+                // [4.2] draws a line here that is easy to miss. "A shared name is not a
+                // variable and cannot be assigned to. **If its type is a value type** (an
+                // `int`, a record, a fixed-length array), an element or field of it
+                // cannot be assigned either." So for a share of *reference* type, a write
+                // to an element or a field is not a compile error at all: it goes through
+                // the reference into the shared region, and "a write to a field or an
+                // element of one raises `ReadOnly`. There is no static check."
+                //
+                // Rejecting it statically made `guide.md`'s own `try ... catch ReadOnly`
+                // example uncompilable, which is how this was found.
+                if !d.selectors.is_empty()
+                    && self
+                        .sigs
+                        .share(module, &q.name.text)
+                        .flatten()
+                        .is_some_and(|id| self.types.is_ref(id) || self.types.is_tap(id))
+                {
+                    return true;
+                }
+                (
+                    "a shared value, which is read-only data and not a variable",
+                    "[4.2]",
+                )
+            }
             SymbolKind::Proc | SymbolKind::GenericProc => ("a procedure", "[4]"),
             SymbolKind::Exception => ("an exception", "[5.1]"),
             SymbolKind::Module => ("an imported module's name", "[4.1]"),
@@ -2453,6 +2597,72 @@ mod tests {
         assert_eq!(d.len(), 1, "expected one diagnostic, got {d:#?}");
         assert!(d[0].contains(wanted), "expected {wanted:?} in {:?}", d[0]);
         d[0].clone()
+    }
+
+    #[test]
+    fn new_yields_an_owning_reference_of_the_right_type() {
+        // [7.6]: "`new` yields an owning reference". This arm said `Unknown` until
+        // lowering asked it for a type, so all three of these compiled in silence.
+        only(
+            "type Cell is record value: int; end;\n\
+             proc start()\n  var n: int;\nbegin\n  n := new(Cell);\nend;\n",
+            "ref Main::Cell is not a number",
+        );
+        only(
+            "proc start()\n  var b: bool;\nbegin\n  b := new(array of int, 4);\nend;\n",
+            "ref array of int cannot be assigned to bool",
+        );
+        only(
+            "proc start()\n  var a: ref array of int;\nbegin\n  \
+             a := new(array of int, true);\nend;\n",
+            "the length of a new array is an `int`",
+        );
+        // `new(R)` creates a record, so `R` must be one [7.6].
+        only(
+            "proc start()\n  var a: ref array of int;\nbegin\n  a := new(int);\nend;\n",
+            "`new(R)` creates a record, and int is not a record type",
+        );
+        // And the ordinary cases still pass, including the `ref array of T` that is
+        // written nowhere else in the program — the type graph has to hold it anyway.
+        assert!(
+            check_one(
+                "type Cell is record value: int; end;\n\
+                 proc start()\n  var c: ref Cell;\n  var a: ref array of byte;\n\
+                 begin\n  c := new(Cell);\n  a := new(array of byte, 16);\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_element_of_a_shared_reference_is_assignable_and_fails_at_run_time() {
+        // [4.2] draws the line by the *share's own type*: "A shared name is not a
+        // variable and cannot be assigned to. If its type is a value type (an `int`, a
+        // record, a fixed-length array), an element or field of it cannot be assigned
+        // either." A share of reference type is not in that list, and writing through it
+        // "raises `ReadOnly`. There is no static check."
+        assert!(
+            check_one(
+                "share Squares: ref array of int is nil;\n\
+                 proc start()\nbegin\n  Squares[3] := 0;\nend;\n"
+            )
+            .is_empty(),
+            "a write through a shared reference is a run-time ReadOnly, not a compile error"
+        );
+        // The name itself is still not a variable.
+        only(
+            "share Squares: ref array of int is nil;\n\
+             proc start()\nbegin\n  Squares := nil;\nend;\n",
+            "is a shared value, which is read-only data and not a variable",
+        );
+        // And a share of *value* type keeps the static rejection, elements included.
+        only(
+            "type Point is record x: int; end;\n\
+             proc zero(): Point\n  var p: Point;\nbegin\n  return p;\nend;\n\
+             share Origin: Point is zero();\n\
+             proc start()\nbegin\n  Origin.x := 1;\nend;\n",
+            "is a shared value, which is read-only data and not a variable",
+        );
     }
 
     #[test]

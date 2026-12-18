@@ -63,6 +63,11 @@ jobs:
       # passed/pending/failed line appears in the log: a pending count that stops
       # falling is a schedule signal, not a passing build.
       - run: cargo test -p almc0 --test conformance -- --nocapture
+      # Every corpus program that compiles, lowered and then run through the IR verifier.
+      # Same reason for `--nocapture`: the lowered/pending/conflict counts are the
+      # schedule signal, and a case blocked by a spec conflict is named in the log with
+      # the question it is waiting on.
+      - run: cargo test -p almc0 --test lowering -- --nocapture
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —

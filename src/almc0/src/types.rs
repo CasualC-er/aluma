@@ -204,6 +204,19 @@ impl Types {
         self.interned.get(&format!("refarrayof{}", ch.0)).copied()
     }
 
+    /// The id of `ref T`, or of `ref array of T`, if the graph holds it.
+    ///
+    /// Finds, never interns: the graph is built once, and a second id for one type would
+    /// break name equivalence [3.5].
+    pub fn reference_to(&self, inner: TypeId, array: bool) -> Option<TypeId> {
+        let key = if array {
+            format!("refarrayof{}", inner.0)
+        } else {
+            format!("ref{}", inner.0)
+        };
+        self.interned.get(&key).copied()
+    }
+
     /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
     pub fn is_tap(&self, id: TypeId) -> bool {
         matches!(
@@ -846,8 +859,117 @@ impl Builder<'_, '_> {
                 for v in &body.vars {
                     self.build(&v.ty);
                 }
+                // And the bodies, because `new(R)` and `new(array of T, n)` **denote**
+                // types that may appear nowhere else: a program can allocate a
+                // `ref array of byte` without ever declaring a variable of that type.
+                // Found by lowering, which asked for the type of a `new` and was told
+                // the graph did not hold it.
+                for s in &body.body {
+                    self.walk_stmt(s);
+                }
             }
             _ => {}
+        }
+    }
+
+    fn walk_stmt(&mut self, s: &ast::Stmt) {
+        match &s.kind {
+            ast::StmtKind::Assign { target, value, .. } => {
+                self.walk_designator(target);
+                self.walk_expr(value);
+            }
+            ast::StmtKind::Call { call, .. } | ast::StmtKind::Defer { call, .. } => {
+                for a in &call.args {
+                    self.walk_expr(a);
+                }
+            }
+            ast::StmtKind::If { arms, otherwise } => {
+                for (c, body) in arms {
+                    self.walk_expr(c);
+                    for s in body {
+                        self.walk_stmt(s);
+                    }
+                }
+                for s in otherwise.iter().flatten() {
+                    self.walk_stmt(s);
+                }
+            }
+            ast::StmtKind::While { condition, body } => {
+                self.walk_expr(condition);
+                for s in body {
+                    self.walk_stmt(s);
+                }
+            }
+            ast::StmtKind::Return(Some(e)) => self.walk_expr(e),
+            ast::StmtKind::Try { body, handlers } => {
+                for s in body {
+                    self.walk_stmt(s);
+                }
+                for h in handlers {
+                    for s in &h.body {
+                        self.walk_stmt(s);
+                    }
+                }
+            }
+            ast::StmtKind::Return(None)
+            | ast::StmtKind::Exit
+            | ast::StmtKind::Next
+            | ast::StmtKind::Raise(_) => {}
+        }
+    }
+
+    fn walk_designator(&mut self, d: &ast::Designator) {
+        for sel in &d.selectors {
+            if let ast::Selector::Index(e) = sel {
+                self.walk_expr(e);
+            }
+        }
+    }
+
+    fn walk_expr(&mut self, e: &ast::Expr) {
+        match &e.kind {
+            // The two that denote a type of their own: "`new` yields an owning
+            // reference" [7.6], so `new(R)` denotes `ref R` as well as `R`.
+            ast::ExprKind::New(ty) => {
+                let inner = self.build(ty);
+                self.types
+                    .intern(format!("ref{}", inner.0), TypeKind::Ref(inner));
+            }
+            ast::ExprKind::NewArray { element, length } => {
+                let inner = self.build(element);
+                self.types
+                    .intern(format!("refarrayof{}", inner.0), TypeKind::RefArray(inner));
+                self.walk_expr(length);
+            }
+            ast::ExprKind::Designator(d) => self.walk_designator(d),
+            ast::ExprKind::Call { call, selectors } => {
+                for a in &call.args {
+                    self.walk_expr(a);
+                }
+                for sel in selectors {
+                    if let ast::Selector::Index(i) = sel {
+                        self.walk_expr(i);
+                    }
+                }
+            }
+            ast::ExprKind::Not(x) | ast::ExprKind::Negate(x) | ast::ExprKind::Paren(x) => {
+                self.walk_expr(x);
+            }
+            ast::ExprKind::Binary { left, right, .. } => {
+                self.walk_expr(left);
+                self.walk_expr(right);
+            }
+            ast::ExprKind::Str(_) => {
+                // A string literal is a `String`, which is `ref array of char` [3.4].
+                let ch = self.types.intern("char".to_owned(), TypeKind::Char);
+                self.types
+                    .intern(format!("refarrayof{}", ch.0), TypeKind::RefArray(ch));
+            }
+            ast::ExprKind::Int { .. }
+            | ast::ExprKind::Fixed { .. }
+            | ast::ExprKind::Char(_)
+            | ast::ExprKind::Bool(_)
+            | ast::ExprKind::Nil => {}
         }
     }
 }

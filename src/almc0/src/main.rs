@@ -31,10 +31,17 @@ use std::process::ExitCode;
 
 use alm_core::diag::{Diagnostics, SourceMap};
 use alm_core::options::Options;
-use almc0::{check::check, consts::evaluate, load::load, resolve::resolve, types::build};
+use almc0::{
+    check::check, consts::evaluate, load::load, lower::lower, resolve::resolve, types::build,
+};
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    // A driver switch, not one of [8.9]'s: it changes what the compiler prints, not what
+    // the program does, so it stays out of the option set that is part of the program's
+    // identity (ADR-008).
+    let emit_ir = argv.iter().any(|a| a == "--emit-ir");
+    argv.retain(|a| a != "--emit-ir");
     let (options, files) = match Options::parse(&argv) {
         Ok(pair) => pair,
         Err(e) => {
@@ -74,7 +81,27 @@ fn main() -> ExitCode {
             let consts = evaluate(&program, &mut diags);
             let types = build(&program, &consts, &options, &mut diags);
             if !diags.has_errors() {
-                check(&program, &symbols, &types, &consts, &options, &mut diags);
+                let facts = check(&program, &symbols, &types, &consts, &options, &mut diags);
+                if !diags.has_errors()
+                    && emit_ir
+                    && let Some(ir) = lower(
+                        &program, &types, &consts, &facts, &sources, &options, &mut diags,
+                    )
+                {
+                    // `alm-core` verifies every IR it loads, and that has to include the
+                    // one it has just produced: with no interpreter for an oracle
+                    // (ADR-013), a lowering bug found here is a rejected artifact and
+                    // found anywhere else is a wrong answer.
+                    let faults = alm_core::ir::verify::verify(&ir);
+                    if faults.is_empty() {
+                        print!("{}", alm_core::ir::text(&ir));
+                    } else {
+                        for f in &faults {
+                            eprintln!("almc0: the IR it produced is not valid: {f}");
+                        }
+                        return ExitCode::from(70);
+                    }
+                }
             }
         }
     }

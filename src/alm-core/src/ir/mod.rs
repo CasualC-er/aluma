@@ -230,6 +230,25 @@ impl Types {
         }
     }
 
+    /// `true` for `fixed(p, s)`, which is arithmetic on limbs rather than on a word.
+    ///
+    /// The one place a declared type's name must *not* be followed past: a `Named` whose
+    /// underlying type is `fixed` is a tagged number [7.4] and arithmetic on it is still
+    /// decimal, so `underlying` is exactly right here.
+    pub fn is_decimal(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying(id)), IrType::Fixed { .. })
+    }
+
+    /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
+    ///
+    /// The distinction assignment turns on: a `tap` is copied, an owner is moved [3.5].
+    pub fn is_tap(&self, id: TypeId) -> bool {
+        matches!(
+            self.get(self.underlying(id)),
+            IrType::Tap(_) | IrType::TapArray(_)
+        )
+    }
+
     /// Does a value of this type occupy a slot that a release walk must look at?
     ///
     /// True for an owning reference, and for an aggregate that contains one. **False for
@@ -399,6 +418,12 @@ pub enum DynCost {
     FixedAdd,
     /// A `fixed` multiply or divide: the product of the limb counts [8.4].
     FixedMul,
+    /// "releasing one object | 1" [8.4], counted over the graph a place owns.
+    ///
+    /// Release walks what the place owns, depth first in field and index order [7.6], so
+    /// the number of objects is not known until it runs — even though the *shape* is
+    /// fixed by the program text, since an array's length and a `nil` field are not.
+    ReleaseCount,
 }
 
 /// One IR instruction (`ir.md` §3).
@@ -1128,6 +1153,7 @@ fn instr_text(i: &Instr) -> String {
                 DynCost::CopyPrice => "copy",
                 DynCost::FixedAdd => "fixedadd",
                 DynCost::FixedMul => "fixedmul",
+                DynCost::ReleaseCount => "release",
             },
             place_text(*operand)
         ),

@@ -266,6 +266,19 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `reraise` appears only where an exception is in flight (§8.5) | — | todo |
 | the step charges a lowering emits match the table of [8.4], event for event | — | todo |
 
+## Lowering (`almc0::lower`) — Phase 3
+
+| Rule | Test | Status |
+|---|---|---|
+| every corpus program that compiles lowers to an IR the verifier accepts | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
+| `new` yields an owning reference of the right type, and its argument is checked [7.6] | `check.rs::new_yields_an_owning_reference_of_the_right_type` | tested |
+| the type graph holds the types a `new` denotes, even when written nowhere else | `check.rs::new_yields_an_owning_reference_of_the_right_type` | tested |
+| an element of a shared **reference** is assignable, failing with `ReadOnly` at run time; a shared **value** type is refused statically [4.2] | `check.rs::an_element_of_a_shared_reference_is_assignable_and_fails_at_run_time` | tested |
+| an argument whose type is not the parameter's is converted into a temporary, not aliased [7.2, 7.6] | `tests/lowering.rs` (the `tap` parameter given a `ref`) | tested |
+| a snippet is the statement's source text, collapsed to one line (§6.2) | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected` + lowering | tested |
+| textual-IR golden snapshots for the doc corpus | — | todo |
+| a procedure returning one of its `String` arguments | `tests/lowering.rs::KNOWN_CONFLICTS` | **blocked** — QUESTIONS.md §9 |
+
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 
 | Rule | Test | Status |

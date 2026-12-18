@@ -1,0 +1,1266 @@
+//! Lowering: a checked program to the IR of `documentation/ir.md`.
+//!
+//! The output is the **self-hosting boundary** (ADR-008): `almc`, once written, must
+//! produce the same bytes from the same source, so every choice here has to be a
+//! function of the program text and nothing else.
+//!
+//! Three things shape the code more than anything else.
+//!
+//! **Every operand is a place.** There is no value stack and no registers, because
+//! [7.2] makes a parameter a true alias of the caller's variable — "assignments through
+//! them take effect in program order" — which is only representable if a parameter
+//! *is* the caller's storage rather than a copy of it. A temporary is therefore a frame
+//! slot like any other, and lowering's main bookkeeping job is handing them out.
+//!
+//! **Charges are observable.** One site per event of [8.4], never coalesced (ADR-005):
+//! folding a block's charges into one subtraction moves the yield point, which moves the
+//! round a following `send` lands in. So the charge instructions are part of the
+//! program's answers, not of its speed.
+//!
+//! **Snippets are a deliverable.** [7.5] requires the *source text* of the failing
+//! expression in a report, and the source file is absent at run time, so each procedure
+//! carries its own table of snippet strings (`ir.md` §6).
+
+use std::collections::BTreeMap;
+
+use alm_core::diag::{Diagnostics, SourceMap};
+use alm_core::ir;
+use alm_core::span::Span;
+use alm_core::steps;
+
+use crate::ast::{
+    BinOp, Call, Decl, DeclKind, Designator, Expr, ExprKind, ParamType, Selector, Stmt, StmtKind,
+};
+use crate::check::{Facts, Num, Typed};
+use crate::load::Loaded;
+use crate::types::{TypeId, TypeKind, Types};
+
+/// Lower a whole program.
+///
+/// `None` when something in it is not lowered yet, which is reported as a diagnostic
+/// rather than quietly producing a short artifact. An artifact that is missing a
+/// procedure would still verify, still serialize and still compare equal to itself,
+/// so the only place this can be caught is here.
+pub fn lower(
+    loaded: &Loaded,
+    types: &Types,
+    consts: &crate::consts::Consts,
+    facts: &Facts,
+    sources: &SourceMap,
+    options: &alm_core::options::Options,
+    diags: &mut Diagnostics,
+) -> Option<ir::Program> {
+    let mut l = Lowering {
+        types,
+        consts,
+        facts,
+        sources,
+        diags,
+        ir_types: ir::Types::default(),
+        constants: ir::Constants::default(),
+        translated: BTreeMap::new(),
+        record_names: record_names(types),
+        failed: false,
+    };
+    // Every record first, declared before any is defined: a record that holds a
+    // `ref` to itself needs its own id before its fields can be interned
+    // (`ir.md` §8.1).
+    l.declare_records();
+
+    let mut modules = Vec::new();
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        let mut procedures = Vec::new();
+        let mut exceptions = Vec::new();
+        let shares = Vec::new();
+        for decl in &program.decls {
+            match &decl.kind {
+                DeclKind::Proc { .. } => {
+                    if let Some(p) = l.procedure(&m.name, decl) {
+                        procedures.push(p);
+                    }
+                }
+                DeclKind::Exception { name, .. } => exceptions.push(name.text.clone()),
+                DeclKind::Share { name, .. } => {
+                    l.not_yet(decl.span, &format!("the `share` value `{}`", name.text));
+                }
+                _ => {}
+            }
+        }
+        modules.push(ir::Module {
+            name: m.name.clone(),
+            shares,
+            procedures,
+            exceptions,
+        });
+    }
+
+    if l.failed {
+        return None;
+    }
+    Some(ir::Program {
+        types: l.ir_types,
+        constants: l.constants,
+        modules,
+        main: loaded.modules[loaded.main].name.clone(),
+        options: options.clone(),
+    })
+}
+
+/// `almc0` keeps a record's name on the `Named` that declares it, while the IR keeps it
+/// on the record itself, because the IR identifies a record by `module::name` so that it
+/// can refer to itself (`ir.md` §8.1). This recovers the pairing.
+fn record_names(types: &Types) -> BTreeMap<TypeId, (String, String)> {
+    let mut out = BTreeMap::new();
+    for i in 0..types.len() {
+        let id = TypeId(i as u32);
+        if let TypeKind::Named {
+            module,
+            name,
+            underlying,
+        } = types.kind(id)
+            && matches!(types.kind(*underlying), TypeKind::Record { .. })
+        {
+            out.entry(*underlying)
+                .or_insert_with(|| (module.clone(), name.clone()));
+        }
+    }
+    out
+}
+
+struct Lowering<'a, 'd> {
+    types: &'a Types,
+    consts: &'a crate::consts::Consts,
+    facts: &'a Facts,
+    sources: &'a SourceMap,
+    diags: &'d mut Diagnostics,
+    ir_types: ir::Types,
+    constants: ir::Constants,
+    /// `almc0` type id to IR type id.
+    translated: BTreeMap<TypeId, ir::TypeId>,
+    record_names: BTreeMap<TypeId, (String, String)>,
+    failed: bool,
+}
+
+impl Lowering<'_, '_> {
+    /// Report a construct this slice does not lower, and refuse to emit an artifact.
+    ///
+    /// Not a `todo!()`: a panic in the compiler says nothing about which program
+    /// triggered it, and the conformance corpus is full of programs that will reach
+    /// these until the rest of Phase 3 lands.
+    fn not_yet(&mut self, at: Span, what: &str) {
+        self.failed = true;
+        self.diags.error(
+            at,
+            format!(
+                "almc0 does not lower {what} yet; the IR for it is specified in documentation/ir.md"
+            ),
+        );
+    }
+
+    /// Report that lowering could not proceed, and refuse to emit an artifact.
+    ///
+    /// Distinct from [`Self::not_yet`]: that one names a construct the slice has not
+    /// reached, this one means something the checker should have made impossible. Both
+    /// must say *something*, because a lowering that gives up in silence produces a
+    /// short artifact that still verifies, still serializes and still equals itself — so
+    /// nothing downstream can notice.
+    fn gave_up(&mut self, at: Span, what: &str) {
+        self.failed = true;
+        self.diags
+            .error(at, format!("almc0 could not lower this: {what}"));
+    }
+
+    // -- Types -----------------------------------------------------------
+
+    fn declare_records(&mut self) {
+        // In id order, which is the order the type builder interned them in, so the IR
+        // table's order is a function of the program text (ADR-008).
+        for i in 0..self.types.len() {
+            let id = TypeId(i as u32);
+            if matches!(self.types.kind(id), TypeKind::Record { .. }) {
+                let (module, name) = self.record_name(id);
+                let ir_id = self.ir_types.declare_record(&module, &name);
+                self.translated.insert(id, ir_id);
+            }
+        }
+        // And now their fields, which may refer back to any of them.
+        for i in 0..self.types.len() {
+            let id = TypeId(i as u32);
+            let TypeKind::Record { fields, .. } = self.types.kind(id) else {
+                continue;
+            };
+            let fields = fields.clone();
+            let mut out = Vec::with_capacity(fields.len());
+            let mut offset = 1; // Past the header word [8.4].
+            for f in &fields {
+                let ty = self.ty(f.ty);
+                out.push(ir::Field {
+                    name: f.name.clone(),
+                    ty,
+                    offset,
+                });
+                offset += self.ir_types.units(ty);
+            }
+            let ir_id = self.translated[&id];
+            self.ir_types.define_record(ir_id, out);
+        }
+    }
+
+    /// The id of a type as it is written in a declaration.
+    fn written(&self, module: &str, ty: &crate::ast::Type) -> Option<TypeId> {
+        crate::types::Lookup {
+            module,
+            types: self.types,
+            consts: self.consts,
+        }
+        .resolve(ty)
+    }
+
+    fn record_name(&self, id: TypeId) -> (String, String) {
+        self.record_names.get(&id).cloned().unwrap_or_else(|| {
+            // A record with no `Named` above it cannot be written in Alúma: [3.3] has
+            // no anonymous record type. Named by its id so that the artifact stays a
+            // function of the program rather than carrying a placeholder that two
+            // compilers might spell differently.
+            let TypeKind::Record { module, .. } = self.types.kind(id) else {
+                unreachable!("only called for a record")
+            };
+            (module.clone(), format!("#{}", id.0))
+        })
+    }
+
+    /// Translate an `almc0` type to an IR type.
+    fn ty(&mut self, id: TypeId) -> ir::TypeId {
+        if let Some(got) = self.translated.get(&id) {
+            return *got;
+        }
+        let kind = self.types.kind(id).clone();
+        let translated = match kind {
+            TypeKind::Int => ir::IrType::Int,
+            TypeKind::Bool => ir::IrType::Bool,
+            TypeKind::Char => ir::IrType::Char,
+            TypeKind::Byte => ir::IrType::Byte,
+            TypeKind::Fixed { precision, scale } => ir::IrType::Fixed { precision, scale },
+            TypeKind::Named {
+                module,
+                name,
+                underlying,
+            } => {
+                let u = self.ty(underlying);
+                ir::IrType::Named {
+                    module,
+                    name,
+                    underlying: u,
+                }
+            }
+            TypeKind::Record { .. } => unreachable!("every record was declared up front"),
+            TypeKind::Array { length, element } => {
+                let e = self.ty(element);
+                ir::IrType::Array { length, element: e }
+            }
+            TypeKind::Ref(t) => ir::IrType::Ref(self.ty(t)),
+            TypeKind::Tap(t) => ir::IrType::Tap(self.ty(t)),
+            TypeKind::RefArray(t) => ir::IrType::RefArray(self.ty(t)),
+            TypeKind::TapArray(t) => ir::IrType::TapArray(self.ty(t)),
+            TypeKind::Inbox(t) => ir::IrType::Inbox(self.ty(t)),
+            TypeKind::Mailbox(t) => ir::IrType::Mailbox(self.ty(t)),
+            TypeKind::Reply(t) => ir::IrType::Reply(self.ty(t)),
+            TypeKind::View(t) => ir::IrType::View(self.ty(t)),
+            TypeKind::Publisher(t) => ir::IrType::Publisher(self.ty(t)),
+            TypeKind::Task(_) => ir::IrType::Task,
+            TypeKind::Opaque { ref name } if name == "Listener" => ir::IrType::Listener,
+            TypeKind::Opaque { .. } => ir::IrType::File,
+            // A type parameter is opaque only *inside* a generic module [4.4]; by
+            // lowering every instance has been substituted, so one reaching here is a
+            // gap in the instance table rather than a program error.
+            TypeKind::Parameter { .. } | TypeKind::Error => {
+                self.failed = true;
+                ir::IrType::Int
+            }
+        };
+        let ir_id = self.ir_types.intern(translated);
+        self.translated.insert(id, ir_id);
+        ir_id
+    }
+
+    /// The type an expression has, as an IR type.
+    ///
+    /// `wanted` is the place it is going into, which decides the two cases a checked
+    /// type cannot: `nil` takes its type from the target [3.3], and an untyped numeric
+    /// result takes the target's precision, since an intermediate has a scale and no
+    /// precision [7.4].
+    fn expr_ty(&mut self, e: &Expr, wanted: Option<ir::TypeId>) -> Option<ir::TypeId> {
+        match self.facts.of(e) {
+            Typed::Known(id) => Some(self.ty(id)),
+            Typed::Nil => wanted,
+            Typed::Number(v) => match (v.num, wanted) {
+                (Num::Int, _) => Some(self.ir_types.intern(ir::IrType::Int)),
+                (Num::Fixed { .. }, Some(w)) => Some(w),
+                (Num::Fixed { scale }, None) => {
+                    // No target to borrow a precision from. [7.4] gives intermediates no
+                    // bound, so the widest the options allow is the only honest answer.
+                    Some(self.ir_types.intern(ir::IrType::Fixed {
+                        precision: scale.max(1),
+                        scale,
+                    }))
+                }
+            },
+            Typed::Unknown => None,
+        }
+    }
+
+    // -- Snippets ----------------------------------------------------------
+
+    /// The source text of a span, in the form `ir.md` §6.2 requires: comments removed,
+    /// every run of whitespace collapsed to one space, trimmed.
+    ///
+    /// The report format is line-oriented, so a statement spread over four lines has to
+    /// print as one.
+    fn snippet(&self, at: Span) -> String {
+        let Some(file) = self.sources.get(at.source) else {
+            return String::new();
+        };
+        let text = at.text(&file.text);
+        let mut out = String::new();
+        let mut space = false;
+        let mut in_comment = false;
+        for c in text.chars() {
+            if in_comment {
+                if c == '\n' {
+                    in_comment = false;
+                    space = true;
+                }
+                continue;
+            }
+            // `#` starts a comment that runs to the end of the line [2]. A `#` inside a
+            // string literal is not one, but a snippet is never taken across a literal's
+            // own text in a way that could contain one: a span is an expression, and a
+            // literal inside it is a single token.
+            if c == '#' {
+                in_comment = true;
+                continue;
+            }
+            if c.is_whitespace() {
+                space = true;
+                continue;
+            }
+            if space && !out.is_empty() {
+                out.push(' ');
+            }
+            space = false;
+            out.push(c);
+        }
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------
+// One procedure
+// ---------------------------------------------------------------------------
+
+/// The frame being built, and the block being filled.
+struct Body<'a, 'b, 'd> {
+    low: &'a mut Lowering<'b, 'd>,
+    module: String,
+    name: String,
+    slots: Vec<ir::Slot>,
+    params: u32,
+    result: Option<ir::TypeId>,
+    /// Name to slot, for parameters and locals.
+    named: BTreeMap<String, u32>,
+    places: u32,
+    /// The type of each place register, which `type_of_place` needs in order to tell an
+    /// alias from a conversion.
+    place_types: BTreeMap<u32, ir::TypeId>,
+    blocks: Vec<ir::Block>,
+    /// The block instructions are being appended to.
+    current: Vec<ir::Instr>,
+    label: ir::Label,
+    next_label: u32,
+    sites: Vec<String>,
+    /// Snippet text to site index, so one expression written twice costs one entry and
+    /// the table stays a function of the program (ADR-008).
+    site_index: BTreeMap<String, u32>,
+    /// `(exit target, next target)` of each enclosing `while`, for `exit` and `next` [5].
+    loops: Vec<(ir::Label, ir::Label)>,
+}
+
+impl Lowering<'_, '_> {
+    fn procedure(&mut self, module: &str, decl: &Decl) -> Option<ir::Procedure> {
+        let DeclKind::Proc {
+            name, params, body, ..
+        } = &decl.kind
+        else {
+            return None;
+        };
+
+        let mut slots = Vec::new();
+        let mut named = BTreeMap::new();
+        for p in params {
+            let ParamType::Value(t) = &p.ty else {
+                // A procedure parameter is second-class [7.2]: it is a code address, not
+                // a place, so it is not a frame slot and `callp` reaches it another way.
+                self.not_yet(p.name.span, "a procedure parameter");
+                return None;
+            };
+            let Some(id) = self.written(module, t) else {
+                self.gave_up(
+                    p.name.span,
+                    "the type of this parameter is not in the type graph",
+                );
+                return None;
+            };
+            let ty = self.ty(id);
+            named.insert(p.name.text.clone(), slots.len() as u32);
+            slots.push(ir::Slot {
+                ty,
+                // A parameter borrows: the caller releases it [7.2].
+                owns: false,
+                parameter: true,
+            });
+        }
+        let params = slots.len() as u32;
+        for v in &body.vars {
+            let Some(id) = self.written(module, &v.ty) else {
+                self.gave_up(
+                    v.name.span,
+                    "the type of this variable is not in the type graph",
+                );
+                return None;
+            };
+            let ty = self.ty(id);
+            named.insert(v.name.text.clone(), slots.len() as u32);
+            slots.push(ir::Slot {
+                ty,
+                owns: self.ir_types.owns_references(ty),
+                parameter: false,
+            });
+        }
+
+        let result = self
+            .facts
+            .sigs
+            .get(module, &name.text)
+            .and_then(|s| s.result)
+            .map(|id| self.ty(id));
+
+        let mut b = Body {
+            low: self,
+            module: module.to_owned(),
+            name: name.text.clone(),
+            slots,
+            params,
+            result,
+            named,
+            places: 0,
+            place_types: BTreeMap::new(),
+            blocks: Vec::new(),
+            current: Vec::new(),
+            label: ir::Label(0),
+            next_label: 1,
+            sites: Vec::new(),
+            site_index: BTreeMap::new(),
+            loops: Vec::new(),
+        };
+        // "entering a user-defined procedure | 1" [8.4].
+        b.push(ir::Instr::Charge {
+            steps: steps::cost::PROCEDURE_ENTRY,
+        });
+        for s in &body.body {
+            b.stmt(s);
+        }
+        // The procedure's *name*, not the whole declaration: a frame-exit release has no
+        // expression for a report to name, and the declaration's span would make the
+        // snippet the entire procedure on one line.
+        b.finish(name.span);
+        if b.low.failed {
+            return None;
+        }
+        let Body {
+            module,
+            name,
+            slots,
+            params,
+            result,
+            places,
+            blocks,
+            sites,
+            ..
+        } = b;
+        Some(ir::Procedure {
+            module,
+            name,
+            slots,
+            params,
+            result,
+            places,
+            blocks,
+            regions: Vec::new(),
+            defers: 0,
+            sites,
+        })
+    }
+}
+
+impl Body<'_, '_, '_> {
+    // -- Blocks ----------------------------------------------------------
+
+    fn push(&mut self, i: ir::Instr) {
+        self.current.push(i);
+    }
+
+    fn fresh_label(&mut self) -> ir::Label {
+        let l = ir::Label(self.next_label);
+        self.next_label += 1;
+        l
+    }
+
+    /// End the block being filled with `terminator`, and start filling `next`.
+    fn end_block(&mut self, terminator: ir::Instr, next: ir::Label) {
+        let mut instrs = std::mem::take(&mut self.current);
+        instrs.push(terminator);
+        self.blocks.push(ir::Block {
+            label: self.label,
+            instrs,
+        });
+        self.label = next;
+    }
+
+    /// Close the last block, and the frame.
+    ///
+    /// Falling off the end of a procedure with a result is a program error the checker
+    /// reports; here it only has to produce a block that ends in a terminator, which
+    /// `ir.md` §8.5 requires of every block.
+    fn finish(&mut self, at: Span) {
+        self.release_owners(at);
+        let instrs = std::mem::take(&mut self.current);
+        let mut instrs = instrs;
+        instrs.push(ir::Instr::Ret { value: None });
+        self.blocks.push(ir::Block {
+            label: self.label,
+            instrs,
+        });
+    }
+
+    /// Release every owning local, in slot order (`ir.md` §4).
+    ///
+    /// Parameters are skipped: a parameter borrows and the caller releases it [7.2].
+    /// Emitted on every exit path, since [7.6] says an owning local is released "when it
+    /// goes out of scope or its frame is unwound".
+    fn release_owners(&mut self, at: Span) {
+        let owners: Vec<u32> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.owns)
+            .map(|(i, _)| i as u32)
+            .collect();
+        if owners.is_empty() {
+            return;
+        }
+        let site = self.site(at);
+        for i in owners {
+            // "releasing one object | 1" [8.4] — but a release walks the graph the slot
+            // owns, so the count is not known until it runs.
+            self.push(ir::Instr::ChargeDyn {
+                kind: ir::DynCost::ReleaseCount,
+                operand: ir::Place::Slot(i),
+            });
+            self.push(ir::Instr::Release {
+                place: ir::Place::Slot(i),
+                site,
+            });
+        }
+    }
+
+    /// A site index for this span's snippet, interning by text.
+    fn site(&mut self, at: Span) -> ir::Site {
+        let text = self.low.snippet(at);
+        if let Some(i) = self.site_index.get(&text) {
+            return ir::Site(*i);
+        }
+        let i = self.sites.len() as u32;
+        self.sites.push(text.clone());
+        self.site_index.insert(text, i);
+        ir::Site(i)
+    }
+
+    /// A fresh frame slot for a temporary.
+    ///
+    /// A temporary is an ordinary slot because [7.2] makes a non-variable argument "a
+    /// separate variable" that the callee aliases, so it must be addressable.
+    fn temp(&mut self, ty: ir::TypeId) -> ir::Place {
+        let owns = self.low.ir_types.owns_references(ty);
+        let i = self.slots.len() as u32;
+        self.slots.push(ir::Slot {
+            ty,
+            owns,
+            parameter: false,
+        });
+        ir::Place::Slot(i)
+    }
+
+    fn fresh_place(&mut self) -> u32 {
+        let p = self.places;
+        self.places += 1;
+        p
+    }
+
+    // -- Statements --------------------------------------------------------
+
+    fn stmt(&mut self, s: &Stmt) {
+        match &s.kind {
+            StmtKind::Assign {
+                target,
+                value,
+                rounded,
+            } => self.assign(s, target, value, *rounded),
+            StmtKind::Call { call, .. } => {
+                self.push(ir::Instr::Charge {
+                    steps: steps::cost::SIMPLE_STATEMENT,
+                });
+                self.call(call, None);
+            }
+            StmtKind::If { arms, otherwise } => self.if_stmt(arms, otherwise.as_deref()),
+            StmtKind::While { condition, body } => self.while_stmt(condition, body),
+            StmtKind::Return(value) => self.return_stmt(s, value.as_ref()),
+            StmtKind::Exit | StmtKind::Next => {
+                let Some((exit, next)) = self.loops.last().copied() else {
+                    // The checker reports this; lowering only has to not emit a branch
+                    // to a label that does not exist.
+                    self.low.failed = true;
+                    return;
+                };
+                let to = if matches!(s.kind, StmtKind::Exit) {
+                    exit
+                } else {
+                    next
+                };
+                let after = self.fresh_label();
+                self.end_block(ir::Instr::Br { to }, after);
+            }
+            StmtKind::Defer { .. } => self.low.not_yet(s.span, "`defer`"),
+            StmtKind::Raise(_) => self.low.not_yet(s.span, "`raise`"),
+            StmtKind::Try { .. } => self.low.not_yet(s.span, "`try`"),
+        }
+    }
+
+    fn assign(&mut self, s: &Stmt, target: &Designator, value: &Expr, rounded: bool) {
+        self.push(ir::Instr::Charge {
+            steps: steps::cost::SIMPLE_STATEMENT,
+        });
+        // [6]: strict left to right, "incl. target index expressions before the
+        // right-hand side". The target's own index expressions are therefore evaluated
+        // first, which is what naming the place before the value does.
+        let Some(place) = self.place_of(target) else {
+            self.low.failed = true;
+            return;
+        };
+        let want = self.low.expr_ty(
+            &Expr {
+                kind: ExprKind::Designator(target.clone()),
+                span: target.span,
+            },
+            None,
+        );
+        let Some(from) = self.value(value, want) else {
+            self.low.failed = true;
+            return;
+        };
+        if rounded {
+            // The rounding itself is part of the right-hand side's lowering [7.4]; this
+            // slice does not emit it yet, and silently dropping it would change answers.
+            self.low.not_yet(s.span, "`rounded` on an assignment");
+            return;
+        }
+        self.store(place, from, want, value.span);
+    }
+
+    /// Write a value into a place, choosing between a copy, a move and taking a tap.
+    ///
+    /// [3.5]: "Assignment of `int`, `byte`, `bool`, `char`, `fixed`, records and fixed
+    /// arrays copies the value. Assignment of an owning `ref` **moves** the object and
+    /// leaves the source `nil`. Assignment of a `tap` copies the tap."
+    fn store(&mut self, place: ir::Place, from: ir::Place, want: Option<ir::TypeId>, at: Span) {
+        let Some(ty) = want else {
+            self.low.failed = true;
+            return;
+        };
+        let site = self.site(at);
+        let owns = self.low.ir_types.owns_references(ty);
+        if owns {
+            // "If the target is not `nil`, the object it held is released first, before
+            // the move" [7.6]. Unconditionally emitted: whether it is `nil` is a run-time
+            // question, and `release` on `nil` is a no-op.
+            self.push(ir::Instr::ChargeDyn {
+                kind: ir::DynCost::ReleaseCount,
+                operand: place,
+            });
+            self.push(ir::Instr::Release { place, site });
+            self.push(ir::Instr::Move {
+                dst: place,
+                src: from,
+            });
+            return;
+        }
+        if self.low.ir_types.is_tap(ty) {
+            self.push(ir::Instr::Taken {
+                dst: place,
+                src: from,
+            });
+            return;
+        }
+        self.push(ir::Instr::Copy {
+            dst: place,
+            src: from,
+        });
+    }
+
+    fn return_stmt(&mut self, s: &Stmt, value: Option<&Expr>) {
+        self.push(ir::Instr::Charge {
+            steps: steps::cost::SIMPLE_STATEMENT,
+        });
+        let value = match value {
+            None => None,
+            Some(e) => {
+                let want = self.result;
+                let Some(p) = self.value(e, want) else {
+                    self.low.failed = true;
+                    return;
+                };
+                // The result is read into a slot of its own *before* the frame's owners
+                // are released, because a release can empty the very place the result
+                // was read from.
+                let Some(ty) = want else {
+                    self.low.failed = true;
+                    return;
+                };
+                let out = self.temp(ty);
+                self.store(out, p, want, e.span);
+                Some(out)
+            }
+        };
+        self.release_owners(s.span);
+        let after = self.fresh_label();
+        self.end_block(ir::Instr::Ret { value }, after);
+    }
+
+    fn if_stmt(&mut self, arms: &[(Expr, Vec<Stmt>)], otherwise: Option<&[Stmt]>) {
+        let done = self.fresh_label();
+        for (cond, body) in arms {
+            // "evaluating the condition of `if`, `elsif` or `while` | 1 each time" [8.4].
+            self.push(ir::Instr::Charge {
+                steps: steps::cost::CONDITION,
+            });
+            let Some(c) = self.condition(cond) else {
+                self.low.failed = true;
+                return;
+            };
+            let then = self.fresh_label();
+            let next = self.fresh_label();
+            self.end_block(
+                ir::Instr::BrIf {
+                    cond: c,
+                    then_to: then,
+                    else_to: next,
+                },
+                then,
+            );
+            for s in body {
+                self.stmt(s);
+            }
+            self.end_block(ir::Instr::Br { to: done }, next);
+        }
+        if let Some(body) = otherwise {
+            for s in body {
+                self.stmt(s);
+            }
+        }
+        self.end_block(ir::Instr::Br { to: done }, done);
+    }
+
+    fn while_stmt(&mut self, condition: &Expr, body: &[Stmt]) {
+        let head = self.fresh_label();
+        let done = self.fresh_label();
+        self.end_block(ir::Instr::Br { to: head }, head);
+        self.push(ir::Instr::Charge {
+            steps: steps::cost::CONDITION,
+        });
+        let Some(c) = self.condition(condition) else {
+            self.low.failed = true;
+            return;
+        };
+        let inside = self.fresh_label();
+        self.end_block(
+            ir::Instr::BrIf {
+                cond: c,
+                then_to: inside,
+                else_to: done,
+            },
+            inside,
+        );
+        self.loops.push((done, head));
+        for s in body {
+            self.stmt(s);
+        }
+        self.loops.pop();
+        self.end_block(ir::Instr::Br { to: head }, done);
+    }
+
+    fn condition(&mut self, e: &Expr) -> Option<ir::Place> {
+        let b = self.low.ir_types.intern(ir::IrType::Bool);
+        self.value(e, Some(b))
+    }
+}
+
+impl Body<'_, '_, '_> {
+    // -- Places ------------------------------------------------------------
+
+    /// The place a designator names: a frame slot, or a place register reached by a
+    /// chain of `field` and `elem`.
+    ///
+    /// Selectors are walked left to right, which is also the order [6] requires their
+    /// index expressions to be evaluated in.
+    fn place_of(&mut self, d: &Designator) -> Option<ir::Place> {
+        if d.base.module.is_some() {
+            // A qualified name is a constant, an exception or a `share` [4.1]; a `share`
+            // read is `Instr::Shared`, which arrives with `share` lowering.
+            self.low.not_yet(d.span, "a qualified name as a designator");
+            return None;
+        }
+        let slot = *self.named.get(&d.base.name.text)?;
+        let mut place = ir::Place::Slot(slot);
+        let mut ty = self.slots[slot as usize].ty;
+        for selector in &d.selectors {
+            let through = if self.low.ir_types.is_tap(ty) {
+                ir::Through::Tap
+            } else {
+                ir::Through::Ref
+            };
+            let site = self.site(d.span);
+            let reached = self.referent(ty);
+            match selector {
+                Selector::Field(name) => {
+                    let (index, field_ty) = self.field_of(reached, &name.text)?;
+                    let dst = self.fresh_place();
+                    self.push(ir::Instr::Field {
+                        dst,
+                        base: place,
+                        index,
+                        through,
+                        site,
+                    });
+                    place = ir::Place::Computed(dst);
+                    ty = field_ty;
+                    self.place_types.insert(dst, ty);
+                }
+                Selector::Index(e) => {
+                    let int = self.low.ir_types.intern(ir::IrType::Int);
+                    let index = self.value(e, Some(int))?;
+                    let element = self.element_of(reached)?;
+                    let dst = self.fresh_place();
+                    self.push(ir::Instr::Elem {
+                        dst,
+                        base: place,
+                        index,
+                        through,
+                        site,
+                    });
+                    place = ir::Place::Computed(dst);
+                    ty = element;
+                    self.place_types.insert(dst, ty);
+                }
+            }
+        }
+        Some(place)
+    }
+
+    /// The type of a place, when lowering knows it.
+    ///
+    /// A frame slot always; a place register only if it came from a selector whose base
+    /// type was known, which is every one lowering emits.
+    fn type_of_place(&self, place: ir::Place) -> Option<ir::TypeId> {
+        match place {
+            ir::Place::Slot(i) => self.slots.get(i as usize).map(|s| s.ty),
+            ir::Place::Computed(i) => self.place_types.get(&i).copied(),
+        }
+    }
+
+    /// What a reference reaches, or the type itself when it is not one.
+    fn referent(&self, ty: ir::TypeId) -> ir::TypeId {
+        match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
+            ir::IrType::Ref(t) | ir::IrType::Tap(t) => *t,
+            _ => ty,
+        }
+    }
+
+    fn field_of(&self, record: ir::TypeId, name: &str) -> Option<(u32, ir::TypeId)> {
+        let ir::IrType::Record { fields, .. } =
+            self.low.ir_types.get(self.low.ir_types.underlying(record))
+        else {
+            return None;
+        };
+        fields
+            .iter()
+            .position(|f| f.name == name)
+            .map(|i| (i as u32, fields[i].ty))
+    }
+
+    fn element_of(&self, array: ir::TypeId) -> Option<ir::TypeId> {
+        match self.low.ir_types.get(self.low.ir_types.underlying(array)) {
+            ir::IrType::Array { element, .. }
+            | ir::IrType::RefArray(element)
+            | ir::IrType::TapArray(element) => Some(*element),
+            _ => None,
+        }
+    }
+
+    // -- Expressions -------------------------------------------------------
+
+    /// Evaluate an expression into a place.
+    ///
+    /// A designator yields the place *itself*, not a copy of it, which is what makes an
+    /// argument a true alias [7.2]. Everything else lands in a fresh temporary.
+    fn value(&mut self, e: &Expr, want: Option<ir::TypeId>) -> Option<ir::Place> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.value(inner, want),
+            ExprKind::Designator(d) => self.place_of(d),
+            ExprKind::Int { value } => {
+                let k = self.low.constants.intern(ir::Constant::Int(*value));
+                let ty = match want {
+                    Some(t) => Some(t),
+                    None => Some(self.low.ir_types.intern(ir::IrType::Int)),
+                };
+                self.constant(k, ty)
+            }
+            ExprKind::Bool(b) => {
+                let k = self.low.constants.intern(ir::Constant::Bool(*b));
+                let ty = self.low.ir_types.intern(ir::IrType::Bool);
+                self.constant(k, Some(ty))
+            }
+            ExprKind::Char(c) => {
+                let k = self.low.constants.intern(ir::Constant::Char(*c));
+                let ty = self.low.ir_types.intern(ir::IrType::Char);
+                self.constant(k, Some(ty))
+            }
+            ExprKind::Fixed { digits, scale } => {
+                let k = self.low.constants.intern(ir::Constant::Fixed {
+                    negative: false,
+                    digits: trim_zeros(digits),
+                    scale: *scale,
+                });
+                let ty = self.low.expr_ty(e, want);
+                self.constant(k, ty)
+            }
+            ExprKind::Nil => {
+                let ty = want?;
+                let p = self.temp(ty);
+                self.push(ir::Instr::Nil { dst: p });
+                Some(p)
+            }
+            ExprKind::Str(text) => {
+                // "a new, mutable `String` each time it is evaluated" [3.4], so this
+                // allocates and is charged the copy price of what it creates [8.4].
+                let k = self.low.constants.intern(ir::Constant::Text(text.clone()));
+                let ty = self.low.expr_ty(e, want).or_else(|| self.string_type())?;
+                let p = self.temp(ty);
+                let site = self.site(e.span);
+                self.push(ir::Instr::ChargeDyn {
+                    kind: ir::DynCost::CopyPrice,
+                    operand: p,
+                });
+                self.push(ir::Instr::NewText {
+                    dst: p,
+                    constant: k,
+                    site,
+                });
+                Some(p)
+            }
+            ExprKind::Not(inner) => {
+                let b = self.low.ir_types.intern(ir::IrType::Bool);
+                let src = self.value(inner, Some(b))?;
+                let p = self.temp(b);
+                self.push(ir::Instr::Not { dst: p, src });
+                Some(p)
+            }
+            ExprKind::Negate(inner) => {
+                let ty = self.low.expr_ty(e, want)?;
+                let src = self.value(inner, Some(ty))?;
+                let p = self.temp(ty);
+                let site = self.site(e.span);
+                if self.low.ir_types.is_decimal(ty) {
+                    self.push(ir::Instr::DecNeg { dst: p, src });
+                } else {
+                    self.push(ir::Instr::IntNeg { dst: p, src, site });
+                }
+                Some(p)
+            }
+            ExprKind::New(_) => {
+                let ty = self.low.expr_ty(e, want)?;
+                let p = self.temp(ty);
+                let site = self.site(e.span);
+                let record = self.referent(ty);
+                self.push(ir::Instr::New {
+                    dst: p,
+                    ty: record,
+                    site,
+                });
+                Some(p)
+            }
+            ExprKind::NewArray { length, .. } => {
+                let ty = self.low.expr_ty(e, want)?;
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                let n = self.value(length, Some(int))?;
+                let element = self.element_of(self.referent(ty))?;
+                let p = self.temp(ty);
+                let site = self.site(e.span);
+                self.push(ir::Instr::ChargeDyn {
+                    kind: ir::DynCost::CopyPrice,
+                    operand: n,
+                });
+                self.push(ir::Instr::NewArray {
+                    dst: p,
+                    element,
+                    length: n,
+                    site,
+                });
+                Some(p)
+            }
+            ExprKind::Call { call, selectors } => {
+                if !selectors.is_empty() {
+                    self.low
+                        .not_yet(e.span, "a selector chain on a call's result");
+                    return None;
+                }
+                let ty = self.low.expr_ty(e, want)?;
+                let out = self.temp(ty);
+                self.call(call, Some(out))?;
+                Some(out)
+            }
+            ExprKind::Binary { op, left, right } => self.binary(e, *op, left, right, want),
+        }
+    }
+
+    fn constant(&mut self, k: ir::ConstId, ty: Option<ir::TypeId>) -> Option<ir::Place> {
+        let p = self.temp(ty?);
+        self.push(ir::Instr::Load {
+            dst: p,
+            constant: k,
+        });
+        Some(p)
+    }
+
+    fn string_type(&mut self) -> Option<ir::TypeId> {
+        let ch = self.low.ir_types.intern(ir::IrType::Char);
+        Some(self.low.ir_types.intern(ir::IrType::RefArray(ch)))
+    }
+
+    fn binary(
+        &mut self,
+        e: &Expr,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        want: Option<ir::TypeId>,
+    ) -> Option<ir::Place> {
+        let bool_ = self.low.ir_types.intern(ir::IrType::Bool);
+        // `and` and `or` are control flow, not instructions: [6] makes them
+        // short-circuit, so the right operand must not be evaluated at all.
+        if matches!(op, BinOp::And | BinOp::Or) {
+            let out = self.temp(bool_);
+            let l = self.value(left, Some(bool_))?;
+            self.push(ir::Instr::Copy { dst: out, src: l });
+            let other = self.fresh_label();
+            let done = self.fresh_label();
+            let (then_to, else_to) = match op {
+                BinOp::And => (other, done),
+                _ => (done, other),
+            };
+            self.end_block(
+                ir::Instr::BrIf {
+                    cond: out,
+                    then_to,
+                    else_to,
+                },
+                other,
+            );
+            let r = self.value(right, Some(bool_))?;
+            self.push(ir::Instr::Copy { dst: out, src: r });
+            self.end_block(ir::Instr::Br { to: done }, done);
+            return Some(out);
+        }
+
+        if let Some((cmp, swap)) = comparison(op) {
+            // The operands' own type, which is not the result's: `a < b` is a `bool`
+            // whatever `a` is.
+            let operand = self
+                .low
+                .expr_ty(left, None)
+                .or_else(|| self.low.expr_ty(right, None));
+            let l = self.value(left, operand)?;
+            let r = self.value(right, operand)?;
+            let (l, r) = if swap { (r, l) } else { (l, r) };
+            let out = self.temp(bool_);
+            if op == BinOp::Identical {
+                self.push(ir::Instr::Same {
+                    dst: out,
+                    left: l,
+                    right: r,
+                });
+            } else {
+                self.push(ir::Instr::Compare {
+                    op: cmp,
+                    dst: out,
+                    left: l,
+                    right: r,
+                });
+            }
+            return Some(out);
+        }
+
+        let ty = self.low.expr_ty(e, want)?;
+        let l = self.value(left, Some(ty))?;
+        let r = self.value(right, Some(ty))?;
+        let out = self.temp(ty);
+        let site = self.site(e.span);
+        if self.low.ir_types.is_decimal(ty) {
+            let dec = match op {
+                BinOp::Add => ir::DecOp::Add,
+                BinOp::Subtract => ir::DecOp::Sub,
+                BinOp::Multiply => ir::DecOp::Mul,
+                BinOp::Divide => ir::DecOp::Div,
+                // `div` and `mod` are integer-only [7.3]; the checker rejects them here.
+                _ => {
+                    self.low.failed = true;
+                    return None;
+                }
+            };
+            // [8.4]: an add or subtract costs the larger operand's limb count, a
+            // multiply or divide the product. Neither is known until it runs, because an
+            // intermediate has no declared precision [7.4].
+            let kind = match dec {
+                ir::DecOp::Add | ir::DecOp::Sub => ir::DynCost::FixedAdd,
+                ir::DecOp::Mul | ir::DecOp::Div => ir::DynCost::FixedMul,
+            };
+            self.push(ir::Instr::ChargeDyn { kind, operand: l });
+            self.push(ir::Instr::Dec {
+                op: dec,
+                dst: out,
+                left: l,
+                right: r,
+                site,
+            });
+        } else {
+            let int = match op {
+                BinOp::Add => ir::IntOp::Add,
+                BinOp::Subtract => ir::IntOp::Sub,
+                BinOp::Multiply => ir::IntOp::Mul,
+                BinOp::Div => ir::IntOp::Div,
+                BinOp::Mod => ir::IntOp::Mod,
+                // `/` on integers is `divide(a, b, s)` in the library, not an operator.
+                _ => {
+                    self.low.failed = true;
+                    return None;
+                }
+            };
+            self.push(ir::Instr::Int {
+                op: int,
+                dst: out,
+                left: l,
+                right: r,
+                site,
+            });
+        }
+        Some(out)
+    }
+
+    /// Lower a call, with `dst` the place its result goes into.
+    fn call(&mut self, call: &Call, dst: Option<ir::Place>) -> Option<()> {
+        let module = call
+            .callee
+            .module
+            .as_ref()
+            .map_or_else(|| self.module.clone(), |m| m.text.clone());
+        let name = call.callee.name.text.clone();
+        if self.low.facts.sigs.get(&module, &name).is_none() {
+            // A library name, or a built-in: both arrive with Phase 4 and Phase 6, and
+            // lowering one as an ordinary call would emit a call to nothing.
+            self.low.not_yet(call.span, &format!("a call to `{name}`"));
+            return None;
+        }
+        let params: Vec<Option<crate::types::TypeId>> = self
+            .low
+            .facts
+            .sigs
+            .get(&module, &name)
+            .map(|s| {
+                s.params
+                    .iter()
+                    .map(|p| match p {
+                        crate::sig::Param::Value(t) => *t,
+                        crate::sig::Param::Proc { .. } => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut args = Vec::with_capacity(call.args.len());
+        for (i, a) in call.args.iter().enumerate() {
+            let want = params.get(i).copied().flatten().map(|t| self.low.ty(t));
+            // "An argument that is not a variable is evaluated into a temporary, and the
+            // temporary is what is aliased" [7.2] — which `value` already does, since a
+            // designator gives its own place and everything else a fresh slot.
+            let mut place = self.value(a, want)?;
+            // But an alias is only possible when the two are the *same* storage. A
+            // `tap` parameter given a `ref` argument is not: taking a tap is an
+            // assignment [7.6], and the tap is a different value from the owner. So the
+            // argument goes into a temporary of the parameter's type, which is then what
+            // the callee aliases. Without this the callee would be handed an owning
+            // slot where it expects a tap.
+            if let (Some(w), Some(got)) = (want, self.type_of_place(place))
+                && w != got
+            {
+                let tmp = self.temp(w);
+                self.store(tmp, place, Some(w), a.span);
+                place = tmp;
+            }
+            args.push(place);
+        }
+        let site = self.site(call.span);
+        self.push(ir::Instr::Call {
+            dst,
+            module,
+            name,
+            args,
+            site,
+        });
+        Some(())
+    }
+}
+
+/// `>` and `>=` have no instruction: the IR has `=`, `<` and `<=` only, so they lower by
+/// swapping the operands. The swap is sound because [6] evaluates both operands anyway,
+/// left to right — the *evaluation* order is kept by `value` being called in source
+/// order, and only the comparison's arguments are exchanged.
+fn comparison(op: BinOp) -> Option<(ir::CmpOp, bool)> {
+    match op {
+        BinOp::Equal => Some((ir::CmpOp::Eq, false)),
+        BinOp::Identical => Some((ir::CmpOp::Eq, false)),
+        BinOp::Less => Some((ir::CmpOp::Lt, false)),
+        BinOp::LessEqual => Some((ir::CmpOp::Le, false)),
+        BinOp::Greater => Some((ir::CmpOp::Lt, true)),
+        BinOp::GreaterEqual => Some((ir::CmpOp::Le, true)),
+        _ => None,
+    }
+}
+
+/// A `fixed` literal's digits with no leading zero, which `ir.md` §7 requires so that one
+/// value has one spelling. `0v50` is digits "050" at scale 2, and "50" is the same value.
+fn trim_zeros(digits: &str) -> String {
+    let trimmed = digits.trim_start_matches('0');
+    if trimmed.is_empty() {
+        "0".to_owned()
+    } else {
+        trimmed.to_owned()
+    }
+}

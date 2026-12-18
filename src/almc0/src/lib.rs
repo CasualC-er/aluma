@@ -9,6 +9,7 @@ pub mod generic;
 pub mod lex;
 pub mod library;
 pub mod load;
+pub mod lower;
 pub mod parse;
 pub mod resolve;
 pub mod restrict;

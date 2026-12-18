@@ -731,6 +731,7 @@ impl Writer {
                     DynCost::CopyPrice => 0,
                     DynCost::FixedAdd => 1,
                     DynCost::FixedMul => 2,
+                    DynCost::ReleaseCount => 3,
                 });
                 self.place(*operand);
             }
@@ -1378,6 +1379,7 @@ impl Reader<'_> {
                         0 => DynCost::CopyPrice,
                         1 => DynCost::FixedAdd,
                         2 => DynCost::FixedMul,
+                        3 => DynCost::ReleaseCount,
                         other => {
                             return Err(ReadError::Unknown {
                                 at,
@@ -1750,7 +1752,12 @@ mod tests {
                 site: Site(0),
             });
         }
-        for kind in [DynCost::CopyPrice, DynCost::FixedAdd, DynCost::FixedMul] {
+        for kind in [
+            DynCost::CopyPrice,
+            DynCost::FixedAdd,
+            DynCost::FixedMul,
+            DynCost::ReleaseCount,
+        ] {
             instrs.push(Instr::ChargeDyn { kind, operand: s0 });
         }
 

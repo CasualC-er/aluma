@@ -980,6 +980,7 @@ fn dynamic_cost(i: &Instr) -> Option<DynCost> {
             DecOp::Mul | DecOp::Div => DynCost::FixedMul,
         }),
         Instr::NewArray { .. } => Some(DynCost::CopyPrice),
+        Instr::Release { .. } => Some(DynCost::ReleaseCount),
         _ => None,
     }
 }

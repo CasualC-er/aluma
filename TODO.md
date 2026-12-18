@@ -115,31 +115,31 @@ is what makes "alongside" checkable.
 - [x] IR verifier in `alm-core`: types, place legality, slot-map coverage, charge-site presence, `try`-region nesting (D13.3) — *`documentation/ir.md` §8 is now normative in six parts; the verifier is also the trust boundary for `binary::read`*
 - [x] Records are **nominal**, identified by `module::name`, with a declare-then-define path — *found by the verifier before any test ran: a `Node` holding a `ref Node` was unrepresentable under structural interning (`documentation/ir.md` §8.1)*
 - [x] The type graph is acyclic **once reference edges are removed** — *the real invariant behind `units` and the release walk; a record holding itself by value has no finite size, while one holding a `ref` to itself is the ordinary case*
-- [ ] Place model: frame slot / field / element / read-only object (D3)
+- [x] Place model: frame slot / field / element / read-only object (D3) — *every operand is a place, because [7.2]'s true aliasing is only representable if a parameter **is** the caller's storage*
 - [ ] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2]
-- [ ] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
-- [ ] Release points: scope exit, overwrite, and every unwind path; depth first in field and index order (D4)
+- [x] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
+- [ ] Release points: scope exit and overwrite are emitted; the **unwind** paths wait on `try` lowering (D4)
 - [ ] Tap representation: slot and generation in the object header, and the generation compare at each dereference (D4)
-- [ ] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
-- [ ] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
-- [ ] Short-circuit `and`/`or`
-- [ ] Value-copy vs move-vs-tap assignment [3.5, 7.6]
+- [x] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
+- [x] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
+- [x] Short-circuit `and`/`or` — *lowered as control flow, not as instructions*
+- [x] Value-copy vs move-vs-tap assignment [3.5, 7.6]
 - [x] `tap` and `byte` in the lexer, grammar, AST and type graph [3.1, 3.2, 7.3, 7.6]
 - [x] Taking a tap: `ref R` to `tap R` is accepted, the reverse is rejected [7.6]
 - [x] A tap reaches fields, elements and `~` exactly as a borrow does [7.1, 7.6]
-- [ ] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
+- [x] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
 - [x] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6] — *one rule, not three: a borrow may not reach an **owning place**, and a `tap` target is always allowed (A-009). An owning local is in none of [7.2]'s three lists by name, yet it is the escape the first clause exists to stop*
 - [ ] `byte` range check on assignment, and no wrapping [7.3]
 - [x] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2] — *`almc0::restrict` already walked all three with `tap` in every list; this adds the tests that pin it*
-- [ ] `new(R)` and `new(array of T, n)` with `NegativeSize` [7.6]
+- [x] `new(R)` and `new(array of T, n)` lowered; `NegativeSize` is the backend's — *and the checker typed `new` as `Unknown` until lowering asked, so `n := new(Cell)` with `n` an `int` had compiled in silence*
 - [ ] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`)
 - [ ] Selector chains on call results, reading from temporaries [6]
 - [ ] `try` regions; multi-name handlers; nameless handler; `raise` and bare re-`raise`
 - [ ] `defer` records: bound places + pre-evaluated temporaries; reverse order; run on return, fallthrough and exception; a raising deferred call replaces the outgoing exception [5.1]
-- [ ] Charge sites per the step table, one per event, not coalesced (D5, [8.4])
+- [ ] Charge sites per the step table, one per event, not coalesced (D5, [8.4]) — *statements, conditions, procedure entry, `fixed` arithmetic, allocation and release are charged; the task and I/O events wait on their phases*
 - [ ] Safepoints
 - [ ] Size-unit computation per the size table, as compile-time constants where possible [8.4]
-- [ ] Lowering golden tests: textual IR snapshots for the doc corpus
+- [ ] Lowering golden tests: textual IR snapshots for the doc corpus — *`tests/lowering.rs` lowers every compiling corpus program and verifies the result; the snapshots themselves are still to come*
 
 ## Phase 3b — `almbe`: IR → LLVM → binary
 
