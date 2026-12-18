@@ -80,6 +80,24 @@ invisible to the `almc0`-vs-`almc` differential, which compares the IR of progra
 *do* compile. The ceiling is memory in any case: at that scale one number needs about
 half a gibibyte of limbs.
 
+## 2.3 The constant pool
+
+Every operand is a place, so a literal has to reach one. The pool holds each distinct
+literal once, in first-occurrence order (ADR-008), and two instructions read it.
+
+| Entry | Carries |
+|---|---|
+| `int` | the value |
+| `fixed` | sign, decimal digits, scale — as text, so no host width is implied |
+| `bool` | the value |
+| `char` | the code point [3.1] |
+| `text` | the characters of a string literal |
+
+A `fixed` constant's digits are stored as text rather than as limbs because the limb
+radix is an implementation choice of `almc0`'s compile-time arithmetic (ADR-007) and must
+not reach the artifact: the two compilers would then have to agree about a radix the
+source does not mention.
+
 ## 3. Instructions
 
 Three-address over places. **Every operand is a place** — there are no registers and no
@@ -115,7 +133,18 @@ The two cases are therefore distinct instructions in the serialized form, not on
 instruction with a flag: the step cost has to be visible to the verifier's charge-site
 check without consulting the operand's type.
 
-### 3.2 Data movement
+### 3.2 Constants and data movement
+
+| Instruction | Meaning |
+|---|---|
+| `load d k` | put constant `k` in place `d`: an `int`, `fixed`, `bool` or `char` |
+| `newtext d k` | **allocate** a fresh `String` holding constant `k`'s characters |
+
+These are two instructions and not one because they are two different events. [3.4] makes
+a string literal "a new, mutable `String` each time it is evaluated", so `newtext`
+allocates, adds units to the live size and is charged the copy price of what it creates
+[8.4], [8.5.1] — and can therefore raise `OutOfMemory`. `load` does none of that and is
+free.
 
 | Instruction | Meaning |
 |---|---|
@@ -213,13 +242,6 @@ Reserved: `spawn`, `send`, `receive`, `sync`, `await`, `awaitend`, `cancel`, `di
 
 Reserved: the `File`, `Listener` and `Net` operations of [9.2], [9.3] and [9.7].
 
-## 3. Instructions *(Phase 3)*
-
-Three-address. Each instruction names its result place and its operand places. Includes
-explicitly: place computations with their bounds and `nil` checks, charge sites
-(ADR-005), safepoints, `try` region boundaries, `raise`, and `defer` record
-construction.
-
 ## 4. Frames and slot maps
 
 Every procedure declares a frame: the number of slots, and a **slot map** marking which
@@ -306,6 +328,14 @@ the earlier site.
 
 ## 7. Canonical serialization
 
+Every integer is an unsigned LEB128 varint and every string is a varint length then
+UTF-8, rather than fixed-width fields. A fixed width would make the artifact carry a
+host's integer width — a scale is a `u32` in `almc0` and an Alúma `int` in `almc` — and
+the two compilers would then have to agree about something the source does not mention
+(§2.2). Opcodes are numbered by hand, in the order §3 lists them, with the ranges for the
+Phase 5 and Phase 6 groups left empty, so that filling those in later does not renumber
+everything before them and change every artifact's bytes without changing any source.
+
 See ADR-008. In short: first-occurrence ordering for the constant pool and string table,
 module order = the `share`-init traversal of [4.2], no timestamps, no host paths, and no
 map-iteration order anywhere in either compiler.
@@ -315,5 +345,90 @@ Only the binary form is compared.
 
 ## 8. Verification
 
-`alm-core` verifies every IR it loads (ADR-013.3): types, place legality, slot-map
-coverage, charge-site presence, `try`-region nesting. Run on every compile in CI.
+`alm-core` verifies every IR it loads (ADR-013.3) and runs the verifier on every compile
+in CI. With no interpreter to act as an oracle, the verifier is the thing that catches a
+lowering bug as a *rejected artifact* rather than as a wrong answer much later.
+
+It is also a **trust boundary**. `read` (§7) turns arbitrary bytes into a `Program`, and
+a `Program` straight out of `read` has none of the invariants the constructors maintain:
+a crafted file can name a type that does not exist, or make a record a field of itself.
+Nothing may walk an unverified program — `units` recurses over the type graph and would
+not terminate on a cyclic one. So `read` returns a program that is parsed, and nothing
+more; `verify` is what makes it meaningful.
+
+### 8.1 Types
+
+- Every `TypeId` and `ConstId` is in range.
+- **The value-edge graph is acyclic.** A type's *value* edges are a record's field
+  types, an array's element type and a declared type's underlying type. A `ref`, `tap`,
+  `inbox`, `mailbox`, `reply`, `view` or `publisher` is **not** a value edge: it costs
+  one unit and the referent's layout is never consulted. This is the invariant that lets
+  `units` and the release walk recurse, and it is not a verifier convenience — a record
+  that contains itself by value is infinitely large, so [8.4] has no size to charge it.
+  A record that holds a `ref` to itself is the ordinary case and must stay legal.
+- A `ref` or `tap` names a record or an array, never another reference.
+- `new` names a record.
+
+**A record is identified by `module::name`, not by its fields.** This is what makes a
+recursive record representable at all: interning `ref Node` needs `Node`'s id, and
+interning `Node` needs the field's, so lowering **declares** every record of a module —
+reserving its id with no fields — and then **defines** them. Nominal identity is also
+what [3.5] asks for, since two declared types with one layout stay distinct.
+
+### 8.2 Place legality
+
+- A slot index is in range; a place register index is below the procedure's `places`.
+- **A place register does not live across a block boundary.** Every read of one is
+  preceded, *in the same block*, by the instruction that defines it. Place registers are
+  the temporaries of one expression, and an expression does not span blocks — not even a
+  short-circuit `and`, whose branches each recompute what they need. Requiring this of
+  the lowering means `almbe` never needs a phi node for a place, and the verifier needs
+  no dominance computation.
+- A place register defined by `shared` is read-only [4.2]: it is never the target of a
+  write. The check is static because, as §3 notes, a `share` value's own place is the
+  one place whose read-only-ness the program text fixes.
+
+### 8.3 Slot-map coverage
+
+- `params` is at most the slot count; exactly the first `params` slots are marked as
+  parameters.
+- A slot's `owns` agrees with its type: true exactly when the type owns a reference, so
+  the release walk of §4 cannot miss an owner or trip over a `tap`.
+- **A parameter never owns**: it borrows, and the caller releases it [7.2].
+
+### 8.4 Charge-site presence
+
+- Every chargeable event carries a site index that is in range.
+- A `charge` of zero steps is a lowering bug, not a free instruction: the events of
+  [8.4] all cost at least one step, so a zero means a charge was computed rather than
+  looked up.
+- An instruction whose cost is not constant is **immediately preceded by the
+  `charge.dyn` that prices it**, with the matching cost kind: a `fixed` add or subtract
+  by `fixedadd`, a multiply or divide by `fixedmul`, a `newarray` by `copyprice`. Before,
+  not after, because a task whose budget runs out must park at the charge rather than
+  after doing the work.
+
+### 8.5 Control flow and `try` regions
+
+- Labels within a procedure are distinct, every branch target exists, and every block
+  ends with exactly one terminator and contains no other.
+- A region index is in range, and a region's handlers list the nameless handler last
+  [5.2], at most once.
+- **The open-region stack is the same on every path to a block.** The verifier walks
+  the blocks from the entry, carrying the stack of regions `try.enter` has opened and
+  `try.leave` has closed; reaching a block a second time with a different stack is an
+  error. A handler's entry stack is the stack outside its own region, since the region
+  is left before the handler runs.
+- `reraise` appears only in a block reachable from a handler, because [5.1]'s bare
+  `raise` is only meaningful where there is an in-flight exception.
+
+### 8.6 Names and snippets
+
+- Module names are distinct; a procedure's module field matches the module holding it;
+  `(module, name)` pairs are distinct; `main` names a module in the program.
+- A `call`'s target exists, and a `raise` names either a predefined exception or one the
+  named module declares. The report prints these names from the module table at run time
+  (§6.1), so a name with nothing behind it is a report that cannot be formatted.
+- A snippet obeys §6.2: no newline, no run of two spaces, no leading or trailing space.
+  The report format is line-oriented, so a snippet with a newline would corrupt the
+  `called from:` chain rather than merely look wrong.

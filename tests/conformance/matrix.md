@@ -224,6 +224,35 @@ Further rows are added as each remaining rule is implemented, with its negative 
 enumeration to work through is the Phase 2 checklist in `TODO.md`, which was derived from
 these sections; nothing there may be ticked without a row here.
 
+## The IR and its artifact (`documentation/ir.md`) — Phase 3
+
+Not rules of the language: rules of the form the two compilers must agree on, byte for
+byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anything.
+
+| Rule | Test | Status |
+|---|---|---|
+| every instruction, type entry and constant kind survives write → read → write, compared as **bytes** | `ir::binary::tests::every_instruction_survives_a_round_trip` | tested |
+| the bytes are a function of the program: no host path, no timestamp, no iteration order (§7, ADR-008) | `ir::binary::tests::the_bytes_are_a_function_of_the_program`, `::the_artifact_carries_no_host_path_even_when_one_was_given` | tested |
+| no two instructions or type entries share a tag, and the Phase 5 and Phase 6 ranges stay empty | `ir::binary::tests::opcodes_and_tags_are_distinct` | tested |
+| `read` is total: a truncated, mis-magicked, wrong-version or single-byte-corrupted file is reported, never a panic | `ir::binary::tests::a_damaged_file_is_reported_and_never_panics` | tested |
+| the option set reaches the artifact and is part of the program's identity [8.4], [8.9] | `ir::binary::tests::the_option_identity_survives_the_artifact` | tested |
+| §8.1: a type id past the table, inside an entry or in a slot, result or `share` | `ir::verify::tests::a_type_id_past_the_table_is_rejected` | tested |
+| §8.1: the value-edge graph is acyclic, while a `ref` to one's own record is legal | `ir::verify::tests::a_record_that_holds_itself_by_value_is_rejected`, `::a_record_holding_a_reference_to_itself_is_fine` | tested |
+| §8.2: a place register does not live across a block boundary | `ir::verify::tests::a_place_register_does_not_cross_a_block_boundary` | tested |
+| §8.2: a `share` place is never written [4.2] | `ir::verify::tests::a_write_to_a_share_is_rejected` | tested |
+| §8.2: a selector's `through` matches the base's kind, since the two are charged differently [8.4] | `ir::verify::tests::selecting_through_the_wrong_kind_of_reference_is_rejected` | tested |
+| §8.3: the slot map agrees with the slot's type, and a parameter never owns [7.2] | `ir::verify::tests::a_slot_map_that_disagrees_with_its_type_is_rejected`, `::a_parameter_marked_as_owning_is_rejected` | tested |
+| §8.4: every chargeable event has a site in range, no charge is zero, and a dynamically priced event is preceded by its matching `charge.dyn` | `ir::verify::tests::a_site_past_the_table_is_rejected`, `::a_charge_of_zero_steps_is_rejected`, `::a_decimal_operation_needs_its_dynamic_charge_first`, `::the_charge_must_be_the_matching_kind` | tested |
+| §8.5: one terminator per block, existing targets, distinct labels | `ir::verify::tests::a_block_without_a_terminator_is_rejected`, `::an_instruction_after_a_terminator_is_rejected`, `::a_branch_to_a_label_no_block_has_is_rejected`, `::two_blocks_with_one_label_are_rejected` | tested |
+| §8.5: `try` regions nest, agree at every join, and are closed at a return | `ir::verify::tests::a_region_left_out_of_order_is_rejected`, `::a_block_reached_with_two_different_region_stacks_is_rejected`, `::a_region_still_open_at_a_return_is_rejected` | tested |
+| §8.5: the nameless handler is last [5.2] | `ir::verify::tests::a_nameless_handler_that_is_not_last_is_rejected` | tested |
+| §8.6: a call's target and a `raise`'s exception exist; `main` names a module | `ir::verify::tests::a_call_to_a_procedure_that_does_not_exist_is_rejected`, `::an_undeclared_exception_is_rejected`, `::a_main_module_that_is_not_in_the_program_is_rejected` | tested |
+| §6.2: a snippet has no line break, no double space and no outer space | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected`, `::a_snippet_that_is_not_collapsed_is_rejected` | tested |
+| a `fixed` constant has one spelling per value (§7) | `ir::verify::tests::a_fixed_constant_with_a_leading_zero_is_rejected` | tested |
+| a verified program, written and read back, still verifies and still writes the same bytes | `ir::verify::tests::the_fixture_survives_the_artifact` | tested |
+| `reraise` appears only where an exception is in flight (§8.5) | — | todo |
+| the step charges a lowering emits match the table of [8.4], event for event | — | todo |
+
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 
 | Rule | Test | Status |

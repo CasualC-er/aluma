@@ -19,6 +19,9 @@
 //!   (ADR-005): a task yields exactly where its budget crosses zero, so folding charges
 //!   moves an observable yield point.
 
+pub mod binary;
+pub mod verify;
+
 use std::collections::BTreeMap;
 
 use crate::steps;
@@ -49,8 +52,15 @@ pub enum IrType {
     },
     /// Fields in declaration order. The offset is the field's start in units, which is
     /// what makes [8.4]'s record size the sum of its fields plus a header.
+    /// A declared record [3.3].
+    ///
+    /// Identified by `module::name` and **not** by its fields, which is what lets a
+    /// record refer to itself: `Node` is declared, then its field `next: ref Node` is
+    /// interned against the id the declaration already has. Nominal identity is also
+    /// what [3.5] asks for — two declared types with one layout stay distinct.
     Record {
         module: String,
+        name: String,
         fields: Vec<Field>,
     },
     /// `array [n] of T`: a value, with no header of its own [8.4].
@@ -107,12 +117,49 @@ impl Types {
     pub fn intern(&mut self, ty: IrType) -> TypeId {
         let key = key_of(&ty);
         if let Some(id) = self.index.get(&key) {
-            return TypeId(*id);
+            let id = TypeId(*id);
+            // Interning a record whose fields are known, over a forward declaration that
+            // reserved the id, fills the declaration in. The reverse never happens: a
+            // bare `declare_record` after the fields are known is a no-op.
+            if let IrType::Record { fields, .. } = &ty
+                && !fields.is_empty()
+            {
+                if let IrType::Record { fields: have, .. } = &self.entries[id.0 as usize] {
+                    assert!(
+                        have.is_empty() || have == fields,
+                        "a record was interned twice with different fields"
+                    );
+                }
+                self.entries[id.0 as usize] = ty;
+            }
+            return id;
         }
         let id = u32::try_from(self.entries.len()).expect("a program has fewer than 2^32 types");
         self.entries.push(ty);
         self.index.insert(key, id);
         TypeId(id)
+    }
+
+    /// Reserve an id for a record before its fields are known.
+    ///
+    /// The two-phase form exists for one reason: a record whose field is a `ref` to
+    /// itself. Interning the field's type needs the record's id, and interning the
+    /// record needs the field's — so one of them must come first with a hole in it.
+    /// Lowering declares every record of a module, then defines them.
+    pub fn declare_record(&mut self, module: &str, name: &str) -> TypeId {
+        self.intern(IrType::Record {
+            module: module.to_owned(),
+            name: name.to_owned(),
+            fields: Vec::new(),
+        })
+    }
+
+    /// Fill in a declared record's fields.
+    pub fn define_record(&mut self, id: TypeId, fields: Vec<Field>) {
+        match &mut self.entries[id.0 as usize] {
+            IrType::Record { fields: have, .. } => *have = fields,
+            other => panic!("type {} is {other:?}, not a record", id.0),
+        }
     }
 
     pub fn get(&self, id: TypeId) -> &IrType {
@@ -207,13 +254,8 @@ fn key_of(ty: &IrType) -> String {
         IrType::Char => "char".to_owned(),
         IrType::Byte => "byte".to_owned(),
         IrType::Fixed { precision, scale } => format!("fixed({precision},{scale})"),
-        IrType::Record { module, fields } => {
-            let fs: Vec<String> = fields
-                .iter()
-                .map(|f| format!("{}:{}@{}", f.name, f.ty.0, f.offset))
-                .collect();
-            format!("record {module} {{{}}}", fs.join(","))
-        }
+        // Nominal, so a forward-declared record and its definition are one entry.
+        IrType::Record { module, name, .. } => format!("record {module}::{name}"),
         IrType::Array { length, element } => format!("array[{length}]of {}", element.0),
         IrType::Ref(t) => format!("ref {}", t.0),
         IrType::Tap(t) => format!("tap {}", t.0),
@@ -232,6 +274,77 @@ fn key_of(ty: &IrType) -> String {
             name,
             underlying,
         } => format!("named {module}::{name} {}", underlying.0),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+/// An index into the program's constant pool.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+pub struct ConstId(pub u32);
+
+/// One literal (`ir.md` §2.3).
+///
+/// Every operand is a place, so a literal has to reach one; `Instr::Load` and
+/// `Instr::NewText` are what read these.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Constant {
+    Int(i64),
+    /// Sign, decimal digits most significant first, and scale — **as text**.
+    ///
+    /// Not as limbs: the limb radix is an implementation choice of `almc0`'s
+    /// compile-time arithmetic (ADR-007, base 10⁹) and must not reach the artifact, or
+    /// the two compilers would have to agree about a radix the source does not mention.
+    /// The run-time radix is a third thing again (base 10¹⁸), fixed by [8.4]'s tables.
+    Fixed {
+        negative: bool,
+        digits: String,
+        scale: u32,
+    },
+    Bool(bool),
+    Char(char),
+    /// The characters of a string literal. Read only by `NewText`, which allocates:
+    /// [3.4] makes a literal "a new, mutable `String` each time it is evaluated".
+    Text(String),
+}
+
+/// The constant pool, in first-occurrence order (ADR-008).
+#[derive(Default, Debug)]
+pub struct Constants {
+    entries: Vec<Constant>,
+    index: BTreeMap<Constant, u32>,
+}
+
+impl Constants {
+    pub fn intern(&mut self, c: Constant) -> ConstId {
+        if let Some(id) = self.index.get(&c) {
+            return ConstId(*id);
+        }
+        let id = u32::try_from(self.entries.len()).expect("a program has fewer than 2^32 literals");
+        self.entries.push(c.clone());
+        self.index.insert(c, id);
+        ConstId(id)
+    }
+
+    pub fn get(&self, id: ConstId) -> &Constant {
+        &self.entries[id.0 as usize]
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (ConstId, &Constant)> {
+        self.entries
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (ConstId(i as u32), c))
     }
 }
 
@@ -319,7 +432,23 @@ pub enum Instr {
         index: u32,
     },
 
-    // §3.2 Data movement ---------------------------------------------------
+    // §3.2 Constants and data movement -------------------------------------
+    /// Put a constant in a place. Free, and allocates nothing.
+    Load {
+        dst: Place,
+        constant: ConstId,
+    },
+    /// Allocate a fresh `String` holding a `Constant::Text`'s characters.
+    ///
+    /// A different instruction from `Load` because it is a different event: [3.4] makes
+    /// a string literal "a new, mutable `String` each time it is evaluated", so this
+    /// allocates, adds units to the live size, is charged the copy price of what it
+    /// creates, and can raise `OutOfMemory` [8.4], [8.5.1].
+    NewText {
+        dst: Place,
+        constant: ConstId,
+        site: Site,
+    },
     /// Value copy: numbers, `bool`, `char`, records and fixed-length arrays [3.5].
     Copy {
         dst: Place,
@@ -648,6 +777,7 @@ pub struct Module {
 #[derive(Debug)]
 pub struct Program {
     pub types: Types,
+    pub constants: Constants,
     pub modules: Vec<Module>,
     /// The main module's name. Its `start` is the entry point [9.1].
     pub main: String,
@@ -693,6 +823,10 @@ impl Writer<'_> {
         self.line(0, "types");
         for (id, ty) in p.types.iter() {
             self.line(1, &format!("{} {}", id.0, type_text(ty)));
+        }
+        self.line(0, "constants");
+        for (id, c) in p.constants.iter() {
+            self.line(1, &format!("{} {}", id.0, constant_text(c)));
         }
         for m in &p.modules {
             self.line(0, &format!("module {}", m.name));
@@ -758,14 +892,38 @@ impl Writer<'_> {
 
 fn type_text(ty: &IrType) -> String {
     match ty {
-        IrType::Record { module, fields } => {
+        IrType::Record {
+            module,
+            name,
+            fields,
+        } => {
             let fs: Vec<String> = fields
                 .iter()
                 .map(|f| format!("{}:{}@{}", f.name, f.ty.0, f.offset))
                 .collect();
-            format!("record {module} {{ {} }}", fs.join(", "))
+            format!("record {module}::{name} {{ {} }}", fs.join(", "))
         }
         other => key_of(other),
+    }
+}
+
+fn constant_text(c: &Constant) -> String {
+    match c {
+        Constant::Int(v) => format!("int {v}"),
+        Constant::Fixed {
+            negative,
+            digits,
+            scale,
+        } => format!(
+            "fixed {}{digits} scale {scale}",
+            if *negative { "-" } else { "" }
+        ),
+        Constant::Bool(v) => format!("bool {v}"),
+        // The code point, not the character: a snippet is text and a constant is data,
+        // and printing the character would make the textual form depend on the reader's
+        // font rather than only on the program.
+        Constant::Char(v) => format!("char {}", u32::from(*v)),
+        Constant::Text(v) => format!("text {v:?}"),
     }
 }
 
@@ -818,6 +976,12 @@ fn instr_text(i: &Instr) -> String {
             site.0
         ),
         Instr::Shared { dst, module, index } => format!("p{dst} = shared {module} {index}"),
+        Instr::Load { dst, constant } => format!("load {} k{}", place_text(*dst), constant.0),
+        Instr::NewText {
+            dst,
+            constant,
+            site,
+        } => format!("newtext {} k{} @{}", place_text(*dst), constant.0, site.0),
         Instr::Copy { dst, src } => format!("copy {} {}", place_text(*dst), place_text(*src)),
         Instr::Move { dst, src } => format!("move {} {}", place_text(*dst), place_text(*src)),
         Instr::Taken { dst, src } => format!("taken {} {}", place_text(*dst), place_text(*src)),
@@ -1062,13 +1226,14 @@ mod tests {
         assert_eq!(t.units(int), 1);
 
         // "a tree node with a key and two children is 4 units" [8.4].
-        let node = t.intern(IrType::Record {
-            module: "Tree".to_owned(),
-            fields: vec![],
-        });
+        //
+        // Also the recursive case: `Node` holds two `ref Node`, so its id must exist
+        // before its fields can be interned. Declare, then define.
+        let node = t.declare_record("Tree", "Node");
         let noderef = t.intern(IrType::Ref(node));
         let real = t.intern(IrType::Record {
             module: "Tree".to_owned(),
+            name: "Node".to_owned(),
             fields: vec![
                 Field {
                     name: "key".to_owned(),
@@ -1087,7 +1252,37 @@ mod tests {
                 },
             ],
         });
+        assert_eq!(
+            real, node,
+            "a record is identified by module::name (ir.md §8.1)"
+        );
         assert_eq!(t.units(real), 4);
+        // And the same fields reached the declared id, by the other route.
+        let mut u = Types::default();
+        let int2 = u.intern(IrType::Int);
+        let n2 = u.declare_record("Tree", "Node");
+        let r2 = u.intern(IrType::Ref(n2));
+        u.define_record(
+            n2,
+            vec![
+                Field {
+                    name: "key".to_owned(),
+                    ty: int2,
+                    offset: 1,
+                },
+                Field {
+                    name: "left".to_owned(),
+                    ty: r2,
+                    offset: 2,
+                },
+                Field {
+                    name: "right".to_owned(),
+                    ty: r2,
+                    offset: 3,
+                },
+            ],
+        );
+        assert_eq!(u.units(n2), 4);
 
         // "a 1000-character string is 1001" — a string is a `ref array of char` [3.4].
         let ch = t.intern(IrType::Char);
@@ -1148,6 +1343,7 @@ mod tests {
         let (mut t, int, _byte) = scalars();
         let rec = t.intern(IrType::Record {
             module: "M".to_owned(),
+            name: "R".to_owned(),
             fields: vec![Field {
                 name: "x".to_owned(),
                 ty: int,
@@ -1162,6 +1358,7 @@ mod tests {
         // Transitively, through a record and through an array.
         let holds_owner = t.intern(IrType::Record {
             module: "M".to_owned(),
+            name: "HoldsOwner".to_owned(),
             fields: vec![Field {
                 name: "r".to_owned(),
                 ty: owner,
@@ -1170,6 +1367,7 @@ mod tests {
         });
         let holds_tap = t.intern(IrType::Record {
             module: "M".to_owned(),
+            name: "HoldsTap".to_owned(),
             fields: vec![Field {
                 name: "t".to_owned(),
                 ty: tap,
@@ -1270,6 +1468,7 @@ mod tests {
         };
         let program = Program {
             types: t,
+            constants: Constants::default(),
             modules: vec![Module {
                 name: "M".to_owned(),
                 shares: vec![],
