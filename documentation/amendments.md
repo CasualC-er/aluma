@@ -26,6 +26,7 @@ from a rule the reference still states elsewhere.
 | A-005 | Assignment compatibility of a named type | decided |
 | A-006 | `_` keeps the tag of a named number type | decided |
 | A-007 | `tap` is a weak reference, which [8.5.4] forbade | decided |
+| A-008 | An instance import between two members breaks their group | decided |
 
 ---
 
@@ -318,3 +319,47 @@ it changed. [8.5.4] now says so in its own text.
 
 **Implemented in.** The rewritten [8.5] rule 4, and [7.6]'s tap paragraph. Nothing in
 `almc0` yet; the checker work is the Phase 2 tap rules.
+
+---
+
+## A-008 — An instance import between two members breaks their group
+
+**Where.** [4.3] ("A declaration that starts with `also` joins the group of the
+declaration just before it") against [4.4] ("an instance import may stand among the
+declarations").
+
+**The gap.** [4.3] defines a group as "a declaration that does not start with `also`,
+followed by all the `also` declarations after it", and forbids `also` "after any other
+kind of declaration". [4.4] then lets an instance import stand among the declarations.
+Neither says whether such an import is *transparent* to grouping. So
+
+```
+type Tree is record kids: ref Forest; end;
+import Inst is Gen(int);
+also type Forest is record trees: ref array of ref Tree; end;
+```
+
+has two defensible readings: the import is the declaration just before `also`, which
+makes this "after any other kind of declaration" and an error; or imports are interlopers
+that grouping looks through, which makes it legal.
+
+**Decision.** It is an error. [4.3] says "the declaration just before it", and an instance
+import *is* a declaration — it declares a name, which occupies the module's namespace
+[4.1]. Reading "declaration" as "declaration of a type or a procedure" would require the
+reference to say so.
+
+**Why this direction.** It is the retractable one. Permitting it later breaks no program
+that can be written today; forbidding it later would break programs that relied on it.
+The cost is one line moved, and the diagnostic says which line.
+
+A plain `import` line is a different matter and does **not** break a group: [10] puts
+import lines before the declarations, so one cannot stand between two members.
+
+**Consequence for the reference.** [4.3] should say whether a declaration that is neither
+a type nor a procedure — an instance import in particular — may stand inside a group.
+
+**Implemented in.** `almc0::resolve::collect`, which records the instance import's kind
+rather than clearing it. Clearing it was the original behaviour and produced the wrong
+diagnostic: "`also` must follow another declaration, so it cannot come first", of a
+declaration with other declarations above it. Pinned by
+`resolve.rs::an_instance_import_between_two_members_breaks_the_group`.

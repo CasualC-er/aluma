@@ -38,9 +38,31 @@ pub fn parse(id: SourceId, tokens: &[Token], diags: &mut Diagnostics) -> Program
         at: 0,
         diags,
         failed: false,
+        depth: 0,
     };
     p.program()
 }
+
+/// How deeply expressions, types and statements may nest.
+///
+/// The grammar is recursive in three places — `( expr )`, `array of array of ...`, and a
+/// statement containing a block — and the parser follows it with the machine stack, so
+/// without a limit a file of 50,000 open parentheses aborts the process with a stack
+/// overflow instead of reporting anything.
+///
+/// The same reasoning as `load::MAX_IMPORT_DEPTH` and as the `--depth` limit of [8.5.2],
+/// which makes `StackOverflow` a checked exception rather than letting the machine stack
+/// decide: a diagnostic is always better than a signal, and a limit no real program
+/// reaches costs nothing. `lex.rs` avoids the question by being a loop; the parser
+/// cannot, because the grammar is genuinely recursive.
+///
+/// **64 is measured, not chosen.** One level of expression nesting is seven frames
+/// (`expr` through `factor`), and an unoptimized build overflows a 2 MiB thread — the
+/// default for a test thread, the smallest stack this parser runs on — between 90 and
+/// 100 levels. A limit above that would be a guard that does not guard the callers it
+/// has, which is worse than none. Should a generated program ever need more, this
+/// becomes an option as `--max-digits` did.
+const MAX_NESTING: u32 = 64;
 
 struct Parser<'t, 'd> {
     tokens: &'t [Token],
@@ -48,6 +70,8 @@ struct Parser<'t, 'd> {
     diags: &'d mut Diagnostics,
     /// Set while recovering, to stop a cascade of reports for one mistake.
     failed: bool,
+    /// Current nesting of `expr`, `ty` and `stmt`. See `MAX_NESTING`.
+    depth: u32,
 }
 
 /// What a recovery step may stop at.
@@ -60,6 +84,33 @@ enum Sync {
 }
 
 impl Parser<'_, '_> {
+    /// Run one level of a recursive production, or report that the input is too deep.
+    ///
+    /// A wrapper rather than a scope guard, because a guard would have to hold the
+    /// parser the body also needs. The decrement is therefore unconditional and happens
+    /// on the `None` path too, which matters: the parser recovers and keeps going.
+    fn nested<T>(&mut self, what: &str, body: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
+        if self.depth >= MAX_NESTING {
+            // One report for one input: past the limit every enclosing level would
+            // otherwise add its own.
+            if !self.failed {
+                self.diags.error(
+                    self.span(),
+                    format!(
+                        "{what} nest more than {MAX_NESTING} deep, which this compiler \
+                         does not support"
+                    ),
+                );
+                self.failed = true;
+            }
+            return None;
+        }
+        self.depth += 1;
+        let out = body(self);
+        self.depth -= 1;
+        out
+    }
+
     // -- the token stream ---------------------------------------------------
 
     fn peek(&self) -> &Token {
@@ -588,6 +639,10 @@ impl Parser<'_, '_> {
 
     /// `type` [10].
     fn ty(&mut self) -> Option<Type> {
+        self.nested("types", Self::ty_inner)
+    }
+
+    fn ty_inner(&mut self) -> Option<Type> {
         let start = self.span();
         let kind = match self.peek_kind().clone() {
             TokenKind::Keyword(Keyword::Int) => {
@@ -778,6 +833,10 @@ impl Parser<'_, '_> {
 
     /// `statement` [10].
     fn stmt(&mut self) -> Option<Stmt> {
+        self.nested("statements", Self::stmt_inner)
+    }
+
+    fn stmt_inner(&mut self) -> Option<Stmt> {
         let start = self.span();
         let kind = match self.peek_kind().clone() {
             TokenKind::Keyword(Keyword::If) => {
@@ -960,6 +1019,10 @@ impl Parser<'_, '_> {
 
     /// `expr = conj { "or" conj }` [10].
     fn expr(&mut self) -> Option<Expr> {
+        self.nested("expressions", Self::expr_inner)
+    }
+
+    fn expr_inner(&mut self) -> Option<Expr> {
         let mut left = self.conj()?;
         while self.eat(Keyword::Or) {
             let right = self.conj()?;
@@ -1260,6 +1323,70 @@ mod tests {
         let rendered: Vec<String> = d.items().iter().map(|x| x.render(&sources(src))).collect();
         assert!(rendered.is_empty(), "unexpected diagnostics: {rendered:#?}");
         ast::dump(&program)
+    }
+
+    #[test]
+    fn deeply_nested_input_is_reported_and_not_a_stack_overflow() {
+        // Regression. The grammar recurses in three places and the parser followed it
+        // with the machine stack, so 50,000 open parentheses aborted the process with
+        // SIGABRT instead of reporting anything. `lex.rs` avoids this by being a loop
+        // and `load.rs` by `MAX_IMPORT_DEPTH`; the parser had no equivalent.
+        //
+        // This test runs on a default test thread — 2 MiB, the smallest stack the parser
+        // runs on — which is what `MAX_NESTING` is measured against. If it aborts rather
+        // than fails, the limit has been raised past what that stack holds.
+
+        // Expressions: `( expr )` goes back to `expr` through `factor`.
+        let deep = format!(
+            "proc start()\n  var n: int;\nbegin\n  n := {}1{};\nend;\n",
+            "(".repeat(5_000),
+            ")".repeat(5_000)
+        );
+        let e = errs(&deep);
+        assert_eq!(e.len(), 1, "one report for one input: {e:#?}");
+        assert!(e[0].contains("expressions nest more than 64 deep"), "{e:?}");
+        // The limit is this compiler's, not the language's, so the message says so
+        // rather than citing a section.
+        assert!(e[0].contains("this compiler does not support"), "{e:?}");
+
+        // Types: `array of array of ...`.
+        let deep = format!(
+            "type T is {}int{};\nproc start()\nbegin\nend;\n",
+            "ref array of ".repeat(5_000),
+            ""
+        );
+        let e = errs(&deep);
+        assert!(
+            e.iter().any(|m| m.contains("nest more than 64 deep")),
+            "{e:#?}"
+        );
+
+        // Statements: a statement containing a block.
+        let deep = format!(
+            "proc start()\nbegin\n{}\n  n := 1;\n{}\nend;\n",
+            "  if true then".repeat(5_000),
+            "  end;".repeat(5_000)
+        );
+        // One counter serves all three, because they share one machine stack: a
+        // statement holding a block that holds a statement costs the same as the same
+        // depth of parentheses. So a chain of nested `if`s is reported against whichever
+        // production crosses the limit first — here the conditions' `expr` — and the
+        // point of the test is that something is reported at all.
+        let e = errs(&deep);
+        assert!(
+            e.iter().any(|m| m.contains("nest more than 64 deep")),
+            "{e:#?}"
+        );
+
+        // And nesting a program could plausibly contain still parses. The budget is
+        // shared, so the statement and the assignment's value each spend a level: the
+        // usable depth inside a statement is two fewer than `MAX_NESTING`.
+        let fine = format!(
+            "proc start()\n  var n: int;\nbegin\n  n := {}1{};\nend;\n",
+            "(".repeat(50),
+            ")".repeat(50)
+        );
+        ok(&fine);
     }
 
     /// Parse one expression by wrapping it in the smallest legal program.

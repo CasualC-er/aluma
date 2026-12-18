@@ -84,6 +84,32 @@ pub fn check(
             params.insert(&m.name, &p.generics);
         }
     }
+    // Instance aliases, per module: `import Inst is Gen(int);` makes `Inst::f` name
+    // `Gen::f`, because "the import name is only a local name for it" [4.4]. Name
+    // resolution redirects these in `resolve::qualified`; the signature table is keyed by
+    // the *generic* module, so a procedure argument written `Gen2(Inst::f)` has to be
+    // redirected here too. It was not, and the lookup silently produced
+    // `Argument::Unknown`, which skips the signature check — so a procedure of the wrong
+    // shape was accepted.
+    let mut aliases: BTreeMap<(&str, &str), &Instance> = BTreeMap::new();
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        let items = program.imports.iter().flat_map(|l| &l.items).chain(
+            program
+                .decls
+                .iter()
+                .filter_map(|d| match &d.kind {
+                    DeclKind::Instance(l) => Some(l),
+                    _ => None,
+                })
+                .flat_map(|l| &l.items),
+        );
+        for item in items {
+            if let Some(inst) = &item.instance {
+                aliases.insert((m.name.as_str(), item.name.text.as_str()), inst);
+            }
+        }
+    }
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         // "A generic module cannot be the main module and cannot declare `start`" [4.4].
@@ -155,7 +181,18 @@ pub fn check(
                 given: &mut lookup,
                 declared: &mut declared,
             };
-            let args = fit(inst, want, &mut scopes, types, sigs, &m.name, diags);
+            let args = fit(
+                inst,
+                want,
+                &mut scopes,
+                types,
+                sigs,
+                &aliases,
+                &params,
+                consts,
+                &m.name,
+                diags,
+            );
             out.intern(&inst.generic.text, args, *at);
         }
         // "Instantiations can nest at most 32 deep. A chain that goes deeper is a compile
@@ -174,12 +211,16 @@ struct Scopes<'a, 'b> {
     declared: &'a mut Lookup<'b>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fit(
     inst: &Instance,
     want: &[GenericParam],
     scopes: &mut Scopes,
     types: &Types,
     sigs: &crate::sig::Signatures,
+    aliases: &BTreeMap<(&str, &str), &Instance>,
+    generics: &BTreeMap<&str, &Vec<GenericParam>>,
+    consts: &crate::consts::Consts,
     module: &str,
     diags: &mut Diagnostics,
 ) -> Vec<Argument> {
@@ -269,7 +310,22 @@ fn fit(
                     out.push(Argument::Unknown(i));
                     continue;
                 }
-                let home = q.module.as_ref().map_or(module, |m| m.text.as_str());
+                // A qualifier may be an instance alias, which names the generic module
+                // the signature table is keyed by [4.4]. Two substitutions are then in
+                // play and both must be applied: the *aliased* module's own parameters
+                // (`Inst is Holder(int)` makes Holder's `T` an `int` in the signature
+                // read from the table) and the `generic proc` line's (`A` := the type
+                // given to *this* instance). Applying only the second rejected a correct
+                // argument; applying neither — which is what the alias produced before,
+                // by failing the lookup and falling to `Argument::Unknown` — accepted
+                // every argument.
+                let written = q.module.as_ref().map_or(module, |m| m.text.as_str());
+                let alias = aliases.get(&(module, written)).copied();
+                let home = alias.map_or(written, |i| i.generic.text.as_str());
+                let instance_subst = match alias {
+                    Some(i) => instance_substitution(i, generics, types, consts, lookup, module),
+                    None => BTreeMap::new(),
+                };
                 let Some(sig) = sigs.get(home, &q.name.text) else {
                     out.push(Argument::Unknown(i));
                     continue;
@@ -278,7 +334,9 @@ fn fit(
                     .params
                     .iter()
                     .map(|p| match p {
-                        crate::sig::Param::Value(t) => *t,
+                        crate::sig::Param::Value(t) => {
+                            t.map(|id| *instance_subst.get(&id).unwrap_or(&id))
+                        }
                         crate::sig::Param::Proc { .. } => None,
                     })
                     .collect();
@@ -298,7 +356,12 @@ fn fit(
                         .zip(&expect)
                         .all(|(g, e)| same(types, *g, *e, &substitution))
                     && sig.has_result == want_result.is_some()
-                    && same(types, sig.result, result, &substitution);
+                    && same(
+                        types,
+                        sig.result.map(|id| *instance_subst.get(&id).unwrap_or(&id)),
+                        result,
+                        &substitution,
+                    );
                 if !matches {
                     diags.push(
                         Diagnostic::error(
@@ -338,6 +401,50 @@ fn constant_fits(types: &Types, id: TypeId, v: &crate::consts::ConstValue) -> bo
 
 /// Structural equality with the type parameters replaced [4.4]. `None` on either side is
 /// an unresolved type, already reported, and matches anything.
+/// The substitution an instance alias carries: the aliased generic module's own type
+/// parameters, as type ids in *that* module's scope, mapped to the types the instance
+/// gives them.
+///
+/// Resolved in two scopes on purpose. A parameter name (`T`) is a name of the generic
+/// module, so it resolves there; the argument (`int`, or a type of the importer) is
+/// written at the import, so it resolves in the importing module. Resolving either in
+/// the other's scope is the mistake that made a wrong procedure fit once already.
+fn instance_substitution(
+    inst: &Instance,
+    generics: &BTreeMap<&str, &Vec<GenericParam>>,
+    types: &Types,
+    consts: &crate::consts::Consts,
+    given: &mut Lookup<'_>,
+    _module: &str,
+) -> BTreeMap<TypeId, TypeId> {
+    let mut out = BTreeMap::new();
+    let Some(params) = generics.get(inst.generic.text.as_str()) else {
+        return out;
+    };
+    let mut home = Lookup {
+        module: inst.generic.text.as_str(),
+        types,
+        consts,
+    };
+    for (p, a) in params.iter().zip(&inst.args) {
+        let GenericParam::Type { name, .. } = p else {
+            continue;
+        };
+        let GenericArg::Type(t) = a else { continue };
+        let Some(from) = home.named(&crate::ast::QIdent {
+            module: None,
+            name: name.clone(),
+            span: name.span,
+        }) else {
+            continue;
+        };
+        if let Some(to) = given.resolve(t) {
+            out.insert(from, to);
+        }
+    }
+    out
+}
+
 fn same(
     types: &Types,
     got: Option<TypeId>,
@@ -381,24 +488,38 @@ fn argument_span(a: &GenericArg) -> Span {
     }
 }
 
-/// Walk the instantiation chain from `module`, reporting one that nests deeper than
-/// `MAX_DEPTH` and naming the chain [4.4].
-fn depth(
-    module: &str,
-    params: &BTreeMap<&str, &Vec<GenericParam>>,
-    loaded: &Loaded,
-    diags: &mut Diagnostics,
-) {
-    let mut chain: Vec<String> = vec![module.to_owned()];
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    seen.insert(module.to_owned());
-    let mut at = module.to_owned();
-    loop {
-        let Some(m) = loaded.modules.iter().find(|x| x.name == at) else {
-            return;
+/// Report any instantiation chain that nests deeper than `MAX_DEPTH`, naming it [4.4].
+///
+/// Every branch is measured, not just the first. The walk used to take the first generic
+/// instance it found per module (`find_map`) and follow a single chain, so a module that
+/// imports two generic modules had only one of them counted.
+///
+/// The instance graph is a DAG — a cycle in it is an import cycle, which the loader
+/// reports [4.1] — so the deepest chain below each module is memoized and the whole
+/// thing is linear. Searching every path without the memo would be exponential in a
+/// diamond.
+struct Depth<'a> {
+    params: &'a BTreeMap<&'a str, &'a Vec<GenericParam>>,
+    loaded: &'a Loaded,
+    /// module -> (length of the deepest chain below it, the next module on that chain
+    /// and the span of the import that reaches it).
+    memo: BTreeMap<String, (usize, Option<(String, Span)>)>,
+    /// Modules on the current path, so a cycle the loader has already reported does not
+    /// make this recurse forever.
+    on_path: BTreeSet<String>,
+}
+
+impl Depth<'_> {
+    /// The generic instances a module imports, in source order: `import` lines first,
+    /// then instance imports standing among the declarations [4.4].
+    fn successors(&self, module: &str) -> Vec<(String, Span)> {
+        let Some(m) = self.loaded.modules.iter().find(|x| x.name == module) else {
+            return Vec::new();
         };
-        let Some(program) = &m.program else { return };
-        let next = program
+        let Some(program) = &m.program else {
+            return Vec::new();
+        };
+        program
             .imports
             .iter()
             .flat_map(|l| &l.items)
@@ -412,28 +533,79 @@ fn depth(
                     })
                     .flat_map(|l| &l.items),
             )
-            .find_map(|item| {
+            .filter_map(|item| {
                 let i = item.instance.as_ref()?;
-                params
+                self.params
                     .contains_key(i.generic.text.as_str())
                     .then(|| (i.generic.text.clone(), item.span))
-            });
-        let Some((generic, span)) = next else { return };
-        // A cycle in instantiation is an import cycle, which the loader reports [4.1].
-        if !seen.insert(generic.clone()) {
-            return;
-        }
-        chain.push(generic.clone());
-        if chain.len() > MAX_DEPTH {
-            diags.error(
-                span,
-                format!(
-                    "generic instantiations nest more than {MAX_DEPTH} deep [4.4]: {}",
-                    chain.join(" -> ")
-                ),
-            );
-            return;
-        }
-        at = generic;
+            })
+            .collect()
     }
+
+    /// The length of the deepest chain starting at `module`, counting `module` itself.
+    fn deepest(&mut self, module: &str) -> usize {
+        if let Some((d, _)) = self.memo.get(module) {
+            return *d;
+        }
+        if !self.on_path.insert(module.to_owned()) {
+            // A cycle: the loader reports it [4.1], and stopping here keeps this walk
+            // from following it.
+            return 1;
+        }
+        let mut best = 1;
+        let mut via = None;
+        for (next, span) in self.successors(module) {
+            let d = 1 + self.deepest(&next);
+            if d > best {
+                best = d;
+                via = Some((next, span));
+            }
+        }
+        self.on_path.remove(module);
+        self.memo.insert(module.to_owned(), (best, via.clone()));
+        best
+    }
+
+    /// The deepest chain from `module`, as module names.
+    fn chain(&mut self, module: &str) -> (Vec<String>, Option<Span>) {
+        let mut names = vec![module.to_owned()];
+        let mut at = module.to_owned();
+        let mut last = None;
+        // Bounded by the memo, which holds one entry per module.
+        while let Some((_, Some((next, span)))) = self.memo.get(&at).cloned() {
+            names.push(next.clone());
+            last = Some(span);
+            at = next;
+            if names.len() > MAX_DEPTH + 1 {
+                break;
+            }
+        }
+        (names, last)
+    }
+}
+
+fn depth(
+    module: &str,
+    params: &BTreeMap<&str, &Vec<GenericParam>>,
+    loaded: &Loaded,
+    diags: &mut Diagnostics,
+) {
+    let mut d = Depth {
+        params,
+        loaded,
+        memo: BTreeMap::new(),
+        on_path: BTreeSet::new(),
+    };
+    if d.deepest(module) <= MAX_DEPTH {
+        return;
+    }
+    let (chain, at) = d.chain(module);
+    let Some(span) = at else { return };
+    diags.error(
+        span,
+        format!(
+            "generic instantiations nest more than {MAX_DEPTH} deep [4.4]: {}",
+            chain.join(" -> ")
+        ),
+    );
 }

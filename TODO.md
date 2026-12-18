@@ -154,6 +154,8 @@ is what makes "alongside" checkable.
 
 ## Phase 4 — `almrt` core, sequential → **M1**, **M2**
 
+- [ ] Replace trial-subtraction long division with Knuth algorithm D in `alm-core::decimal`, checked against the present implementation by the differential suite — the cost is `digits(a) × limbs(b)`, which [8.4] prices at run time but nothing prices during constant folding (measured: 60,000 ÷ 30,000 digits is 1.55 s)
+
 - [ ] Object layout and per-task heap
 - [ ] The allocator, and release as a runtime entry point called from compiled code (D4)
 - [ ] Live-size as a running count: `+units` at `new`, `-units` at release, `+frame` at entry, `-frame` at exit [8.5.1]

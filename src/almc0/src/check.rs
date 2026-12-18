@@ -216,6 +216,38 @@ pub fn check(
 /// Each is checked where the type is *written*, so the error names the `inbox of R`, the
 /// `publisher of V` or the `share` line that has to change, rather than the record that
 /// happens to contain the offending field.
+/// Does this library name give a result?
+///
+/// `Some` only for the built-ins whose result `Checker::call` computes — the two must
+/// agree, because `void_rule` reads this one and the type of the expression comes from
+/// that one. `None` means "not decided here yet", which is honest for the task, handle
+/// and view calls (Phase 6) and for the library procedures whose signatures are ordinary
+/// Alúma code in `lib/std` (Phase 4). While this returned `None` for *every* library
+/// name, `divide(a, b, 2);` as a statement compiled in silence, against [7.2].
+fn builtin_has_result(name: &str) -> Option<bool> {
+    // Every arm of `Checker::call` that yields a type other than `Typed::Unknown`.
+    const WITH_RESULT: [&str; 17] = [
+        "divide",
+        "rescale",
+        "strFixed",
+        "fromUnits",
+        "units",
+        "floor",
+        "ceiling",
+        "truncate",
+        "sign",
+        "scaleOf",
+        "abs",
+        "min",
+        "max",
+        "power",
+        "spawn",
+        "len",
+        "fixedStr",
+    ];
+    WITH_RESULT.contains(&name).then_some(true)
+}
+
 fn declarations(
     loaded: &Loaded,
     types: &Types,
@@ -1150,8 +1182,8 @@ impl Checker<'_, '_> {
     /// Whether the callee gives a result: `Some` only where the signature is known,
     /// which is every user procedure and every procedure parameter [7.2].
     fn callee_has_result(&mut self, call: &Call) -> Option<bool> {
-        if self.library_call(&call.callee).is_some() {
-            return None;
+        if let Some(name) = self.library_call(&call.callee) {
+            return builtin_has_result(name);
         }
         if call.callee.module.is_none()
             && let Some(crate::sig::Param::Proc { has_result, .. }) =
@@ -1169,6 +1201,8 @@ impl Checker<'_, '_> {
     }
 
     /// `String`, which the library declares as `ref array of char` [3.4].
+    ///
+    /// (Declared above `builtin_has_result`, which is the free function below.)
     fn predefined_string(&self) -> Typed {
         self.types
             .interned_ref_array_of_char()
@@ -1764,8 +1798,13 @@ impl Checker<'_, '_> {
             // "A parameter of type `mailbox`, `File`, `Listener` or `publisher` must be
             // given an argument of exactly that type" [8.1].
             TypeKind::Mailbox(_) | TypeKind::Publisher(_) | TypeKind::Opaque { .. } => {
+                // Type *identity*, not structure after following names. [8.1] says
+                // "exactly that type", and [3.5] makes a declared type its own type, so
+                // `type Box is mailbox of int;` does not satisfy a `mailbox of int`
+                // parameter — the same rule the assignment check applies (A-005).
+                // Comparing `underlying` accepted it.
                 if let Typed::Known(g) = got
-                    && self.types.underlying(g) != self.types.underlying(want)
+                    && g != want
                 {
                     self.diags
                         .error(arg.span, exact(&self.types.describe(want)));
@@ -2564,6 +2603,183 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_procedure_argument_qualified_by_an_instance_alias_is_still_checked() {
+        // [4.4]: "The import name is only a local name for it", so `Inst::cmp` names a
+        // procedure of the generic module. The signature table is keyed by the generic
+        // module, and the lookup used the *written* qualifier, so it found nothing and
+        // produced `Argument::Unknown` — which skips the signature check, so a procedure
+        // of the wrong shape was accepted.
+        let files = |arg: &str| {
+            vec![
+                (
+                    "Main.alm".to_owned(),
+                    format!(
+                        "import Inst is Holder(int);\n\
+                         import Sorted is Sorter(int, {arg});\n\
+                         proc start()\nbegin\nend;\n"
+                    ),
+                ),
+                (
+                    "Holder.alm".to_owned(),
+                    "generic type T;\n\
+                     proc cmp(a: T, b: T): bool\nbegin\n  return true;\nend;\n\
+                     proc wrong(a: T): bool\nbegin\n  return true;\nend;\n"
+                        .to_owned(),
+                ),
+                (
+                    "Sorter.alm".to_owned(),
+                    "generic type A;\ngeneric proc less(a: A, b: A): bool;\n\
+                     proc pick(x: A, y: A): A\nbegin\n  \
+                     if less(x, y) then\n    return x;\n  end;\n  return y;\nend;\n"
+                        .to_owned(),
+                ),
+            ]
+        };
+        let run = |arg: &str| {
+            let f = files(arg);
+            let borrowed: Vec<(&str, &str)> =
+                f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            check_modules(&borrowed)
+        };
+
+        // The right shape, reached through the alias, is accepted.
+        let e = run("Inst::cmp");
+        assert!(e.is_empty(), "{e:#?}");
+
+        // The wrong shape, reached through the alias, is now caught.
+        let e = run("Inst::wrong");
+        assert!(
+            e.iter()
+                .any(|m| m.contains("does not have the declared signature")),
+            "a one-parameter procedure is not a two-parameter one: {e:#?}"
+        );
+    }
+
+    #[test]
+    fn every_branch_of_the_instantiation_graph_is_measured() {
+        // The walk took the *first* generic instance per module and followed one chain,
+        // so a module importing a shallow generic before a deep one had only the shallow
+        // branch counted. `Shallow` is imported first here and the deep chain second.
+        let mut files = vec![
+            (
+                "Main.alm".to_owned(),
+                "import S is Shallow(int);\nimport I is G0(int);\n\
+                 proc start()\nbegin\nend;\n"
+                    .to_owned(),
+            ),
+            (
+                "Shallow.alm".to_owned(),
+                "generic type T;\nproc u(x: T): T\nbegin\n  return x;\nend;\n".to_owned(),
+            ),
+        ];
+        for i in 0..32 {
+            let mut text = "generic type T;\n".to_owned();
+            if i + 1 < 32 {
+                text.push_str(&format!("import Next is G{}(T);\n", i + 1));
+            }
+            text.push_str(&format!("proc use{i}(x: T): T\nbegin\n  return x;\nend;\n"));
+            files.push((format!("G{i}.alm"), text));
+        }
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let e = check_modules(&borrowed);
+        assert!(
+            e.iter().any(|m| m.contains("nest more than 32 deep")),
+            "the deep branch must be measured even though a shallow one comes first: \
+             {e:#?}"
+        );
+        // And the chain named is the deep one, not the shallow one.
+        assert!(
+            e.iter()
+                .any(|m| m.contains("G31") && !m.contains("Shallow")),
+            "{e:#?}"
+        );
+    }
+
+    #[test]
+    fn a_spawn_argument_must_be_exactly_the_declared_type() {
+        // [8.1]: "A parameter of type `mailbox`, `File`, `Listener` or `publisher` must
+        // be given an argument of exactly that type". "Exactly" is type identity, and
+        // [3.5] makes a declared type its own type, so a name for the same structure is
+        // not it. The check compared `underlying`, which accepted a named alias.
+        let e = check_one(
+            "type Msg is record n: int; end;\n\
+             type Box is mailbox of Msg;\n\
+             proc body(m: mailbox of Msg)\nbegin\nend;\n\
+             proc start()\n  var b: Box;\nbegin\n  void spawn(body, b);\nend;\n",
+        );
+        assert!(
+            e.iter().any(|m| m.contains("exactly type")),
+            "a named alias is not the type itself: {e:?}"
+        );
+
+        // The type itself is accepted.
+        let e = check_one(
+            "type Msg is record n: int; end;\n\
+             proc body(m: mailbox of Msg)\nbegin\nend;\n\
+             proc start()\n  var m: mailbox of Msg;\nbegin\n  \
+             void spawn(body, m);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    #[test]
+    fn a_built_ins_result_is_never_discarded_by_accident_either() {
+        // `callee_has_result` returned `None` for *every* library name, so `void_rule`
+        // skipped the check and `divide(a, b, 2);` compiled in silence against [7.2].
+        // The list `builtin_has_result` keeps must stay in step with the arms of
+        // `Checker::call` that yield a type; this test is the thing that notices if it
+        // does not, so every name on the list is exercised.
+        let body = |stmt: &str| {
+            format!(
+                "proc task1(n: int)\nbegin\nend;\n\
+                 proc start()\n  var a: fixed(9,2);\n  var b: fixed(9,2);\n  \
+                 var n: int;\n  var s: String;\n  var t: task;\nbegin\n  \
+                 a := 1v00;\n  b := 3v00;\n  n := 2;\n  s := \"hi\";\n  {stmt}\nend;\n"
+            )
+        };
+        for call in [
+            "divide(a, b, 2)",
+            "rescale(a, 2)",
+            "strFixed(s, 2)",
+            "fromUnits(n, 2)",
+            "units(a)",
+            "floor(a)",
+            "ceiling(a)",
+            "truncate(a)",
+            "sign(a)",
+            "scaleOf(a)",
+            "abs(a)",
+            "min(a, b)",
+            "max(a, b)",
+            "power(a, 2)",
+            "spawn(task1, n)",
+            "len(s)",
+            "fixedStr(a)",
+        ] {
+            let e = check_one(&body(&format!("{call};")));
+            assert!(
+                e.iter().any(|m| m.contains("write `void`")),
+                "{call} as a statement must need `void`: {e:?}"
+            );
+            // And with `void` it is accepted, so the rule is not simply rejecting it.
+            let e = check_one(&body(&format!("void {call};")));
+            assert!(e.is_empty(), "void {call}: {e:?}");
+        }
+
+        // A library name whose signature is not decided here is still silent rather than
+        // guessed at: `writeLine` is ordinary library code (Phase 4), and the task,
+        // handle and view calls wait for Phase 6.
+        let e = check_one(
+            "proc start()\n  var s: String;\nbegin\n  s := \"hi\";\n  \
+             writeLine(s);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     #[test]
