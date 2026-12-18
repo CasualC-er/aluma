@@ -1430,10 +1430,22 @@ impl Checker<'_, '_> {
 
     /// One argument against its parameter [7.2].
     ///
-    /// A *variable* argument is an alias for the caller's variable, so its type must be
-    /// the parameter's exactly: there is no storage into which a converted value could
-    /// go. An argument that is not a variable "is evaluated into a temporary, and the
-    /// temporary is what is aliased", so the ordinary assignment rules apply to it.
+    /// A *variable* argument is an alias for the caller's variable, so in general its
+    /// type must be the parameter's exactly: there is no storage into which a converted
+    /// value could go. An argument that is not a variable "is evaluated into a temporary,
+    /// and the temporary is what is aliased", so the ordinary assignment rules apply.
+    ///
+    /// **The parameter position is non-owning in both directions** (amendment A-010).
+    /// A reference and its tap form may be given to each other's parameter, in either
+    /// direction, converted into a temporary that the callee aliases. `ref R` to a
+    /// `tap R` parameter takes a tap; `tap R` to a `ref R` parameter takes a **borrow**,
+    /// checked once at the call and raising `StaleTap`.
+    ///
+    /// The second direction was refused, on the grounds of [7.6]'s "a `tap` does not own
+    /// its object, so it cannot become an owner". A parameter does not own either [7.2],
+    /// so that reason does not reach it — the same over-application as A-009, in the
+    /// other direction. Refusing it meant that once anything returned a `tap`, no
+    /// procedure in `std` would accept it.
     fn argument(
         &mut self,
         want: Option<TypeId>,
@@ -1443,10 +1455,11 @@ impl Checker<'_, '_> {
         declared: Option<Span>,
     ) {
         let Some(want) = want else { return };
-        // `ref R` to a `tap R` parameter takes a tap, into a temporary [7.6]. It is not
-        // an alias, which is exactly why it is allowed from a variable.
+        // Either direction between a reference and its tap form, into a temporary. The
+        // conversion is why a *variable* may be given: the temporary is what is aliased,
+        // not the variable, so there is storage for the converted value.
         if let Typed::Known(g) = got
-            && self.types.taps_the_same(want, g)
+            && (self.types.taps_the_same(want, g) || self.types.taps_the_same(g, want))
         {
             return;
         }
@@ -2662,6 +2675,42 @@ mod tests {
              share Origin: Point is zero();\n\
              proc start()\nbegin\n  Origin.x := 1;\nend;\n",
             "is a shared value, which is read-only data and not a variable",
+        );
+    }
+
+    #[test]
+    fn a_reference_and_its_tap_form_pass_to_each_others_parameter() {
+        // A-010: the parameter position does not own, so neither direction is an
+        // ownership question. The `ref`-to-`tap` direction was already accepted — the
+        // reference's own search example needs it — and the other was refused on
+        // [7.6]'s ownership grounds, which do not reach a parameter.
+        assert!(
+            check_one(
+                "type Cell is record value: int; end;\n\
+                 proc byRef(c: ref Cell): int\nbegin\n  return c.value;\nend;\n\
+                 proc byTap(c: tap Cell): int\nbegin\n  return c.value;\nend;\n\
+                 proc start()\n  var owner: ref Cell;\n  var t: tap Cell;\n  var n: int;\n\
+                 begin\n  owner := new(Cell);\n  t := owner;\n  \
+                 n := byTap(owner);\n  n := byRef(t);\n  \
+                 n := byRef(owner);\n  n := byTap(t);\nend;\n"
+            )
+            .is_empty()
+        );
+        // The ownership rule it does *not* weaken: a `tap` still cannot become an owner.
+        only(
+            "type Cell is record value: int; end;\n\
+             proc start()\n  var owner: ref Cell;\n  var t: tap Cell;\n\
+             begin\n  owner := t;\nend;\n",
+            "a `tap` does not own its object",
+        );
+        // And an unrelated type is still refused, conversion or not.
+        only(
+            "type Cell is record value: int; end;\n\
+             type Other is record value: int; end;\n\
+             proc byRef(c: ref Cell): int\nbegin\n  return c.value;\nend;\n\
+             proc start()\n  var o: tap Other;\n  var n: int;\n\
+             begin\n  n := byRef(o);\nend;\n",
+            "its type must match exactly",
         );
     }
 

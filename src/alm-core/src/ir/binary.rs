@@ -72,6 +72,7 @@ mod op {
     pub const TAKEN: u8 = 0x12;
     pub const NIL: u8 = 0x13;
     pub const RELEASE: u8 = 0x14;
+    pub const BORROW: u8 = 0x15;
     // §3.3 arithmetic and comparison
     pub const INT: u8 = 0x20;
     pub const INT_NEG: u8 = 0x21;
@@ -409,6 +410,7 @@ impl Writer {
         for s in &p.slots {
             self.type_id(s.ty);
             self.bool(s.owns);
+            self.bool(s.borrows);
             self.bool(s.parameter);
         }
         self.uint(p.regions.len() as u64);
@@ -508,6 +510,12 @@ impl Writer {
                 self.byte(op::TAKEN);
                 self.place(*dst);
                 self.place(*src);
+            }
+            Instr::Borrow { dst, src, site } => {
+                self.byte(op::BORROW);
+                self.place(*dst);
+                self.place(*src);
+                self.site(*site);
             }
             Instr::Nil { dst } => {
                 self.byte(op::NIL);
@@ -1101,6 +1109,7 @@ impl Reader<'_> {
             slots.push(Slot {
                 ty: self.type_id("a slot type")?,
                 owns: self.bool("a slot's owns flag")?,
+                borrows: self.bool("a slot's borrows flag")?,
                 parameter: self.bool("a slot's parameter flag")?,
             });
         }
@@ -1196,6 +1205,11 @@ impl Reader<'_> {
                 src: self.place()?,
             },
             op::NIL => Instr::Nil { dst: self.place()? },
+            op::BORROW => Instr::Borrow {
+                dst: self.place()?,
+                src: self.place()?,
+                site: self.site()?,
+            },
             op::RELEASE => Instr::Release {
                 place: self.place()?,
                 site: self.site()?,
@@ -1419,6 +1433,7 @@ pub fn tag_table() -> BTreeMap<&'static str, u8> {
         ("op::MOVE", op::MOVE),
         ("op::TAKEN", op::TAKEN),
         ("op::NIL", op::NIL),
+        ("op::BORROW", op::BORROW),
         ("op::RELEASE", op::RELEASE),
         ("op::INT", op::INT),
         ("op::INT_NEG", op::INT_NEG),
@@ -1542,16 +1557,19 @@ mod tests {
             Slot {
                 ty: int,
                 owns: false,
+                borrows: true,
                 parameter: true,
             },
             Slot {
                 ty: r,
                 owns: true,
+                borrows: false,
                 parameter: false,
             },
             Slot {
                 ty: b,
                 owns: false,
+                borrows: false,
                 parameter: false,
             },
         ];

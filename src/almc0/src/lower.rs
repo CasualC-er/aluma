@@ -417,6 +417,7 @@ impl Lowering<'_, '_> {
                 ty,
                 // A parameter borrows: the caller releases it [7.2].
                 owns: false,
+                borrows: true,
                 parameter: true,
             });
         }
@@ -434,6 +435,7 @@ impl Lowering<'_, '_> {
             slots.push(ir::Slot {
                 ty,
                 owns: self.ir_types.owns_references(ty),
+                borrows: false,
                 parameter: false,
             });
         }
@@ -590,12 +592,29 @@ impl Body<'_, '_, '_> {
     ///
     /// A temporary is an ordinary slot because [7.2] makes a non-variable argument "a
     /// separate variable" that the callee aliases, so it must be addressable.
+    /// A temporary that **borrows**: never released by this frame.
+    ///
+    /// The distinction the slot map exists to record [7.6]. A converted argument holds
+    /// the caller's object without owning it, exactly as the parameter it is handed to
+    /// does, so marking it `owns` would free the caller's object at frame exit.
+    fn borrowing_temp(&mut self, ty: ir::TypeId) -> ir::Place {
+        let i = self.slots.len() as u32;
+        self.slots.push(ir::Slot {
+            ty,
+            owns: false,
+            borrows: true,
+            parameter: false,
+        });
+        ir::Place::Slot(i)
+    }
+
     fn temp(&mut self, ty: ir::TypeId) -> ir::Place {
         let owns = self.low.ir_types.owns_references(ty);
         let i = self.slots.len() as u32;
         self.slots.push(ir::Slot {
             ty,
             owns,
+            borrows: false,
             parameter: false,
         });
         ir::Place::Slot(i)
@@ -1220,8 +1239,32 @@ impl Body<'_, '_, '_> {
             if let (Some(w), Some(got)) = (want, self.type_of_place(place))
                 && w != got
             {
-                let tmp = self.temp(w);
-                self.store(tmp, place, Some(w), a.span);
+                // The temporary **borrows**: it must not be marked as owning, or the
+                // frame's release walk would free the caller's object on the way out
+                // (`ir.md` §4). That is also what makes the conversion legal in the first
+                // place — the parameter position does not own (A-010).
+                let tmp = self.borrowing_temp(w);
+                let site = self.site(a.span);
+                if self.low.ir_types.is_tap(w) {
+                    // `ref R` to a `tap R` parameter: taking a tap [7.6].
+                    self.push(ir::Instr::Taken {
+                        dst: tmp,
+                        src: place,
+                    });
+                } else if self.low.ir_types.is_tap(got) {
+                    // `tap R` to a `ref R` parameter: one staleness check here, so that
+                    // the callee dereferences a borrow for free (A-010).
+                    self.push(ir::Instr::Borrow {
+                        dst: tmp,
+                        src: place,
+                        site,
+                    });
+                } else {
+                    self.push(ir::Instr::Copy {
+                        dst: tmp,
+                        src: place,
+                    });
+                }
                 place = tmp;
             }
             args.push(place);

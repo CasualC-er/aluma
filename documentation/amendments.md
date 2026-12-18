@@ -406,3 +406,61 @@ places, and give the three cases as examples rather than as the rule.
 `::a_borrow_cannot_be_returned`, `::a_borrow_cannot_be_the_source_of_a_move`, and — for
 the half that must stay legal — `::a_borrow_may_become_a_tap_and_the_tap_may_escape` and
 `::a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved`.
+
+## A-010 — the parameter position is non-owning in both directions
+
+**Sections.** [7.2], Parameters; [7.6], Memory; [8.4], the step table.
+
+**What it said.** [7.2]: "A parameter is an alias for the caller's variable, so assigning
+to a parameter changes the caller's variable", and the compiler's reading of it, "a
+variable argument is an alias for the caller's variable, so its type must match exactly".
+[7.6]: "a `tap` does not own its object, so it cannot become an owner."
+
+**The gap.** Those two together refuse a `tap R` argument for a `ref R` parameter, while a
+`ref R` argument for a `tap R` parameter is accepted — the reference's own search example
+does it. The asymmetry has no basis. Both directions are non-owning at the parameter
+position, because [7.2] says in the same paragraph that **a parameter does not own**. The
+refusal is [7.6]'s, and [7.6] is about owners.
+
+This is the third time the same mistake appears: A-009 was `ref` read as owning on the way
+*out* of a procedure, [7.2]'s result clause is the same thing through the result, and this
+is it on the way *in*.
+
+It was not a theoretical gap. Together with A-009 it made the reference's own example in
+[11] "Hiding a library name" — a procedure returning one of its two `String` arguments —
+impossible to write at all: the result had to become a `tap`, and then no procedure in
+`std` would accept it, because every one of them takes `String`.
+
+**Decision.** A reference and its tap form may be given to each other's parameter, in
+either direction. `ref R` to a `tap R` parameter takes a tap; `tap R` to a `ref R`
+parameter takes a **borrow**, checked once at the call and raising `StaleTap`. Both are
+conversions, so the argument is evaluated into a temporary and the temporary is what the
+callee aliases; the temporary does not own, so nothing is released when it goes out of
+scope.
+
+**The consequence [7.2] has to admit.** "A variable argument is an alias for the caller's
+variable" is now explicitly not true of a converted argument, so assigning to such a
+parameter does not reach the caller's variable. This is not a new exception — it was
+already untrue for the `ref`-to-`tap` direction the reference itself uses — but it was
+never stated. [7.2] now says which arguments alias and which convert.
+
+**Why the parameter stays a borrow rather than a tap.** The obvious alternative was to
+make read-only parameters `tap` throughout the library and change nothing in the language.
+It is the wrong trade, and for a reason that is about cost rather than taste: a `tap`
+parameter *can* go stale mid-call, because [7.2] permits aliasing — `f(o: ref Cell, t: tap
+Cell)` given the owner and a tap to it can release through `o` and leave `t` stale. So a
+`tap` parameter must be checked at every dereference, which [8.4] charges a step for, and
+read-only work on a borrowed string would cost a step per character. Checking once at the
+call and borrowing thereafter is sound, is one step, and leaves `std`'s signatures alone.
+
+**New in [8.4].** "Converting a `tap` argument to a `ref` parameter, which checks it once
+| 1". One step, at the call, in place of one per dereference inside it.
+
+**Implemented in.** `almc0::check::argument`, which now admits both directions;
+`almc0::lower`, which emits `taken` or the new `borrow` instruction into a *borrowing*
+temporary; and `alm_core::ir::Slot::borrows`, the third state the slot map needed — a slot
+that holds a reference and owns nothing while being no procedure's parameter. Without it a
+converted argument had to be mislabelled: as a parameter it breaks the frame layout, as an
+owner it makes the release walk free the caller's object. Pinned by
+`ir::verify::tests::a_parameter_marked_as_owning_is_rejected` and by
+`tests/lowering.rs`, which lowers both examples of [11] and `guide.md` §10.

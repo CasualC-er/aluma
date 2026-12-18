@@ -266,7 +266,11 @@ In general, evaluation order is strictly left to right: the operands of an opera
 
 All parameters are passed by reference. A parameter is an alias for the caller's variable, so assigning to a parameter changes the caller's variable. An argument that is not a variable (a literal or an expression) is evaluated into a temporary, and the temporary is what is aliased.
 
-**Parameters do not own.** A parameter whose type is `ref` is a **borrow**: it reaches the caller's object for the duration of the call without owning it, and passing an argument to it never moves (7.6). A borrow therefore cannot be the source of a move, cannot be stored in a field or array element, and cannot be returned; where a reference must outlive the call, assign it to a `tap` and store or return that. To walk a structure without disturbing the caller, assign the parameter to a `tap` local, as the search example does.
+**Parameters do not own.** A parameter whose type is `ref` is a **borrow**: it reaches the caller's object for the duration of the call without owning it, and passing an argument to it never moves (7.6). A borrow therefore may not reach an **owning place** — a field, an array element, a local of `ref` type, or the result of a procedure whose result type is `ref`. Where a reference must outlive the call, assign it to a `tap` and store or return that: a procedure that returns a reference it did not itself create has a `tap` result. To walk a structure without disturbing the caller, assign the parameter to a `tap` local, as the search example does.
+
+**The parameter position is non-owning in both directions.** A reference and its tap form may be given to each other's parameter: a `ref R` argument to a `tap R` parameter takes a tap, and a `tap R` argument to a `ref R` parameter takes a borrow, checked once at the call and raising `StaleTap` if the object is gone. Both are conversions, so the argument is evaluated into a temporary and the temporary is what the callee aliases — assigning to such a parameter therefore does not reach the caller's variable, as with any argument that is not a variable. The temporary does not own, so nothing is released when it goes out of scope. Because the callee holds a borrow, it dereferences the parameter for free: the step for reaching through a `tap` (8.4) is paid once, at the call.
+
+An argument of the parameter's own type is a true alias of the caller's variable, as above; an argument of its tap form, or of the reference form of a `tap` parameter, is a conversion and is not.
 
 Passing the same variable, or overlapping array elements, for two parameters is allowed. The parameters are true aliases: they denote the same storage, so assignments through them take effect in program order and the result is the same in every implementation. A temporary made for a non-variable argument (above) is a separate variable, never an alias of another argument.
 
@@ -352,6 +356,8 @@ Objects are created with `new` and released when their owner releases them. Each
 
 **Ownership.** Every object has exactly one owner at any moment. A `ref` owns in a field, in an array element and in a local variable. A `ref` parameter does not own: it is a borrow for the duration of the call (7.2).
 
+Assigning a `tap` to an owning `ref` is refused: a `tap` does not own, so it cannot become an owner. The refusal is about ownership and reaches no further — a `ref` **parameter** does not own either, so a `tap` may be given to one, converted and checked at the call (7.2).
+
 **Moving.** Assigning an owning `ref` to another owning `ref` moves the object, and the source becomes `nil`. If the target is not `nil`, the object it held is released first, before the move. Because the source of a move is emptied, two owning references never denote one object, and a chain of owning references cannot close into a cycle.
 
 **Release.** An object is released when its owner is overwritten, when an owning local goes out of scope or its frame is unwound (8.4), or when the object that owns it is released. The objects it owns in turn are released with it, depth first in field order and in index order, so the order is fixed by the program text. Release is immediate: there is no collector, nothing is deferred to a later point, and no user code runs, because there are no destructors. A task's remaining objects are released when its heap is released (8.1).
@@ -429,6 +435,7 @@ The step budget `N`, the memory limit and `--strict-steps` are compiler options 
 | `round`, `replyTo`, `link`, `cancel`, `awaitEnd`, `disown`, `ended`, `failed`, `closing`, `newView`, `latest`, `version`, `awaitChange` | 1 each |
 | releasing one object | 1 |
 | reaching a field or element through a `tap` | 1 |
+| converting a `tap` argument to a `ref` parameter, which checks it once (7.2) | 1 |
 | `int` and `byte` arithmetic, comparison, indexing | free |
 
 The **copy price** of a set of objects is one step for each object plus one step for each 16 units, rounded up. A reference into the shared region or into a version counts as one unit and is not followed.
@@ -1369,7 +1376,7 @@ end;
 ### Hiding a library name
 
 ```
-proc max(a: String, b: String): String
+proc max(a: String, b: String): tap array of char
 begin
   if stringcmp(a, b) >= 0 then
     return a;

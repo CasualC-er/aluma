@@ -762,7 +762,7 @@ The program prints `empty` and exits with status 2. `IntList::drop` is private, 
 A module that hides a library name:
 
 ```
-proc max(a: String, b: String): String
+proc max(a: String, b: String): tap array of char
 begin
   if stringcmp(a, b) >= 0 then
     return a;
@@ -778,6 +778,8 @@ end;
 ```
 
 Inside this module `max` is the procedure above, and `std::max` is the library one. The program prints `pear` and exits with status 9.
+
+The result is `tap array of char` and not `String`. `max` does not create a string; it gives back one of the two it was lent. Its parameters borrow (7.2), and a borrow cannot become an owner, so returning one as a `String` — which owns — is refused. A `tap` is the non-owning reference, which is exactly what the caller is being handed. `writeLine` still accepts it, because a `tap` argument may be given to a `ref` parameter.
 
 ### 10.1 Generic modules
 

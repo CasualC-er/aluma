@@ -489,6 +489,19 @@ pub enum Instr {
         dst: Place,
         src: Place,
     },
+    /// Tap to borrow: check `src`'s generation and put the reference in `dst`.
+    ///
+    /// The inverse of `taken`, and the only instruction that can raise `StaleTap`
+    /// without a dereference. It exists because the parameter position is non-owning in
+    /// both directions (A-010): a `tap R` argument given to a `ref R` parameter is
+    /// checked once, here, and the callee then dereferences a borrow for free — which is
+    /// the whole point, since charging per dereference would make read-only work on a
+    /// borrowed string cost a step per character.
+    Borrow {
+        dst: Place,
+        src: Place,
+        site: Site,
+    },
     Nil {
         dst: Place,
     },
@@ -714,8 +727,18 @@ pub struct Slot {
     /// `ir.md` §4, stored per slot rather than as a bitmap so that the verifier can
     /// check it against the slot's type.
     pub owns: bool,
-    /// `true` for a parameter, which **borrows**: it is released by the caller, never
-    /// here [7.2].
+    /// `true` for a slot that holds a reference it does **not** own.
+    ///
+    /// Every parameter is one [7.2]. So is the temporary a converted argument goes into:
+    /// a `tap R` given to a `ref R` parameter becomes a borrow at the call (A-010), and
+    /// that borrow names the caller's object, not this frame's.
+    ///
+    /// The third state the slot map needs. Without it `owns` could only be read as
+    /// "holds references and is not a parameter", and a borrowing temporary — neither a
+    /// parameter nor an owner — would have to be mislabelled: as a parameter it breaks
+    /// the frame layout, as an owner it makes the release walk free the caller's object.
+    pub borrows: bool,
+    /// `true` for a parameter of this procedure. Exactly the first `params` slots.
     pub parameter: bool,
 }
 
@@ -882,6 +905,9 @@ impl Writer<'_> {
             if s.parameter {
                 flags.push_str(" param");
             }
+            if s.borrows && !s.parameter {
+                flags.push_str(" borrows");
+            }
             if s.owns {
                 flags.push_str(" owns");
             }
@@ -1010,6 +1036,12 @@ fn instr_text(i: &Instr) -> String {
         Instr::Copy { dst, src } => format!("copy {} {}", place_text(*dst), place_text(*src)),
         Instr::Move { dst, src } => format!("move {} {}", place_text(*dst), place_text(*src)),
         Instr::Taken { dst, src } => format!("taken {} {}", place_text(*dst), place_text(*src)),
+        Instr::Borrow { dst, src, site } => format!(
+            "borrow {} {} @{}",
+            place_text(*dst),
+            place_text(*src),
+            site.0
+        ),
         Instr::Nil { dst } => format!("nil {}", place_text(*dst)),
         Instr::Release { place, site } => format!("release {} @{}", place_text(*place), site.0),
         Instr::Int {
@@ -1431,11 +1463,13 @@ mod tests {
                 Slot {
                     ty: int,
                     owns: false,
+                    borrows: true,
                     parameter: true,
                 },
                 Slot {
                     ty: wide,
                     owns: false,
+                    borrows: false,
                     parameter: false,
                 },
             ],
@@ -1462,11 +1496,13 @@ mod tests {
                 Slot {
                     ty: int,
                     owns: false,
+                    borrows: true,
                     parameter: true,
                 },
                 Slot {
                     ty: b,
                     owns: false,
+                    borrows: false,
                     parameter: false,
                 },
             ],

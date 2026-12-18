@@ -277,7 +277,9 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an argument whose type is not the parameter's is converted into a temporary, not aliased [7.2, 7.6] | `tests/lowering.rs` (the `tap` parameter given a `ref`) | tested |
 | a snippet is the statement's source text, collapsed to one line (§6.2) | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected` + lowering | tested |
 | textual-IR golden snapshots for the doc corpus | — | todo |
-| a procedure returning one of its `String` arguments | `tests/lowering.rs::KNOWN_CONFLICTS` | **blocked** — QUESTIONS.md §9 |
+| a `tap R` argument may be given to a `ref R` parameter, checked once at the call (A-010) | `check.rs::a_reference_and_its_tap_form_pass_to_each_others_parameter`, `tests/lowering.rs` | tested |
+| a converted argument goes into a **borrowing** temporary, which the release walk skips (A-010) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
+| a procedure may return one of its reference arguments, as a `tap` [7.2] | `tests/docs/guide/036-10-modules`, `tests/docs/language_reference/016-hiding-a-library-name` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

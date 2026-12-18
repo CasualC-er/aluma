@@ -53,26 +53,6 @@ fn compiling_cases(root: &Path) -> Vec<(PathBuf, String)> {
     out
 }
 
-/// Cases whose program the compiler rejects, with the reason stated here rather than
-/// edited out of the documentation.
-///
-/// A case on this list is expected to *fail to compile*; if one starts compiling, this
-/// test fails and says so, because a resolved conflict must not stay on the list.
-const KNOWN_CONFLICTS: &[(&str, &str)] = &[(
-    "a procedure cannot return one of its own `String` arguments: [7.2] makes a `ref` \
-     parameter a borrow and says a borrow cannot be returned, while this example in [11] \
-     and in `guide.md` §10 returns one. See QUESTIONS.md §9 — it has no defensible \
-     default and is the user's to settle.",
-    "", // filled in below, per directory
-)];
-
-/// The directories the conflict above applies to.
-fn known_conflict(name: &str) -> Option<&'static str> {
-    let is_max_example = name.ends_with("guide/036-10-modules")
-        || name.ends_with("language_reference/016-hiding-a-library-name");
-    is_max_example.then(|| KNOWN_CONFLICTS[0].0)
-}
-
 fn field(text: &str, name: &str) -> Option<String> {
     text.lines().find_map(|l| {
         let (k, v) = l.split_once('=')?;
@@ -91,7 +71,6 @@ fn every_program_that_compiles_lowers_to_a_valid_ir() {
 
     let mut lowered = 0;
     let mut pending: Vec<String> = Vec::new();
-    let mut conflicts: Vec<String> = Vec::new();
     let mut failures: Vec<String> = Vec::new();
 
     for (dir, main) in &cases {
@@ -106,17 +85,7 @@ fn every_program_that_compiles_lowers_to_a_valid_ir() {
         let stdout = String::from_utf8_lossy(&out.stdout);
         let name = dir.strip_prefix(&root).unwrap_or(dir).display().to_string();
 
-        if let Some(why) = known_conflict(&name) {
-            if out.status.success() {
-                failures.push(format!(
-                    "{name} is on the known-conflict list but now compiles; take it off \
-                     the list in this test and record how it was resolved.\nThe reason \
-                     given was: {why}"
-                ));
-            } else {
-                conflicts.push(name);
-            }
-        } else if stderr.contains("is not valid:") {
+        if stderr.contains("is not valid:") {
             failures.push(format!(
                 "{name}: the IR it produced does not verify\n{stderr}"
             ));
@@ -138,15 +107,11 @@ fn every_program_that_compiles_lowers_to_a_valid_ir() {
     }
 
     println!(
-        "lowering: {lowered} lowered, {} pending, {} blocked by a spec conflict, {} failed, of {}",
+        "lowering: {lowered} lowered, {} pending, {} failed, of {}",
         pending.len(),
-        conflicts.len(),
         failures.len(),
         cases.len()
     );
-    for c in &conflicts {
-        println!("  conflict: {c} (QUESTIONS.md §9)");
-    }
     for p in &pending {
         println!("  pending: {p}");
     }

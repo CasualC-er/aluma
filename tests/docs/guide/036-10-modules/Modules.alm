@@ -1,4 +1,4 @@
-proc max(a: String, b: String): String
+proc max(a: String, b: String): tap array of char
 begin
   if stringcmp(a, b) >= 0 then
     return a;

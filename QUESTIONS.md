@@ -253,7 +253,20 @@ Two things fell out of writing it:
 
 ## 9. A procedure cannot return one of its own string arguments
 
-**Status: open. This is the one blocking item; it has no defensible default.**
+***Answer***: settled as **amendment A-010** — the parameter position is non-owning in
+both directions. The user's instruction was to read the answer off the language's own
+character rather than to ask, and the character is unambiguous here: the language removes
+inconsistencies instead of adding exceptions, and this was an inconsistency, not a missing
+feature.
+
+*Done*: `almc0::check::argument` admits both directions; `almc0::lower` emits `taken` or
+the new `borrow` instruction into a borrowing temporary; `ir::Slot::borrows` is the third
+state the slot map needed; [7.2], [7.6] and [8.4] are corrected, and both `max` examples
+now declare a `tap array of char` result. The compile that these two doc cases were
+blocked on now succeeds, and the known-conflict list they were on is gone from
+`tests/lowering.rs`.
+
+**Status: resolved.** The record below is what the decision was made from.
 
 The borrow clauses (A-009) and the reference's own examples contradict each other, in a
 shape that is not a corner case. [11] "Hiding a library name", repeated in `guide.md` §10:
@@ -282,37 +295,77 @@ So the rule is right and the example is wrong — but "the example is wrong" is 
 resolution, because *selecting among your reference arguments and returning one* is
 ubiquitous, and every read-only string procedure in `std` has this shape.
 
-**What I think the answer is, and why I did not just do it.**
-
-A `tap` parameter is strictly more permissive than a `ref` parameter. Taking a tap is an
-assignment [7.6], so a `tap` parameter accepts a `ref` argument *and* a `tap` argument,
-while a `ref` parameter accepts only a `ref`. A `tap` can also be stored and returned. So
-the convention for a parameter a procedure only *reads* should be `tap`, not `ref` — and
-then `max` is:
+**The diagnosis, sharpened.** This and A-009 are the same mistake made twice: treating
+`ref` as uniformly owning, when [7.2] says in plain words that **a parameter does not
+own**. A-009 was the over-application on the way *out* (a borrow reaching an owning
+place). This is the over-application on the way *in* — and there is a third, which is
+what actually blocks the example:
 
 ```
-proc max(a: tap array of char, b: tap array of char): tap array of char
+touch(t);   # t: tap Cell, touch(c: ref Cell)
+→ error: argument 1 is tap Cell, and the parameter is ref Cell [7.2]
 ```
 
-which compiles, is safe, and accepts more arguments than the version in the reference.
+A `tap` cannot be given to a `ref` parameter. The stated reason is the aliasing rule —
+"a variable argument is an alias for the caller's variable, so its type must match
+exactly" — but the underlying refusal is [7.6]'s "a `tap` does not own, so it cannot
+become an owner". **A `ref` parameter is not an owner.** So the refusal is about a
+property the target does not have, exactly as in A-009.
 
-Three things make this yours to decide rather than mine:
+That third case is why "just write the tap form" does not work today: the moment anything
+returns a `tap array of char`, no procedure in `std` will accept it, because every one of
+them takes `String`.
 
-1. **It renames the library's whole surface.** [3.4] declares `String` as
-   `ref array of char`. If read-only string procedures take taps, the library needs a
-   second name — `type Text is tap array of char`, say — and `len`, `concat`,
-   `stringcmp`, `writeLine` and the rest change signature. That is a library design, not
-   a compiler fix.
-2. **It may deserve to be the default rather than a convention.** If a `ref` parameter is
-   almost always wrong for a read-only procedure, the language could say that a parameter
-   written `ref T` *is* a tap, and drop the distinction at the parameter position
-   entirely. That is a smaller language, and it makes [7.2]'s three clauses unnecessary
-   rather than merely narrow.
-3. **The alternative is to weaken the result rule.** A procedure whose result type is
-   `ref` could be allowed to return a borrow, with the *result* then being a borrow in
-   the caller too. That needs lifetimes, or a generation on every `ref`, and the first is
-   a different language while the second is the thing `tap` was introduced to avoid
-   paying for everywhere.
+**What I suggest: one sentence of language, one convention.**
+
+1. **A `tap T` argument may be given to a `ref T` parameter.** It is converted into a
+   borrowing temporary — which is not a new mechanism, it is [7.2]'s own rule that "an
+   argument that is not a variable is evaluated into a temporary, and the temporary is
+   what is aliased". The tap is checked for staleness once, at the call, raising
+   `StaleTap`; one step, the same as any tap dereference [8.4]. The temporary **does not
+   own**, so nothing is released when it goes out of scope.
+
+   Sound because the object cannot be released for the duration of the call: the caller
+   holds the owner and does not run, and the callee has no operation that releases
+   through a borrow.
+
+2. **A procedure that returns a reference it did not create declares a `tap` result.**
+   `max` becomes `proc max(a: String, b: String): tap array of char` — the *parameters do
+   not change*, because with (1) a `ref` parameter is the more permissive form and still
+   accepts everything. Only the result type moves.
+
+**Why this and not the library rewrite I suggested first.** My earlier note said read-only
+parameters should be `tap`, giving the library a second string type (`Text`) and changing
+`len`, `concat`, `stringcmp`, `writeLine` and the rest. That is the wrong way round. With
+(1), a `ref` parameter accepts both a `ref` and a `tap`, so it is already the permissive
+one; converting the library to taps would make every signature longer, split `String` in
+two in the API, and buy nothing. Under (1) the library's signatures do not change at all,
+and the only edits are the two doc examples' result types.
+
+**Why not the obvious alternatives.**
+
+- *Let a `ref` result return a borrow, the result being a borrow in the caller.* Needs
+  lifetimes, which is a different language, or a generation on every `ref`, which is the
+  cost `tap` exists to avoid paying everywhere.
+- *Make the parameter and result positions both non-owning, so `ref` means `tap` there
+  and [7.2]'s clauses vanish.* Tempting, and it dies on factories: `proc make(): ref Cell`
+  must transfer ownership while `max(...)` must not, and `ref Cell` cannot say which. The
+  language already has the two spellings and they are already in the right place.
+- *Make `String` a tap.* A string literal is a fresh owning array [3.4]; a `String`
+  variable would then reference something nothing owns.
+
+**The one wart, stated plainly.** Under (1), `f(t)` and `f(x)` differ when `f` assigns to
+its parameter: with a `tap` argument the assignment reaches the temporary, not the
+caller's variable, because the two types are not the same storage. This is [7.2]'s
+existing behaviour for non-variable arguments, not a new exception — but it is a case
+where a *variable* argument is not an alias, and [7.2] currently promises that it always
+is. That sentence needs the exception added. For a parameter the callee only reads, which
+is nearly all of them, it makes no difference.
+
+**Cost.** Two doc examples change one word each; `std`'s signatures do not change;
+`almc0` needs the argument rule widened in one place (where the error above is raised)
+and a `StaleTap` check emitted at such a call; [7.2], [7.6] and [8.4] each gain a
+sentence. No program that compiles today stops compiling — (1) is purely permissive.
 
 **What is true in the tree meanwhile.** The two doc cases are named in
 `src/almc0/tests/lowering.rs` as known conflicts, so the lowering gate stays green and

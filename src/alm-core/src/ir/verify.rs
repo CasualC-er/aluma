@@ -393,19 +393,26 @@ impl<'a> Verifier<'a> {
                     p.params
                 ));
             }
-            if slot.parameter && slot.owns {
-                // The whole point of [7.2]: a parameter borrows. Were it marked as an
-                // owner, the release walk of §4 would free the caller's object.
+            if slot.parameter && !slot.borrows {
+                // Every parameter borrows [7.2], so the two flags cannot disagree.
                 pending.push(format!(
-                    "slot {i} is a parameter and is marked as owning; a parameter borrows \
-                     and is released by the caller [7.2]"
+                    "slot {i} is a parameter but is not marked as borrowing; every \
+                     parameter borrows [7.2]"
                 ));
             }
-            let owns = !slot.parameter && types.owns_references(slot.ty);
+            if slot.borrows && slot.owns {
+                // The whole point of [7.2]: a borrow does not own. Were it marked as an
+                // owner, the release walk of §4 would free the caller's object.
+                pending.push(format!(
+                    "slot {i} both borrows and owns; a borrow reaches the caller's \
+                     object without owning it [7.2, 7.6]"
+                ));
+            }
+            let owns = !slot.borrows && types.owns_references(slot.ty);
             if slot.owns != owns {
                 pending.push(format!(
-                    "slot {i}'s slot map says owns={} but its type says {owns} \
-                     (ir.md §8.3: the release walk reads this map)",
+                    "slot {i}'s slot map says owns={} but its type and its borrowing \
+                     flag say {owns} (ir.md §8.3: the release walk reads this map)",
                     slot.owns
                 ));
             }
@@ -956,6 +963,7 @@ fn site_of(i: &Instr) -> Option<super::Site> {
         Instr::Field { site, .. }
         | Instr::Elem { site, .. }
         | Instr::NewText { site, .. }
+        | Instr::Borrow { site, .. }
         | Instr::Release { site, .. }
         | Instr::Int { site, .. }
         | Instr::IntNeg { site, .. }
@@ -991,7 +999,10 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         Instr::Field { base, .. } => vec![(*base, "the base")],
         Instr::Elem { base, index, .. } => vec![(*base, "the base"), (*index, "the index")],
         Instr::Shared { .. } | Instr::Load { .. } | Instr::NewText { .. } => Vec::new(),
-        Instr::Copy { src, .. } | Instr::Move { src, .. } | Instr::Taken { src, .. } => {
+        Instr::Copy { src, .. }
+        | Instr::Move { src, .. }
+        | Instr::Taken { src, .. }
+        | Instr::Borrow { src, .. } => {
             vec![(*src, "the source")]
         }
         Instr::Nil { .. } => Vec::new(),
@@ -1033,6 +1044,7 @@ fn writes(i: &Instr) -> Vec<(Place, &'static str)> {
         Instr::Copy { dst, .. }
         | Instr::Move { dst, .. }
         | Instr::Taken { dst, .. }
+        | Instr::Borrow { dst, .. }
         | Instr::Nil { dst }
         | Instr::Load { dst, .. }
         | Instr::NewText { dst, .. }
@@ -1098,6 +1110,7 @@ mod tests {
         let slot = |ty, parameter| Slot {
             ty,
             owns: false,
+            borrows: parameter,
             parameter,
         };
         let proc = Procedure {
@@ -1385,7 +1398,24 @@ mod tests {
         let owner = p.types.intern(IrType::Ref(TypeId(2)));
         p.modules[0].procedures[0].slots[0].ty = owner;
         p.modules[0].procedures[0].slots[0].owns = true;
-        rejects(&p, "released by the caller");
+        rejects(&p, "both borrows and owns");
+
+        // And the other half of the pair: a parameter that is not marked as borrowing.
+        let mut p = sum();
+        p.modules[0].procedures[0].slots[0].borrows = false;
+        rejects(&p, "every parameter borrows");
+
+        // A borrowing temporary is neither a parameter nor an owner — the third state
+        // the slot map needs (A-010). It must verify.
+        let mut p = sum();
+        let nodetap = p.modules[0].procedures[0].slots[0].ty;
+        p.modules[0].procedures[0].slots.push(Slot {
+            ty: nodetap,
+            owns: false,
+            borrows: true,
+            parameter: false,
+        });
+        assert_eq!(verify(&p), vec![]);
     }
 
     #[test]
