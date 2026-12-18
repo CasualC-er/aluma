@@ -43,6 +43,9 @@ pub enum TypeKind {
     Int,
     Bool,
     Char,
+    /// `byte`: 8-bit unsigned [7.3]. Mixes with `int` in arithmetic; the range check is
+    /// on assignment.
+    Byte,
     /// `fixed(p, s)`: at most `p` digits, `s` after the point [7.4].
     Fixed {
         precision: u32,
@@ -66,9 +69,14 @@ pub enum TypeKind {
         length: u64,
         element: TypeId,
     },
-    /// `ref R`, `ref array of T`
+    /// `ref R`, `ref array of T`: **owning** in a field, an element or a local, and a
+    /// borrow as a parameter [7.6].
     Ref(TypeId),
     RefArray(TypeId),
+    /// `tap R`, `tap array of T`: **non-owning** anywhere, storable and returnable, and
+    /// stale once its owner releases the object [7.6].
+    Tap(TypeId),
+    TapArray(TypeId),
     Inbox(TypeId),
     Mailbox(TypeId),
     Reply(TypeId),
@@ -167,6 +175,37 @@ impl Types {
         }
     }
 
+    /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
+    pub fn is_tap(&self, id: TypeId) -> bool {
+        matches!(
+            self.kind(self.underlying(id)),
+            TypeKind::Tap(_) | TypeKind::TapArray(_)
+        )
+    }
+
+    /// `true` for `ref R` and `ref array of T`: owning in a field, an element or a
+    /// local, and a borrow as a parameter [7.6].
+    pub fn is_ref(&self, id: TypeId) -> bool {
+        matches!(
+            self.kind(self.underlying(id)),
+            TypeKind::Ref(_) | TypeKind::RefArray(_)
+        )
+    }
+
+    /// `true` when `tap` is the tap form of the reference type `owner` — `tap R` beside
+    /// `ref R`, or `tap array of T` beside `ref array of T`. Assigning the one to the
+    /// other takes a tap, which is the only way to make one [7.6].
+    pub fn taps_the_same(&self, tap: TypeId, owner: TypeId) -> bool {
+        match (
+            self.kind(self.underlying(tap)),
+            self.kind(self.underlying(owner)),
+        ) {
+            (TypeKind::Tap(a), TypeKind::Ref(b)) => a == b,
+            (TypeKind::TapArray(a), TypeKind::RefArray(b)) => a == b,
+            _ => false,
+        }
+    }
+
     /// The tag of a value of this type, if it has one [7.4].
     ///
     /// "A value whose type is a named type has that name as its tag. Plain `int` and
@@ -223,10 +262,13 @@ impl Types {
             TypeKind::Int => Zero::Int,
             TypeKind::Bool => Zero::Bool,
             TypeKind::Char => Zero::Char,
+            TypeKind::Byte => Zero::Int,
             TypeKind::Fixed { .. } => Zero::Fixed,
             TypeKind::Record { .. } | TypeKind::Array { .. } => Zero::Aggregate,
             TypeKind::Ref(_)
             | TypeKind::RefArray(_)
+            | TypeKind::Tap(_)
+            | TypeKind::TapArray(_)
             | TypeKind::Inbox(_)
             | TypeKind::Mailbox(_)
             | TypeKind::Reply(_)
@@ -275,6 +317,8 @@ impl Types {
             self.kind(self.underlying(id)),
             TypeKind::Ref(_)
                 | TypeKind::RefArray(_)
+                | TypeKind::Tap(_)
+                | TypeKind::TapArray(_)
                 | TypeKind::Mailbox(_)
                 | TypeKind::View(_)
                 | TypeKind::Error
@@ -287,6 +331,7 @@ impl Types {
             TypeKind::Int => "int".to_owned(),
             TypeKind::Bool => "bool".to_owned(),
             TypeKind::Char => "char".to_owned(),
+            TypeKind::Byte => "byte".to_owned(),
             TypeKind::Fixed { precision, scale } => format!("fixed({precision}, {scale})"),
             TypeKind::Named { module, name, .. } => format!("{module}::{name}"),
             TypeKind::Record { .. } => "a record".to_owned(),
@@ -295,6 +340,8 @@ impl Types {
             }
             TypeKind::Ref(inner) => format!("ref {}", self.describe(*inner)),
             TypeKind::RefArray(inner) => format!("ref array of {}", self.describe(*inner)),
+            TypeKind::Tap(inner) => format!("tap {}", self.describe(*inner)),
+            TypeKind::TapArray(inner) => format!("tap array of {}", self.describe(*inner)),
             TypeKind::Inbox(inner) => format!("inbox of {}", self.describe(*inner)),
             TypeKind::Mailbox(inner) => format!("mailbox of {}", self.describe(*inner)),
             TypeKind::Reply(inner) => format!("reply of {}", self.describe(*inner)),
@@ -322,6 +369,7 @@ pub fn build(
     types.intern("int".to_owned(), TypeKind::Int);
     types.intern("bool".to_owned(), TypeKind::Bool);
     types.intern("char".to_owned(), TypeKind::Char);
+    types.intern("byte".to_owned(), TypeKind::Byte);
     // `File` is a predefined opaque reference type [9.3]; `String` is `ref array of
     // char` [9], which is a constructed type and interns itself on first use.
     types.intern(
@@ -433,7 +481,12 @@ impl Lookup<'_> {
             ast::TypeKind::Int => "int".to_owned(),
             ast::TypeKind::Bool => "bool".to_owned(),
             ast::TypeKind::Char => "char".to_owned(),
+            ast::TypeKind::Byte => "byte".to_owned(),
             ast::TypeKind::Ref(q) => format!("ref{}", self.named(q)?.0),
+            ast::TypeKind::Tap(q) => format!("tap{}", self.named(q)?.0),
+            ast::TypeKind::TapArray(inner) => {
+                format!("taparrayof{}", self.id(inner)?.0)
+            }
             ast::TypeKind::RefArray(inner) => {
                 format!("refarrayof{}", self.id(inner)?.0)
             }
@@ -516,6 +569,7 @@ impl Builder<'_, '_> {
             ast::TypeKind::Int => self.types.intern("int".to_owned(), TypeKind::Int),
             ast::TypeKind::Bool => self.types.intern("bool".to_owned(), TypeKind::Bool),
             ast::TypeKind::Char => self.types.intern("char".to_owned(), TypeKind::Char),
+            ast::TypeKind::Byte => self.types.intern("byte".to_owned(), TypeKind::Byte),
             ast::TypeKind::Fixed { precision, scale } => {
                 let p = self.constant(precision, "the precision of a `fixed` type");
                 let s = self.constant(scale, "the scale of a `fixed` type");
@@ -586,6 +640,18 @@ impl Builder<'_, '_> {
                 self.types.intern(
                     format!("refarrayof{}", element.0),
                     TypeKind::RefArray(element),
+                )
+            }
+            ast::TypeKind::Tap(q) => {
+                let inner = self.named(q);
+                self.types
+                    .intern(format!("tap{}", inner.0), TypeKind::Tap(inner))
+            }
+            ast::TypeKind::TapArray(element) => {
+                let element = self.build(element);
+                self.types.intern(
+                    format!("taparrayof{}", element.0),
+                    TypeKind::TapArray(element),
                 )
             }
             ast::TypeKind::Inbox(q) => self.of(q, "inbox", TypeKind::Inbox),

@@ -145,6 +145,16 @@ enumerate those, and rows are added here as each is implemented.
 | `=` only on reference-free values [7.1] | `types.rs::equality_is_defined_only_on_reference_free_values` | tested |
 | `~` only on references, mailboxes and views [7.1] | `types.rs::identity_is_defined_only_on_references_mailboxes_and_views` | tested |
 | `fixed(p, s)`: p >= 1 and 0 <= s <= p | `types.rs::the_fixed_precision_and_scale_rules`, `tests/conformance/types-fixed-scale-bounds` | tested |
+| `tap R` and `tap array of T` exist and are distinct from `ref` [3.2, 7.6] | `parse.rs::every_type_of_section_three`, `tests/conformance/check-ownership-and-taps` | tested |
+| taking a tap: `ref R` to `tap R` is accepted [7.6] | `check.rs::a_tap_is_taken_by_assigning_an_owning_reference_to_it`, `tests/conformance/check-ownership-and-taps` | tested |
+| a tap cannot become an owner [7.6] | `check.rs::a_tap_cannot_become_an_owner`, `tests/conformance/check-ownership-and-taps` | tested |
+| a tap reaches fields, elements and `~` as a borrow does [7.1, 7.6] | `check.rs::a_tap_reaches_fields_elements_and_identity`, `tests/conformance/check-ownership-and-taps` | tested |
+| `byte` is 0 to 255 and mixes with `int` [7.3] | `check.rs::a_byte_is_a_number_that_mixes_with_int`, `tests/conformance/check-ownership-and-taps` | tested |
+| a move empties its source; overwriting an owner releases first [7.6] | — | todo |
+| the two borrow clauses: no storing a `ref` parameter, no returning it [7.2, 7.6] | — | todo |
+| a `byte` out of range on assignment raises `Overflow` [7.3] | — | todo |
+| a `tap` is rejected in a message, published or shared type [8.2, 8.12, 4.2] | — | todo |
+| `--tasks` and `--total-memory` are checked at the numbering boundary [8.1, 8.9] | — | todo |
 | an array length is a constant | `types.rs::an_array_length_comes_from_a_constant` | tested |
 | a record cannot declare one field twice | `types.rs::a_record_cannot_declare_one_field_twice` | tested |
 | no by-value containment cycle; the error names the cycle [4.3] | `types.rs::a_containment_cycle_by_value_is_an_error_naming_the_cycle`, `types.rs::a_type_that_holds_itself_by_value_is_an_error`, `tests/conformance/types-containment-cycle` | tested |

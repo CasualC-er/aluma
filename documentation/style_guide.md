@@ -165,7 +165,18 @@ begin
 end;
 ```
 
-## 10. Resources
+## 10. Ownership and taps
+
+1. Decide, for every structure, which field owns it, and say so in a comment on the type when it is not obvious. A reader of the declaration should be able to see the tree.
+2. Own downward, tap sideways and upward. Parents own children; a back-pointer, a neighbour, an observer and anything held in a second index is a `tap`.
+3. A procedure that looks something up in a structure returns a `tap`, never a `ref`. Returning a `ref` means handing over the object, so it is for procedures that make one.
+4. Take a `tap` into a local to walk a structure. Do not copy a `ref` out of a field to walk it: that moves the object out and empties the field.
+5. Catch `StaleTap` where a stale target is expected and means something, such as a unit whose target has died. Do not catch it to paper over an ownership mistake; a tap that should never be stale and is, is a bug in who owns what.
+6. Prefer an index into an array over a tap for things that are numbered anyway, such as entities in a table. It is one less kind of reference, and the array already owns them.
+7. Let scope do the work. An owning local releases what it holds when the procedure ends, so a procedure that builds something and fails part-way leaks nothing and needs no `defer` for memory.
+8. Use `byte` arrays for bytes and `char` arrays for text, and convert at the edges. Do not carry bytes in an `int` array.
+
+## 11. Resources
 
 1. Write the `defer` on the line right after the call that gets the resource.
 2. Close a file in the procedure that opened it.
@@ -182,7 +193,7 @@ begin
 end;
 ```
 
-## 11. Decimal and whole numbers
+## 12. Decimal and whole numbers
 
 1. Give each kind of quantity its own named type, even when the digits are the same: `type Dollars is fixed(12,2);`. Do not use `int` for money.
 2. Write the scale of every `fixed` type on purpose. A reader should be able to tell what the smallest unit is.
@@ -202,7 +213,7 @@ begin
 end;
 ```
 
-## 12. Tasks
+## 13. Tasks
 
 1. Give each piece of changeable data to one task. Other tasks ask that task for it by message. If many tasks only read it, the owner publishes it as a view.
 2. A task that waits for work uses `await`. Do not write a loop that calls `receive` and then `sync()` only to wait.
@@ -251,7 +262,7 @@ begin
 end;
 ```
 
-## 13. Tests
+## 14. Tests
 
 1. A test is a main module that imports the module under test, checks results with `assert`, and returns 0 from `start`.
 2. A test module is named after the module it tests, with `Test` at the end: `IntListTest`.
@@ -269,7 +280,7 @@ begin
 end;
 ```
 
-## 14. Groups and generic modules
+## 15. Groups and generic modules
 
 1. Use an `also` group only for real mutual recursion. A procedure that could call a helper declared before it does not belong in a group.
 2. Keep a group small: the members must fit on one screen together, or be split into a smaller group and plain helpers.

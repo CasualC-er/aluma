@@ -44,6 +44,12 @@ pub struct Options {
     pub strict_steps: bool,
     /// Live-size limit per task, in size units [8.4].
     pub memory: u64,
+    /// Live tasks in the program at once [8.1]. Without it every per-task limit bounds
+    /// nothing about the program, because nothing bounded how many tasks there were
+    /// (ADR-015).
+    pub tasks: u64,
+    /// Live-size limit for the program, in size units, summed over its tasks [8.1].
+    pub total_memory: u64,
     /// Call-depth limit [8.5.2].
     pub depth: u64,
     /// Step limit for each initializer [4.2].
@@ -84,6 +90,8 @@ impl Default for Options {
             steps: 1_000_000,
             strict_steps: false,
             memory: 16 * 1024 * 1024,
+            tasks: 4096,
+            total_memory: 1024 * 1024 * 1024,
             depth: 10_000,
             init_steps: 100_000_000,
             init_memory: 64 * 1024 * 1024,
@@ -267,6 +275,18 @@ const NUMERIC: &[NumericOption] = &[
         set: |o, n| o.memory = n,
     },
     NumericOption {
+        name: "--tasks",
+        min: 1,
+        get: |o| o.tasks,
+        set: |o, n| o.tasks = n,
+    },
+    NumericOption {
+        name: "--total-memory",
+        min: 1,
+        get: |o| o.total_memory,
+        set: |o, n| o.total_memory = n,
+    },
+    NumericOption {
         name: "--depth",
         min: 1,
         get: |o| o.depth,
@@ -335,6 +355,8 @@ const KNOWN_NAMES: &[&str] = &[
     "--steps",
     "--strict-steps",
     "--memory",
+    "--tasks",
+    "--total-memory",
     "--depth",
     "--init-steps",
     "--init-memory",
@@ -474,6 +496,8 @@ shared-memory=268435456
 socket-buffer=65536
 steps=1000000
 strict-steps=false
+tasks=4096
+total-memory=1073741824
 ";
         assert_eq!(Options::default().identity(), expected);
         // Every [8.9] option that is part of identity appears exactly once.

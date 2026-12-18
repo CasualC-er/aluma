@@ -536,7 +536,7 @@ impl Resolver<'_, '_> {
     fn ty(&mut self, ty: &Type, index: usize) {
         match &ty.kind {
             TypeKind::Named(q) => self.qident(q, index, Expect::Type),
-            TypeKind::Int | TypeKind::Bool | TypeKind::Char => {}
+            TypeKind::Int | TypeKind::Bool | TypeKind::Char | TypeKind::Byte => {}
             TypeKind::Fixed { precision, scale } => {
                 self.expr(precision, index);
                 self.expr(scale, index);
@@ -551,12 +551,13 @@ impl Resolver<'_, '_> {
                 }
             }
             TypeKind::Ref(q)
+            | TypeKind::Tap(q)
             | TypeKind::Inbox(q)
             | TypeKind::Mailbox(q)
             | TypeKind::Reply(q)
             | TypeKind::View(q)
             | TypeKind::Publisher(q) => self.qident(q, index, Expect::Type),
-            TypeKind::RefArray(t) => self.ty(t, index),
+            TypeKind::RefArray(t) | TypeKind::TapArray(t) => self.ty(t, index),
             TypeKind::Task(Some(q)) => self.qident(q, index, Expect::Type),
             TypeKind::Task(None) => {}
         }

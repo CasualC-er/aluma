@@ -5,7 +5,7 @@ The language is called Alúma. Source files use the extension `.alm`. Status: fi
 ## 1. Goals
 
 - Algol/C-level ease of use, with a grammar small enough to read on one page and parse with one token of lookahead.
-- Garbage collected. No pointer arithmetic, no explicit freeing, no undefined behaviour.
+- Memory is owned, not collected. Every object has one owner, release happens at a point the program text names, and reaching a released object through a `tap` is a checked failure. No pointer arithmetic, no explicit freeing, no undefined behaviour.
 - Strict at run time: arithmetic overflow is an error, every variable is zero-initialised, every index is checked.
 - One glyph, one meaning.
 - Exact decimal arithmetic built in (COBOL-style `fixed`).
@@ -22,7 +22,7 @@ Excluded on purpose: first-class functions (procedures may be passed as argument
 **Keywords (reserved).**
 
 ```keywords
-also and array begin bool catch char const defer div do else elsif end enum exception exit false fixed generic if import inbox int is mailbox mod new nil next not of or private proc publisher raise record ref reply return rounded share task then true try type var view void while
+also and array begin bool byte catch char const defer div do else elsif end enum exception exit false fixed generic if import inbox int is mailbox mod new nil next not of or private proc publisher raise record ref reply return rounded share tap task then true try type var view void while
 ```
 
 **Literals.**
@@ -77,6 +77,7 @@ There is no not-equal or not-identical glyph. `not` binds looser than the compar
 | `int` | 64-bit signed integer |
 | `bool` | `true` or `false` |
 | `char` | a Unicode code point (32-bit); `len` and indexing count code points |
+| `byte` | an 8-bit unsigned value, 0 to 255 (see 7.3) |
 | `fixed(p, s)` | exact decimal, see 7.4 |
 
 ### 3.2 Constructed
@@ -85,19 +86,21 @@ There is no not-equal or not-identical glyph. `not` binds looser than the compar
 |---|---|
 | `array [n] of T` | fixed-length array stored inline; `n` is a compile-time constant |
 | `record ... end` | named fields |
-| `ref R` | reference to a record `R` (a named record type) |
-| `ref array of T` | reference to a run-time-sized array |
+| `ref R` | an owning reference to a record `R` (a named record type); see 7.6 |
+| `ref array of T` | an owning reference to a run-time-sized array |
+| `tap R` | a non-owning reference to a record `R`; see 7.6 |
+| `tap array of T` | a non-owning reference to a run-time-sized array |
 | `inbox of R` | the receiving end of a task's queue; `R` is a record type (see 8.2) |
 | `mailbox of R` | a link: the sending end of a task's queue, which a task receives only as a `spawn` argument; `R` is a record type (see 8.2, 8.10) |
 | `reply of R` | an address that takes one answer, or a stated number of answers; `R` is a record type (see 8.2) |
 | `task of R`, `task` | the handle `spawn` returns for a task with an inbox of `R`, or without an inbox (see 8.10) |
 | `publisher of R`, `view of R` | the owner's end and the shared read end of published state; `R` is a record type (see 8.12) |
 
-References never point to `int`, `bool`, `char` or `fixed` values. Named types are introduced with `type T is ...`, and a `ref` may name a record type still being declared, which allows recursive structures.
+References never point to `int`, `bool`, `char`, `byte` or `fixed` values. Named types are introduced with `type T is ...`, and a `ref` or `tap` may name a record type still being declared, which allows recursive structures. An owning reference cannot form a cycle (7.6), so a structure that points back at itself uses a `tap`.
 
 ### 3.3 Zero values
 
-Every variable, field and array element starts as: `int` 0, `bool` false, `char` code 0, `fixed` 0, `ref`, `mailbox`, `reply`, `view`, `publisher`, `task`, `File` and `Listener` `nil`, and aggregates zero in every part.
+Every variable, field and array element starts as: `int` 0, `byte` 0, `bool` false, `char` code 0, `fixed` 0, `ref`, `tap`, `mailbox`, `reply`, `view`, `publisher`, `task`, `File` and `Listener` `nil`, and aggregates zero in every part.
 
 ### 3.4 Strings
 
@@ -105,9 +108,9 @@ Strings are `char` arrays. The standard library declares `type String is ref arr
 
 ### 3.5 Copy and sharing
 
-Assignment of `int`, `bool`, `char`, `fixed`, records and fixed arrays copies the value. Assignment of a `ref` copies the reference, so both names refer to the same object.
+Assignment of `int`, `byte`, `bool`, `char`, `fixed`, records and fixed arrays copies the value. Assignment of an owning `ref` **moves** the object and leaves the source `nil`, so two owning references never denote one object (7.6). Assignment of a `tap` copies the tap, and both names then reach the same object without owning it.
 
-Type compatibility is by name: two types are the same only if they are the same declared type (or both spell out the same predefined type). Every `record` declaration is its own type. Every `ref` may be `nil`.
+Type compatibility is by name: two types are the same only if they are the same declared type (or both spell out the same predefined type). Every `record` declaration is its own type. Every `ref` and every `tap` may be `nil`.
 
 ## 4. Declarations
 
@@ -147,7 +150,7 @@ share Squares: ref array of int is squares(1000);
 ```
 
 - `share Name: T is expr;` is a top-level declaration. `T` is the type of the value, and `expr` computes it. It may be preceded by `private`, and from another module it is written `Module::Name`.
-- `T` must be a type that a message may carry (8.2) and that may be published (8.12): it may not contain an `inbox`, `mailbox`, `reply`, `view`, `publisher`, `task`, `File` or `Listener`.
+- `T` must be a type that a message may carry (8.2) and that may be published (8.12): it may not contain an `inbox`, `mailbox`, `reply`, `view`, `publisher`, `task`, `File`, `Listener` or `tap`.
 - **Initialization.** Before round 1, the shared values are built one at a time. Modules are visited depth first in the order of their `import` declarations, each once, starting from the main module, and a module's own shared values are built from the top down. An instance import among the declarations (4.4) is visited at its position, after the shared values above it and before those below it. An initializer can use any shared value built earlier, including those of imported modules.
 - Each initializer runs in a pseudo-task of its own, numbered 0, with a private heap. Its result is then copied into the shared region the way a message is copied (8.2): substructure that is reachable by several paths is copied once and cycles are preserved. The copy is marked read-only.
 - An initializer can call any procedure. It can also call `args()`, `now()`, `random(n)` and the reading operations (`open` for reading, `readLine`, `readBytes`, `close`, `stdin`, `exists`, `list`), which complete immediately and are recorded for replay (8.7). Writes (including standard output), `open` for writing, `delete`, `rename`, `mkdir`, `sleep`, `sleepRounds`, every operation of `Net` (9.7), and the task, handle and view operations (`spawn`, `send`, `receive`, `await`, `sync`, `self`, `replyTo`, `answer`, `link`, `cancel`, `awaitEnd`, `disown`, `newView`, `publish` and `awaitChange`) raise `BadContext`.
@@ -261,7 +264,9 @@ In general, evaluation order is strictly left to right: the operands of an opera
 
 ### 7.2 Parameters
 
-All parameters are passed by reference. A parameter is an alias for the caller's variable, so assigning to a parameter changes the caller's variable. An argument that is not a variable (a literal or an expression) is evaluated into a temporary, and the temporary is what is aliased. To avoid disturbing the caller, copy a reference parameter into a local before walking it, as the search example does.
+All parameters are passed by reference. A parameter is an alias for the caller's variable, so assigning to a parameter changes the caller's variable. An argument that is not a variable (a literal or an expression) is evaluated into a temporary, and the temporary is what is aliased.
+
+**Parameters do not own.** A parameter whose type is `ref` is a **borrow**: it reaches the caller's object for the duration of the call without owning it, and passing an argument to it never moves (7.6). A borrow therefore cannot be the source of a move, cannot be stored in a field or array element, and cannot be returned; where a reference must outlive the call, assign it to a `tap` and store or return that. To walk a structure without disturbing the caller, assign the parameter to a `tap` local, as the search example does.
 
 Passing the same variable, or overlapping array elements, for two parameters is allowed. The parameters are true aliases: they denote the same storage, so assignments through them take effect in program order and the result is the same in every implementation. A temporary made for a non-variable argument (above) is a separate variable, never an alias of another argument.
 
@@ -270,6 +275,8 @@ Passing the same variable, or overlapping array elements, for two parameters is 
 ### 7.3 Integers
 
 `int` is 64-bit signed. A result outside the range, in either direction, raises `Overflow`. `div` or `mod` by zero raises `DivideByZero`.
+
+`byte` is 8-bit unsigned, 0 to 255. It mixes with `int` in arithmetic and comparison as an `int` does with `fixed`: the operation is carried out on `int` values, and assigning the result to a `byte` raises `Overflow` outside 0 to 255. There is no separate byte arithmetic and no wrapping. `byte` exists so that a buffer of bytes is a byte array and not an `int` array; it is the element type of the byte operations in 9.3.
 
 `div` and `mod` follow the number-theoretic (Euclidean) definition: for `b` other than 0, `a = (a div b) * b + (a mod b)` and `0 <= a mod b < |b|`, so the remainder is never negative. Examples: `_7 div 2 = _4` and `_7 mod 2 = 1`; `7 div _2 = _3` and `7 mod _2 = 1`; `_7 div _2 = 4` and `_7 mod _2 = 1`. The one overflowing case is the smallest `int` divided by `_1`.
 
@@ -306,6 +313,7 @@ Predefined exceptions:
 | `IndexRange` | an array index is below 0 or at least `len` |
 | `NegativeSize` | a size, count or shift that must not be negative is negative: `new(array of T, n)`, `repeat`, `power`, `shl`, `shr`, `sleep`, `sleepRounds`, and `random(n)` with `n` less than 1 |
 | `NilReference` | a field or element is accessed through `nil` |
+| `StaleTap` | a field or element is accessed through a `tap` whose object has been released (see 7.6) |
 | `OutOfMemory` | a task's live size would exceed the memory limit, or a sent message does not fit in the receiver's limit (see 8.2, 8.5, 8.12) |
 | `OutOfSteps` | with `--strict-steps`, a task is charged a step after its budget for the round is used up (see 8.4) |
 | `StackOverflow` | procedure calls nest deeper than the fixed limit (see 8.5) |
@@ -340,7 +348,17 @@ The first line gives the exception, the procedure that raised it and the task it
 
 ### 7.6 Memory
 
-Objects are created with `new` and reclaimed by the garbage collector when unreachable. Each task has its own heap (see 8). `new(R)` creates a zeroed record, and `new(array of T, n)` creates a zeroed array of length `n` (a negative `n` raises `NegativeSize`). Array indexing starts at 0 and is bounds-checked.
+Objects are created with `new` and released when their owner releases them. Each task has its own heap (see 8). `new(R)` creates a zeroed record, and `new(array of T, n)` creates a zeroed array of length `n` (a negative `n` raises `NegativeSize`). Array indexing starts at 0 and is bounds-checked. `new` yields an owning reference.
+
+**Ownership.** Every object has exactly one owner at any moment. A `ref` owns in a field, in an array element and in a local variable. A `ref` parameter does not own: it is a borrow for the duration of the call (7.2).
+
+**Moving.** Assigning an owning `ref` to another owning `ref` moves the object, and the source becomes `nil`. If the target is not `nil`, the object it held is released first, before the move. Because the source of a move is emptied, two owning references never denote one object, and a chain of owning references cannot close into a cycle.
+
+**Release.** An object is released when its owner is overwritten, when an owning local goes out of scope or its frame is unwound (8.4), or when the object that owns it is released. The objects it owns in turn are released with it, depth first in field order and in index order, so the order is fixed by the program text. Release is immediate: there is no collector, nothing is deferred to a later point, and no user code runs, because there are no destructors. A task's remaining objects are released when its heap is released (8.1).
+
+**Taps.** A `tap` is a non-owning reference. There is no operator for making one: assigning a `ref` to a `tap`, or passing one as a `tap` argument, takes a tap of it, because the declared types say which is meant. The zero value is `nil`. A tap may be assigned, copied, stored in a field or an array element, passed as an argument and returned, and it is the way a structure points back at itself, points sideways, or is reached from an index. A tap does not keep its object alive. Reading or writing a field or element through a tap whose object has been released raises `StaleTap`, and through `nil` raises `NilReference`; a tap is otherwise exactly as capable as a borrow, and fields may be assigned through it. Assigning a tap to an owning `ref` is rejected: a tap cannot become an owner. Because a tap names a place in one task's heap, it cannot be part of a message, of a published value or of a shared value (4.2, 8.2, 8.12), and a type used for any of those is rejected if it contains one.
+
+**Bytes.** `byte` arrays are the buffers of 9.3. `array of byte` and `ref array of byte` are ordinary array types; their size accounting is in 8.4.
 
 ## 8. Tasks
 
@@ -353,6 +371,7 @@ A task reaches another task through one of three addresses. A **link** is a `mai
 - A task is an independent line of execution with its own heap and call stack. Every object a task creates lives in its heap, and no reference points from one heap into another, except references into the shared region (4.2) and into published versions (8.12), which are read-only.
 - There are no mutable global variables (see 4). All mutable state belongs to a task.
 - The program starts with one task, the initial task, number 1, which runs the program's entry procedure `start` (see 9.1). Others are created with `spawn`. Numbers are assigned at the boundary at the end of the round in which tasks are created (8.3), ordered by the creator's number and then by creation order. A task's number is therefore always greater than its parent's.
+- The number of live tasks at once is limited by `--tasks` (8.9), and the sum of their live sizes by `--total-memory`. Both are checked at the boundary that numbers the round's new tasks, in that same order, so the outcome does not depend on which task ran first. A task that would exceed either limit is numbered and then fails at once with `OutOfMemory`, which its parent observes at `sync`, `await` or `awaitChange` like any other failure of a child (8.6). Without these two limits a program's real memory, steps and open handles would be unbounded, because each of the per-task limits applies to a task and nothing limited how many tasks there are.
 - A task body is a procedure. If its first parameter has type `inbox of R`, where `R` is a record type, the task has an inbox and the parameter is bound to it. Otherwise the task has no inbox.
 - `spawn(body, args...)` starts a task running `body` and returns a handle to it (8.10): a `task of R` if the body has an inbox of `R`, and a `task` if it has none. The remaining parameters are bound to the arguments. The new task starts in the round after the one in which it was spawned.
 - **Arguments.** Plain data is copied as a message is copied (8.2), and `reply` and `view` values are copied by identity. A parameter of type `mailbox`, `File`, `Listener` or `publisher` must be given an argument of exactly that type, never a record that contains one. A `mailbox` argument names a task and makes the new task a holder of it (8.10). A `File`, `Listener` or `publisher` argument must be a variable. It is **moved**: the new task owns the resource, and when the call succeeds the variable becomes `nil`. If `spawn` raises an exception, nothing is moved. An `inbox` or a `task` cannot be an argument.
@@ -365,8 +384,8 @@ A task reaches another task through one of three addresses. A **link** is a `mai
 - `mailbox of R` is the sending end of a queue, a **link** (8.10). It can be copied, stored and passed to procedures within a task. It reaches another task only as an argument of `spawn`: it cannot be sent in a message and cannot be part of a shared or published value. The zero value is `nil`, and sending to it raises `NilReference`.
 - `self(inbox)` returns a `mailbox of R` for the task's own inbox. A task gives its child a way to reach it by passing `self(queue)` as an argument to `spawn`. Messages carry no implicit sender.
 - `reply of R` is an address for answers to a request. `replyTo(queue)` returns a reply to the task's own inbox `queue` that takes one answer, and `replyTo(queue, n)`, with `n` of 1 or more, returns one that takes up to `n`; `n` less than 1 raises `NegativeSize`. A reply can be copied, sent in a message and passed to `spawn`, and every copy refers to the same cell, which counts the answers it has left. `answer(r, m)` sends the message `m` to the task that made the reply, as `send` does, and uses up one of the answers. Once none are left, an `answer` through any copy raises `DeadTask`, and so does an `answer` to a task that has ended. If several answers to one reply are given in a round, they are taken in the order of the answering tasks' numbers and then of sending, until the answers left are used up; the rest are discarded, and their senders' next return from `sync` or `await` raises `DeadTask`. Answers are messages and count against the requester's queue (8.5), so a requester that does not receive them makes its answerer fail with `OutOfMemory`, as with `send`. A reply creates no link and no wait, so replies that run both ways between two tasks do not break the order of waits (8.10). The zero value is `nil`, and `answer` through it raises `NilReference`.
-- A message is a reference to a record of type `R`. The compiler rejects an `R` whose fields, directly or through references, contain an `inbox`, `mailbox`, `publisher`, `task`, `File` or `Listener`. A message may contain `reply` and `view` values.
-- `send(mb, m)` takes a `mailbox of R` or a `task of R`. It copies the objects reachable from `m` at the moment of the call, so later changes by the sender do not affect the message. An object reachable by several paths is copied once, and cycles are preserved. `reply` and `view` values, and references into the shared region (4.2) or into a published version (8.12), are copied by identity. Messages are always copied; no operation moves an object to another task.
+- A message is a reference to a record of type `R`. The compiler rejects an `R` whose fields, directly or through references, contain an `inbox`, `mailbox`, `publisher`, `task`, `File`, `Listener` or `tap`. A message may contain `reply` and `view` values. Because owning references cannot alias and cannot form cycles (7.6), and a `tap` cannot appear, the objects reachable from a message form a tree.
+- `send(mb, m)` takes a `mailbox of R` or a `task of R`. It copies the objects reachable from `m` at the moment of the call, so later changes by the sender do not affect the message. The objects reachable from `m` form a tree (above), so each is copied exactly once and no sharing or cycle has to be reproduced. `reply` and `view` values, and references into the shared region (4.2) or into a published version (8.12), are copied by identity. Messages are always copied; no operation moves an object to another task.
 - A sent message becomes receivable at the start of the next round. Sending to a task that ended in an earlier round raises `DeadTask`. Sending to a task that has not ended, or that ends in the current round, succeeds, and a message that is still queued when a task ends is discarded.
 - Queued messages count toward the receiving task's memory limit (8.5). When the messages sent in a round are appended to a queue (8.3) and one does not fit, it is discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`. The uncaught-exception report names the `send` that caused it.
 - `receive(inbox, m)` removes the oldest receivable message, assigns it to the variable `m` and returns true. If there is none, it leaves `m` unchanged and returns false. It never waits.
@@ -408,7 +427,9 @@ The step budget `N`, the memory limit and `--strict-steps` are compiler options 
 | `spawn` | 1 + the copy price of the copied arguments |
 | `publish` | 1 + the copy price of the graph published |
 | `round`, `replyTo`, `link`, `cancel`, `awaitEnd`, `disown`, `ended`, `failed`, `closing`, `newView`, `latest`, `version`, `awaitChange` | 1 each |
-| `int` arithmetic, comparison, indexing | free |
+| releasing one object | 1 |
+| reaching a field or element through a `tap` | 1 |
+| `int` and `byte` arithmetic, comparison, indexing | free |
 
 The **copy price** of a set of objects is one step for each object plus one step for each 16 units, rounded up. A reference into the shared region or into a version counts as one unit and is not followed.
 
@@ -418,11 +439,12 @@ Condition evaluation costs a step so that an empty `while true do end` still use
 
 **Strict steps.** With the option `--strict-steps` the budget is a limit and not a time slice. A task whose balance has reached zero or below raises `OutOfSteps` at the next step it is charged, instead of being stopped, and its balance is then set to `N` so that handlers and deferred calls can run. The balance is also set to `N` at the start of every round, so no debt is carried and a task never idles for it. Tasks then yield only at their own `sync`, `await` and other blocking calls, and a run that raises no `OutOfSteps` gives the same results for every value of `--steps`.
 
-**Size units.** A unit is a count, not bytes, and an implementation may lay objects out however it likes as long as it counts by this table.
+**Size units.** A unit is one 64-bit word. An implementation may lay objects out however it likes as long as it counts by this table; the table is normative and a layout that cannot be counted by it does not conform. The leading 1 charged for a record and for a `ref array` is the object's header, which holds the generation counter that makes a stale `tap` detectable (7.6), so taps add nothing to the size of what they point at.
 
 | Value | Units |
 |---|---|
-| `int`, `bool`, `char`, reference, `mailbox`, `reply`, `publisher`, `task`, `File`, `Listener` | 1 |
+| `int`, `bool`, `char`, `ref`, `tap`, `mailbox`, `reply`, `publisher`, `task`, `File`, `Listener` | 1 |
+| `byte` | 1 on its own or as a field; an array of `n` bytes is ⌈n / 8⌉ |
 | `view` | 1, and after its owner has ended, 1 plus the units of its last version (8.12) |
 | `fixed(p, s)` | ⌈p / 18⌉ (one unit per 18 digits) |
 | record | 1 + the sum of its fields |
@@ -433,11 +455,11 @@ A task's live size is the sum over distinct objects of its own heap reachable fr
 
 ### 8.5 Determinism rules
 
-1. **Memory limit.** A task's live size is the units (8.4) of the distinct objects reachable from its call stack, plus its queued messages, plus the versions it can reach (8.12). `OutOfMemory` is raised exactly when, immediately after an allocation (a `new`, a copy made by `spawn`, a `publish` or a `latest`), the live size would exceed the limit. The size is recounted exactly only when the last known live size plus the units allocated since could exceed the limit, so collector timing is never observable.
+1. **Memory limit.** A task's live size is the units (8.4) of the objects it owns, plus the storage of its frames, plus its queued messages, plus the versions it can reach (8.12). It is a running count, not a trace: creating an object adds its units, releasing one subtracts them, entering a procedure adds its frame and leaving subtracts it, and every one of those points is named by the program text. `OutOfMemory` is raised when the count would exceed the limit, which can be at a `new`, at a copy made by `spawn`, at a `publish`, at a `latest`, or on entry to a procedure. Two implementations of the same program therefore raise it at the same operation, and no collector timing enters the result.
    Growth that happens at a round boundary, when a queue receives a message or when the owner of a view ends (8.12), is added to the units allocated since. If the sum could exceed the limit, the task is recounted exactly at the boundary, and if its live size does exceed the limit its next return from `sync` or `await` raises `OutOfMemory`.
 2. **Call depth.** `StackOverflow` is raised when procedure calls nest deeper than a fixed number of levels, counted in calls and not in machine stack bytes. The number is a compiler option, like the other limits (8.9).
-3. **No identity leaks.** No operation reveals an object's address, an identity number, or a hash of identity. Comparing two references for identity is allowed, because it yields only true or false. Library structures iterate in insertion order, never in hash or address order.
-4. **No collector hooks.** There are no finalizers, no weak references, and no queries of heap size or collection state.
+3. **No identity leaks.** No operation reveals an object's address, an identity number, or a hash of identity. Comparing two references or two taps for identity is allowed, because it yields only true or false. A `tap` is opaque: it cannot be printed, converted to a number or ordered, and its slot and generation are not readable. Library structures iterate in insertion order, never in hash or address order.
+4. **No collector hooks.** There are no finalizers, no destructors and no queries of heap size. A `tap` is not a weak reference in the usual sense: it does not keep an object alive, but neither does it become `nil` on its own, and whether it is stale is decided by its owner's release and not by a collector, so asking is deterministic.
 5. **Time, randomness and the network** enter a program only through `now`, `sleep`, `random` (9.6) and the operations of `Net` (9.7), whose results are outside events recorded for replay.
 
 ### 8.6 Failure and termination
@@ -450,7 +472,7 @@ A task's live size is the sum over distinct objects of its own heap reachable fr
 - **During ending.** A deferred call that raises while a task is closing replaces `Closed` (5.1), and the task fails. If its parent is marked, the failure is not raised, and it is therefore undelivered and sets the exit status: a failure at shutdown is never silent.
 - **Deadlock.** If at the end of a round every live task is blocked in `await`, `awaitChange` or `awaitEnd`, no message is pending, no outside event is pending (a task sleeping or waiting for a read, a connection or a timeout is waiting for one, so it prevents `Deadlock`), and no ending step is pending (a pending `Closed`, a marked task about to become closing, or a running grace budget), `Deadlock` is raised from the blocked call of the lowest-numbered live task, which is the initial task unless it has finished. A task that has merely yielded or used up its budget is runnable, so it prevents this.
 - **The end of the program.** The program ends when the initial task has ended (8.11). The initial task finishes when `start` returns or an exception leaves it, and every other task is then closed in the order of 8.11 with its deferred calls run.
-- Each heap is collected independently by its own task's collector, which never pauses another task. An ended task's heap is released as a whole, and a task's queue exists as long as the task does.
+- A task releases its own objects as it runs (7.6) and never pauses another task to do it. An ended task's heap is released as a whole, and a task's queue exists as long as the task does.
 
 ### 8.7 Guarantees and costs
 
@@ -483,6 +505,8 @@ These are fixed when the program is compiled and are part of the program's ident
 | `--steps` | step budget `N` per task per round (8.4) | 1,000,000 |
 | `--strict-steps` | a task that exceeds its budget raises `OutOfSteps` instead of yielding (8.4) | off |
 | `--memory` | live-size limit per task, in size units (8.4) | 16 Mi (16,777,216) |
+| `--tasks` | live tasks in the program at once (8.1) | 4096 |
+| `--total-memory` | live-size limit for the program, in size units, summed over its tasks | 1 Gi (1,073,741,824) |
 | `--depth` | call-depth limit (8.5) | 10,000 |
 | `--init-steps` | step limit for each initializer (4.2) | 100,000,000 |
 | `--init-memory` | live-size limit for each initializer, in size units | 64 Mi |
@@ -570,13 +594,13 @@ A view is read-only state that one task publishes and any number of tasks read. 
 - `publish` takes a snapshot of the graph at the call, so the owner can go on changing its own copy. The version becomes visible at the next boundary (8.3, step 6). If a task publishes several times in a round, the last one wins. Version numbers count visible versions, starting at 1.
 - A reference into an existing version or into the shared region that the graph reaches is copied by identity and keeps that version alive.
 - A version cannot be changed: a write through a reference into one raises `ReadOnly`.
-- A published graph may contain plain data. It may not contain a `mailbox`, `reply`, `view`, `inbox`, `publisher`, `task`, `File` or `Listener`.
+- A published graph may contain plain data. It may not contain a `mailbox`, `reply`, `view`, `inbox`, `publisher`, `task`, `File`, `Listener` or `tap`.
 - A `view` is passed to other tasks in a message or as a `spawn` argument. The `publisher` moves only as a `spawn` argument.
 - If the owner ends, the last version stays readable and `ended` is true. A reader woken by the last publish sees that version, and its next `awaitChange` raises `DeadTask`.
 - `Closed` wins over a changed version at `awaitChange` (8.11). A reader that missed versions can tell how many: `new - seen - 1`.
 - `newView`, `publish` and `awaitChange` raise `BadContext` in a `share` initializer.
 
-**Accounting.** A version lives while any task can reach it, by exact reachability as in 8.5, not by collector timing. It is charged as follows:
+**Accounting.** A version lives while any task can reach it, counted as in 8.5. It is charged as follows:
 a. **The owner** pays for the current version of each of its views, from the call to `publish` until a newer version becomes visible. `publish` is an allocation: it raises `OutOfMemory` if the owner's live size together with the snapshot would exceed the limit. Two publishes in one round are both charged until the boundary.
 b. **A reader** is charged the full size of everything it can reach in a version, counted once however many references point to it, as if it held a copy. `latest` is an allocation point.
 c. **A message** that carries a reference into a version counts, in the receiver's queue, the units reachable from that reference.
@@ -655,9 +679,9 @@ The standard library is the module `std`, imported into every module automatical
 | `rename(from, to)` | rename a file or directory, replacing an existing file named `to` |
 | `mkdir(path)` | create one directory whose parent exists; `IOError` if it exists already |
 | `list(path)` | the entry names of a directory as a `ref array of String`, sorted by code point, without `.` and `..`; `FileNotFound` if absent |
-| `readBytes(f, n)` | up to `n` bytes as a `ref array of int` with each element 0 to 255, or `nil` at end of file |
+| `readBytes(f, n)` | up to `n` bytes as a `ref array of byte`, or `nil` at end of file |
 | `readLine(f, timeout)`, `readBytes(f, n, timeout)` | the same reads with a time limit in milliseconds; `Timeout` is raised if nothing arrives in time, and a negative limit raises `NegativeSize` |
-| `writeBytes(f, a)` | write the elements of `a` as bytes; an element outside 0 to 255 raises `Overflow` |
+| `writeBytes(f, a)` | write the elements of the `ref array of byte` `a` |
 
 - `write(s)` means `write(stdout(), s)` and `readLine()` means `readLine(stdin())`.
 - A `File` belongs to one task. It can pass to another only as an argument of `spawn`, which moves it (8.1): the sender's variable becomes `nil`. The compiler rejects a message type that contains a `File`, and a record that contains one as a `spawn` argument. A task's files are closed, in the order opened, when the task ends. The files a task owns include the ones it was given.
@@ -665,7 +689,7 @@ The standard library is the module `std`, imported into every module automatical
 - Every read and `open` is an outside event: it blocks the task and completes in the first round in which its result is available, and the result is recorded for replay (8.7). Writes are buffered and are written in task order at the end of the round. A write that fails then is reported by raising `IOError` from the same task's next operation on that file, or from `close`.
 - `exists`, `delete`, `rename`, `mkdir` and `list` work on paths, not on open files, and like reads are outside events that block the task until they complete. They raise `PermissionDenied` or `IOError` for failures not named above.
 - Using a file after `close` raises `IOError`, and using `nil` raises `NilReference`.
-- A byte costs one size unit and one step.
+- A byte costs one step. Eight bytes of an array cost one size unit (8.4).
 
 ### 9.4 Strings
 
@@ -771,11 +795,12 @@ block       = { vardecl } "begin" stmts "end" .
 stmts       = { statement ";" } .
 
 type        = qident
-            | "int" | "bool" | "char"
+            | "int" | "bool" | "char" | "byte"
             | "fixed" "(" expr "," expr ")"
             | "array" "[" expr "]" "of" type
             | "record" { [ "private" ] ident ":" type ";" } "end"
             | "ref" ( qident | "array" "of" type )
+            | "tap" ( qident | "array" "of" type )
             | "inbox" "of" qident
             | "mailbox" "of" qident
             | "reply" "of" qident
@@ -836,8 +861,8 @@ type Node is record
   right: ref Node;
 end;
 
-proc find(root: ref Node, k: int): ref Node
-  var cur: ref Node;
+proc find(root: ref Node, k: int): tap Node
+  var cur: tap Node;
 begin
   cur := root;
   while not (cur ~ nil) do
@@ -1597,7 +1622,7 @@ end;
 
 ## 12. Open decisions
 
-**Settled:** `and`/`or` short-circuit; `div`/`mod` are Euclidean; `char` is a 32-bit Unicode code point; reuse is through generic modules with opaque type parameters, one instance per program (4.4), and through procedure parameters; every `ref` is nullable; procedures are top-level only; type compatibility is by name; exceptions carry no data and there is no `finally`; uncaught exceptions print the name, procedure, task, failing expression and call chain to standard error and exit with status 1; `#` is the comment character and there is no not-equal glyph; string literals are fresh arrays; functions' results are never discarded implicitly (`void` discards); evaluation is left to right; aliasing of by-reference arguments is allowed and means true aliasing, with assignments in program order (6); `fixed` has arbitrary precision, division gives the sum of the scales, divisions and `strFixed` are rounding steps that round once when they are the whole right-hand side (7.4), and number text uses `-` and `.` (9.2); `Overflow` and `LostPrecision` are used as described in 7.5; concurrency is by tasks in lockstep rounds (section 8) with copy-only messages, a full queue failing its sender with `OutOfMemory`, the step budget and memory limit as compiler options, and the size and step tables in 8.4; tasks reach each other through links (mailboxes passed only at `spawn`, so dependencies cannot form a cycle), replies, which take one answer or a stated number, and read-only views (8.2, 8.10, 8.12); a task ends in a fixed order, children first and its own deferred calls last, with `cancel`, waves, the `Closed` exception and a backstop (8.11); failures are written to the report, raised in the parent at `sync`, `await` and `awaitChange`, and make the exit status 1 when nobody observed them, except for disowned children (8.6); files, listeners and publishers move only at `spawn`; views are charged to their owner and to every reader in full (8.12); copying is priced at one step per object plus one per 16 units (8.4); `Net` provides sockets as pairs of `File` halves, with timeouts and replay (9.7); enumerations are plain lists of `int` constants; servers use a tagged record; the entry point is `start`, in one of four forms, with command-line arguments from `args()` and an optional `int` exit status (9.1); I/O is UTF-8 text plus bytes, with blocking reads that complete at round boundaries, `nil` at end of input, and distinct exceptions for file failures (9.2, 9.3); `share` declares read-only values built before round 1 in declaration order, imports first, with writes caught at run time by `ReadOnly` and initializers that may read input but not write or start tasks (4.2); the library is the module `std`, imported automatically, usable unqualified, and hidden by a module's own declarations except for `len` and the task, handle and view calls (4.1); modules are source files compiled together, with `import`, `Module::name` qualification, `private` hiding and acyclic imports (4.1); there are no mutable global variables, and read-only data is shared with `share`; a type or procedure may refer to itself, and mutually recursive types or procedures are declared in an `also` group (4.3); loops have `exit` and `next`, and there is no `case`; literals use backslash escapes and hexadecimal integers, bit operations are library procedures; source is UTF-8 with ASCII identifiers; time, sleep and random are outside events (9.6); tasks end by returning, by failing or by being closed with `cancel` (8.11); files have `exists`, `delete`, `rename`, `mkdir` and sorted `list`; `assert` is a library procedure; `defer` schedules clean-up calls (5.1); a handler may name several exceptions; `/` on two `int`s is an error; the loss-of-digits exception is `LostPrecision`; wrapping and rotate operations exist (9.5); record fields can be `private`; procedures stay second-class; named number types do not mix (7.4); `fixed` has explicit-scale `divide` and `rescale` with named rounding modes, whole-part and unit conversions, and exact powers (7.4, 9.5); the compiler options and their defaults are in 8.9; there is no program-controlled `exit(n)`, only the status returned by `start`; an instance import may stand among the declarations (4.4); a call can be followed by selectors (6); parameters and local variables hide library names like top-level declarations do (4.1).
+**Settled:** `and`/`or` short-circuit; `div`/`mod` are Euclidean; `char` is a 32-bit Unicode code point; reuse is through generic modules with opaque type parameters, one instance per program (4.4), and through procedure parameters; every `ref` and every `tap` is nullable; memory is owned and not collected, with owning references in fields, elements and locals, borrows as parameters, moves that empty their source, release at points the program text names, and `tap` for every non-owning reference, failing with `StaleTap` (7.6); `byte` is an 8-bit unsigned value and byte buffers are byte arrays (7.3, 9.3); procedures are top-level only; type compatibility is by name; exceptions carry no data and there is no `finally`; uncaught exceptions print the name, procedure, task, failing expression and call chain to standard error and exit with status 1; `#` is the comment character and there is no not-equal glyph; string literals are fresh arrays; functions' results are never discarded implicitly (`void` discards); evaluation is left to right; aliasing of by-reference arguments is allowed and means true aliasing, with assignments in program order (6); `fixed` has arbitrary precision, division gives the sum of the scales, divisions and `strFixed` are rounding steps that round once when they are the whole right-hand side (7.4), and number text uses `-` and `.` (9.2); `Overflow` and `LostPrecision` are used as described in 7.5; concurrency is by tasks in lockstep rounds (section 8) with copy-only messages, a full queue failing its sender with `OutOfMemory`, the step budget and memory limit as compiler options, and the size and step tables in 8.4; tasks reach each other through links (mailboxes passed only at `spawn`, so dependencies cannot form a cycle), replies, which take one answer or a stated number, and read-only views (8.2, 8.10, 8.12); a task ends in a fixed order, children first and its own deferred calls last, with `cancel`, waves, the `Closed` exception and a backstop (8.11); failures are written to the report, raised in the parent at `sync`, `await` and `awaitChange`, and make the exit status 1 when nobody observed them, except for disowned children (8.6); files, listeners and publishers move only at `spawn`; views are charged to their owner and to every reader in full (8.12); copying is priced at one step per object plus one per 16 units (8.4); `Net` provides sockets as pairs of `File` halves, with timeouts and replay (9.7); enumerations are plain lists of `int` constants; servers use a tagged record; the entry point is `start`, in one of four forms, with command-line arguments from `args()` and an optional `int` exit status (9.1); I/O is UTF-8 text plus bytes, with blocking reads that complete at round boundaries, `nil` at end of input, and distinct exceptions for file failures (9.2, 9.3); `share` declares read-only values built before round 1 in declaration order, imports first, with writes caught at run time by `ReadOnly` and initializers that may read input but not write or start tasks (4.2); the library is the module `std`, imported automatically, usable unqualified, and hidden by a module's own declarations except for `len` and the task, handle and view calls (4.1); modules are source files compiled together, with `import`, `Module::name` qualification, `private` hiding and acyclic imports (4.1); there are no mutable global variables, and read-only data is shared with `share`; a type or procedure may refer to itself, and mutually recursive types or procedures are declared in an `also` group (4.3); loops have `exit` and `next`, and there is no `case`; literals use backslash escapes and hexadecimal integers, bit operations are library procedures; source is UTF-8 with ASCII identifiers; time, sleep and random are outside events (9.6); tasks end by returning, by failing or by being closed with `cancel` (8.11); files have `exists`, `delete`, `rename`, `mkdir` and sorted `list`; `assert` is a library procedure; `defer` schedules clean-up calls (5.1); a handler may name several exceptions; `/` on two `int`s is an error; the loss-of-digits exception is `LostPrecision`; wrapping and rotate operations exist (9.5); record fields can be `private`; procedures stay second-class; named number types do not mix (7.4); `fixed` has explicit-scale `divide` and `rescale` with named rounding modes, whole-part and unit conversions, and exact powers (7.4, 9.5); the compiler options and their defaults are in 8.9; there is no program-controlled `exit(n)`, only the status returned by `start`; an instance import may stand among the declarations (4.4); a call can be followed by selectors (6); parameters and local variables hide library names like top-level declarations do (4.1).
 
 **Deferred to later versions:**
 
@@ -1606,7 +1631,7 @@ end;
 3. **Shell interop**: running other programs, pipes, environment variables.
 4. **More file operations**: `seek`, `tell`, `size`, and a non-blocking check for pending input.
 5. **Signal handling by programs** and timers that deliver messages instead of blocking. A signal now closes the program in an orderly way (8.11), but programs cannot react to it.
-6. **Lossy push (taps).** A weak, droppable notification from a task to tasks that do not depend on it. Views cover state, and a log kept by the owner and asked for with a reply covers events that must not be lost.
+6. **Lossy push.** A weak, droppable notification from a task to tasks that do not depend on it. It was once called a tap; that word is now a reference kind (7.6). Views cover state, and a log kept by the owner and asked for with a reply covers events that must not be lost.
 7. **Views inside published graphs**, so that a directory of views could itself be published. Views now travel in messages and `spawn` arguments only.
 8. **Regions for published data** and a limit on versions that charges readers one unit per reference, for large read-mostly tables read by many tasks.
 9. **TLS and datagrams** for `Net`, and a `select` that waits on several sources at once.

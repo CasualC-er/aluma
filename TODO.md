@@ -21,7 +21,8 @@ parallel with the phase above it.
 - [x] ADR-001 native via **textual** LLVM IR; `clang` + linker as subprocesses; x86-64 Linux only (D1)
 - [x] ADR-002 host language and the four crates (D2)
 - [x] ADR-003 IR shape: typed, three-address, places, explicit frames (D3)
-- [x] ADR-004 precise GC over the frame list; conservative scanning ruled out by [8.5.1] (D4)
+- [x] ADR-004 ownership: owning `ref`, borrowed parameters, `tap`, release at named points (D4)
+      — supersedes the original ADR-004 (precise GC), which reachability-based accounting invalidated
 - [x] ADR-005 step charges are IR-level and not coalescable (D5)
 - [x] ADR-006 exceptions by status-and-branch, no LLVM unwinding (D6)
 - [x] ADR-007 decimal: base-10^18 limbs + scale (D7)
@@ -113,11 +114,20 @@ is what makes "alongside" checkable.
 - [ ] IR verifier in `alm-core`: types, place legality, slot-map coverage, charge-site presence, `try`-region nesting (D13.3)
 - [ ] Place model: frame slot / field / element / read-only object (D3)
 - [ ] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2]
-- [ ] Explicit frame objects with compile-time slot maps (which slots hold references) (D4)
+- [ ] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
+- [ ] Release points: scope exit, overwrite, and every unwind path; depth first in field and index order (D4)
+- [ ] Tap representation: slot and generation in the object header, and the generation compare at each dereference (D4)
 - [ ] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
 - [ ] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
 - [ ] Short-circuit `and`/`or`
-- [ ] Value-copy vs reference-copy assignment [3.5]
+- [ ] Value-copy vs move-vs-tap assignment [3.5, 7.6]
+- [x] `tap` and `byte` in the lexer, grammar, AST and type graph [3.1, 3.2, 7.3, 7.6]
+- [x] Taking a tap: `ref R` to `tap R` is accepted, the reverse is rejected [7.6]
+- [x] A tap reaches fields, elements and `~` exactly as a borrow does [7.1, 7.6]
+- [ ] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
+- [ ] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6]
+- [ ] `byte` range check on assignment, and no wrapping [7.3]
+- [ ] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2]
 - [ ] `new(R)` and `new(array of T, n)` with `NegativeSize` [7.6]
 - [ ] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`)
 - [ ] Selector chains on call results, reading from temporaries [6]
@@ -134,7 +144,7 @@ is what makes "alongside" checkable.
 - [ ] Textual `.ll` emission for the whole IR (D1)
 - [ ] Exceptions as status-and-branch; no `invoke`, no landing pads, no personality (D6)
 - [ ] Frame linking and slot-map emission as data sections (D4)
-- [ ] Function and call attributes: nothing `readnone`/`willreturn` that can raise, GC or yield; frame stores ordered before collecting calls; step counter not hoisted (§2.4)
+- [ ] Function and call attributes: nothing `readnone`/`willreturn` that can raise, release or yield; frame stores ordered before calls that can release; step counter not hoisted (§2.4)
 - [ ] `almc0` option parsing for all of [8.9], recorded in the IR; `almbe` bakes the values into the binary as a data section, which is where `almrt` reads its limits from — the options are part of the program's identity [8.4, 8.9] and the generated program takes no switch of its own (`alm-core::options`)
 - [ ] `clang` and linker invocation; link against the `almrt` archive
 - [ ] `-O0` and `-O2` pipelines
@@ -144,8 +154,9 @@ is what makes "alongside" checkable.
 ## Phase 4 — `almrt` core, sequential → **M1**, **M2**
 
 - [ ] Object layout and per-task heap
-- [ ] Precise GC walking the frame list and slot maps (D4)
-- [ ] Live-size counters and the "recount exactly only when it could exceed" rule [8.5.1]
+- [ ] The allocator, and release as a runtime entry point called from compiled code (D4)
+- [ ] Live-size as a running count: `+units` at `new`, `-units` at release, `+frame` at entry, `-frame` at exit [8.5.1]
+- [ ] Generation counters and `StaleTap` [7.6]
 - [ ] `int`: checked arithmetic, `Overflow`, Euclidean `div`/`mod`, `DivideByZero`, the min-int/`_1` case [7.3]
 - [ ] Decimal: base-10^18 limbs, exact `+ - *`, division at the sum of scales, comparison by value, `Overflow`/`LostPrecision` at assignment [7.4]
 - [ ] `divide`, `rescale`, all six rounding modes; `units`, `fromUnits`, `power` with constant exponent, `floor`, `ceiling`, `truncate`, `sign`, `scaleOf` [7.4, 9.5]
@@ -188,10 +199,12 @@ is what makes "alongside" checkable.
 - [ ] Round barrier; tasks run in any order with identical outcome [8.3]
 - [ ] Round boundary, the ten steps, in order [8.3]
 - [ ] Task numbering at the boundary, by creator number then creation order [8.1]
+- [ ] `--tasks` and `--total-memory`, checked at that same boundary and in that same order; a task over either limit is numbered and then fails with `OutOfMemory`, observed by its parent at `sync`/`await`/`awaitChange` (ADR-015) [8.1, 8.9]
+- [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task survives (ADR-015)
 - [ ] Step budget: refresh, cap, negative balances, idle repayment [8.4]
 - [ ] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4]
 - [ ] `sync()`, and the budget stop that is not an interruption point
-- [ ] Deep copy: sharing preserved, cycles preserved, replies/views/shared refs by identity [8.2]
+- [ ] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a `tap` cannot be in a message type), so each object is copied once; replies/views/shared refs by identity [8.2, 7.6]
 - [ ] `send` to `mailbox` and to `task of R`; `DeadTask` rules; messages discarded when a task ends [8.2]
 - [ ] Queue memory charging; a message that does not fit is discarded and fails its sender with `OutOfMemory` [8.2]
 - [ ] `receive` (never waits), `await` (interruption point) [8.2]

@@ -1,5 +1,5 @@
-# name: 11. Decimal and whole numbers
-# source: documentation/style_guide.md:194
+# name: 12. Decimal and whole numbers
+# source: documentation/style_guide.md:205
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = compile-ok
 main = DecimalAndWholeNumbers.alm

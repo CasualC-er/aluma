@@ -1,5 +1,5 @@
 # name: Hiding a library name
-# source: documentation/language_reference.md:1346
+# source: documentation/language_reference.md:1371
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = HidingALibraryName.alm

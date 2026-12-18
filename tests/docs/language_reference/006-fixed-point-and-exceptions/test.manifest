@@ -1,5 +1,5 @@
 # name: Fixed-point and exceptions
-# source: documentation/language_reference.md:948
+# source: documentation/language_reference.md:973
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = compile-ok
 main = FixedPointAndExceptions.alm

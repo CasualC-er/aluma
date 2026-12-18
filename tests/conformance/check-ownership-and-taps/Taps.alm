@@ -1,0 +1,54 @@
+# [7.6]: a `ref` owns, a `tap` does not, and the one becomes the other in only one
+# direction. [7.3]: `byte` is an 8-bit unsigned value.
+
+type Node is record
+  key: int;
+  left: ref Node;
+  right: ref Node;
+end;
+
+# Taking a tap is an assignment, not an operator: these are all accepted.
+proc find(root: ref Node, k: int): tap Node
+  var cur: tap Node;
+begin
+  cur := root;
+  while not (cur ~ nil) do
+    if k = cur.key then
+      return cur;
+    elsif k < cur.key then
+      cur := cur.left;
+    else
+      cur := cur.right;
+    end;
+  end;
+  return nil;
+end;
+
+# A tap reaches fields and elements exactly as a borrow does, and compares with `~`.
+proc reach(t: tap Node, a: tap array of int): int
+  var n: int;
+begin
+  n := t.key;
+  n := n + a[0];
+  return n;
+end;
+
+# `byte` mixes with `int` in arithmetic; a byte buffer is a byte array.
+proc bytes(buf: ref array of byte): int
+  var b: byte;
+  var n: int;
+begin
+  b := 255;
+  n := b + 1;
+  b := buf[0];
+  return n;
+end;
+
+proc start()
+  var owner: ref Node;
+  var t: tap Node;
+begin
+  owner := new(Node);
+  t := owner;
+  owner := t;  #!error: a `tap` does not own its object
+end;

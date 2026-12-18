@@ -8,6 +8,15 @@ than drifting to match the code.
 
 An entry here is **not** a licence to diverge. It is a record that a divergence exists.
 
+Four defects found in the memory model are *not* recorded here, because they were not
+ambiguities: the reference was wrong, and it has been corrected. They were the live-size
+definition by reachability, uncounted frames, `fixed` intermediates priced in steps but
+not in units, and the absence of any limit on the number of tasks. The corrections are
+[1] goal 2, [3.2], [3.3], [3.5], [7.2], [7.3], [7.5], [7.6], [8.1], [8.2], [8.4], [8.5],
+[8.9], [8.12], [9.3], [10] and [12] in the reference, with the reasoning in ADR-004,
+ADR-015 and ADR-016. A-007 below records the one part of that work that *is* a divergence
+from a rule the reference still states elsewhere.
+
 | # | Subject | Status |
 |---|---|---|
 | A-001 | Hexadecimal digits in a `fixed` literal | decided |
@@ -16,6 +25,7 @@ An entry here is **not** a licence to diverge. It is a record that a divergence 
 | A-004 | A procedure call is not a constant expression | decided |
 | A-005 | Assignment compatibility of a named type | decided |
 | A-006 | `_` keeps the tag of a named number type | decided |
+| A-007 | `tap` is a weak reference, which [8.5.4] forbade | decided |
 
 ---
 
@@ -254,3 +264,32 @@ covers the binary operations and the built-in procedures.
 **Implemented in.** `almc0::check`'s `Negate` arm. Pinned by
 `check.rs::negation_keeps_the_tag` and by
 `tests/conformance/check-assignment-and-tags`.
+
+---
+
+## A-007 — `tap` is a weak reference, which [8.5.4] forbade
+
+**Where.** [8.5] rule 4, against [7.6].
+
+**The conflict.** Rule 4, "No collector hooks", read: "There are no finalizers, no weak
+references, and no queries of heap size or collection state." A `tap` is a reference that
+does not keep its object alive, which is what a weak reference is. The rule and the new
+[7.6] cannot both stand as written.
+
+**The decision.** Rule 4 keeps its purpose and loses that clause. What the rule was
+protecting is the *determinism* of the heap, not the absence of non-owning references:
+a finalizer runs user code at a time the collector picks, and a heap-size query reports
+collector state, so both make timing observable. A tap does neither. Whether a tap is
+stale is decided by its owner's release, which [7.6] fixes at a point in the program
+text, so the answer is the same in every implementation and every run.
+
+**Why not another name for it.** Calling a tap something other than a weak reference
+would be word-play. The honest statement is that the language now has one, that it is
+deterministic, and that the three things rule 4 actually excluded — finalizers,
+destructors, heap queries — are still excluded.
+
+**What it costs.** A reader who knows rule 4 from the first specification has to be told
+it changed. [8.5.4] now says so in its own text.
+
+**Implemented in.** The rewritten [8.5] rule 4, and [7.6]'s tap paragraph. Nothing in
+`almc0` yet; the checker work is the Phase 2 tap rules.

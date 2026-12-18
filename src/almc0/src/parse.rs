@@ -407,6 +407,8 @@ impl Parser<'_, '_> {
                     | Keyword::Array
                     | Keyword::Record
                     | Keyword::Ref
+                    | Keyword::Tap
+                    | Keyword::Byte
                     | Keyword::Inbox
                     | Keyword::Mailbox
                     | Keyword::Reply
@@ -650,6 +652,10 @@ impl Parser<'_, '_> {
                 self.expect(Keyword::End);
                 TypeKind::Record { fields }
             }
+            TokenKind::Keyword(Keyword::Byte) => {
+                self.at += 1;
+                TypeKind::Byte
+            }
             TokenKind::Keyword(Keyword::Ref) => {
                 self.at += 1;
                 if self.eat(Keyword::Array) {
@@ -657,6 +663,16 @@ impl Parser<'_, '_> {
                     TypeKind::RefArray(Box::new(self.ty()?))
                 } else {
                     TypeKind::Ref(self.qident()?)
+                }
+            }
+            // `tap` mirrors `ref` exactly in syntax; the difference is ownership [7.6].
+            TokenKind::Keyword(Keyword::Tap) => {
+                self.at += 1;
+                if self.eat(Keyword::Array) {
+                    self.expect(Keyword::Of);
+                    TypeKind::TapArray(Box::new(self.ty()?))
+                } else {
+                    TypeKind::Tap(self.qident()?)
                 }
             }
             TokenKind::Keyword(Keyword::Inbox) => {
@@ -1370,11 +1386,14 @@ mod tests {
         let dump = ok("type A is int;\n\
                        type B is bool;\n\
                        type C is char;\n\
+                       type Cb is byte;\n\
                        type D is fixed(18, 2);\n\
                        type E is array [10] of int;\n\
                        type F is record x: int; end;\n\
                        type G is ref F;\n\
                        type H is ref array of char;\n\
+                       type Ht is tap F;\n\
+                       type Hu is tap array of char;\n\
                        type I is inbox of M;\n\
                        type J is mailbox of M;\n\
                        type K is reply of M;\n\
@@ -1387,11 +1406,14 @@ mod tests {
             "int",
             "bool",
             "char",
+            "byte",
             "fixed",
             "array",
             "record",
             "ref F",
             "ref-array",
+            "tap F",
+            "tap-array",
             "inbox M",
             "mailbox M",
             "reply M",

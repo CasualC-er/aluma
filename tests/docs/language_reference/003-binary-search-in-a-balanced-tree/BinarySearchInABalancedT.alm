@@ -4,8 +4,8 @@ type Node is record
   right: ref Node;
 end;
 
-proc find(root: ref Node, k: int): ref Node
-  var cur: ref Node;
+proc find(root: ref Node, k: int): tap Node
+  var cur: tap Node;
 begin
   cur := root;
   while not (cur ~ nil) do

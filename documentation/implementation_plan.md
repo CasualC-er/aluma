@@ -19,7 +19,7 @@ host-language stage that consumes the compiler's IR and drives LLVM.
 
 | Artifact | Language | Role | Lifetime |
 |---|---|---|---|
-| `almrt` | host | runtime: per-task heaps + precise GC, scheduler and round barrier, decimal arithmetic, exceptions and reports, I/O, `Net`, record/replay | permanent |
+| `almrt` | host, then Alúma | runtime: per-task heaps and the allocator, scheduler and round barrier, decimal arithmetic, exceptions and reports, I/O, `Net`, record/replay | retired piece by piece above the syscall floor (ADR-016) |
 | `almbe` | host | backend: canonical IR → textual LLVM IR → object → link against `almrt` | permanent; portable to Alúma later (§1 D1) |
 | `almc0` | host | stage-0 compiler: `.alm` → canonical IR | bootstrap seed, then permanent differential oracle |
 | `almc` | **Alúma** | the compiler: `.alm` → canonical IR | permanent, self-compiling |
@@ -33,9 +33,10 @@ host-language stage that consumes the compiler's IR and drives LLVM.
 backend written in C++; the same applies here. Two pieces stay in the host language, for
 two different reasons:
 
-- `almrt` **cannot** be Alúma. No pointer arithmetic, no bytes-as-memory, no allocator
-  control, no threads, no mutable globals [1, 4, 7.6]. A garbage collector, a round barrier
-  and a syscall edge are not expressible.
+- `almrt` **can** be Alúma above a syscall floor, which is what ADR-004 changed. With no
+  collector there is nothing left that needs to see frames or addresses, and [7.3]'s `byte`
+  gives the allocator a buffer to work in. What stays foreign is under twenty syscall stubs
+  (ADR-016). Rust is retired component by component, each gated on the differential suite.
 - `almbe` **could** be Alúma, later, and the plan deliberately keeps that door open. Because
   it emits *textual* LLVM IR (D1) rather than linking `libLLVM`, it is a text-generation
   program — and Alúma can write text files. What blocks it today is only that Alúma cannot
@@ -75,17 +76,20 @@ place to it [7.2]. `defer` records a closed list of places plus pre-evaluated te
 The IR carries, explicitly: charge sites (D5), safepoints, place computations with their
 bounds and `nil` checks, `try` regions, and per-procedure slot maps.
 
-**D4. Explicit frames give precise GC roots, the call chain, and the reports — all at once.**
-[8.5.1] requires live size to be recounted *exactly*, with `OutOfMemory` firing exactly
-when the limit would be exceeded. A conservative stack scan retains garbage, so the counter
-would depend on register allocation and stack layout: observable nondeterminism, breaking
-[8.7.2]. **Conservative GC is therefore ruled out by the spec.** LLVM's `gc.statepoint`
-could give real stack maps but is fiddly and constrains the passes. Instead: each procedure
-has a frame object with a compile-time slot map saying which slots hold references, linked
-to its caller. The collector walks the frame list. The same frame list gives the call chain
-and the current site index that the report format needs [7.5] — `evaluating: total + x`,
-the module-qualified chain, `assert`'s condition text — with no dependence on DWARF or on
-LLVM debug info. The cost is that reference-holding locals stay in memory.
+**D4. Ownership, not a collector; explicit frames stay for accounting and reports.**
+Validating the memory model found that its defects all followed from defining live size by
+*reachability*: temporaries made `OutOfMemory` depend on codegen, frames went uncounted,
+`fixed` intermediates were priced in steps but not units, and the exact recount was
+O(heap) per allocation at the limit. [7.6] is now ownership — owning `ref` in fields,
+elements and locals, moves that empty their source, borrowed parameters, and `tap` for
+every non-owning reference, failing with `StaleTap`. Live size becomes a running count
+whose every change is a point in the program text, so all four defects cease to exist and
+[8.5.1]'s recount clause is deleted rather than amended. Frames stay explicit for two
+reasons that have nothing to do with collection: frame storage is **counted**, and the
+frame list gives [7.5]'s call chain and site index — `evaluating: total + x`, the
+module-qualified chain, `assert`'s condition text — with no dependence on DWARF or on LLVM
+debug info. See ADR-004; the program-wide limits that the same validation forced are
+ADR-015.
 
 **D5. Step charges are IR-level and cannot be coalesced freely.**
 A task yields exactly where its budget crosses zero, and under `--strict-steps`
@@ -261,7 +265,7 @@ and call attributes (§2.4); `clang` and linker invocation; `-O0`/`-O2` pipeline
 `-O0`-vs-`-O2` differential harness (D13.2) wired into CI as soon as anything runs.
 
 ### Phase 4 — `almrt` core, sequential (needs: 3b) → **M1**, **M2**
-Per-task heap; precise GC over the frame list (D4); the live-size counters and the
+Per-task heap and allocator; release at scope exit and on unwind paths (D4); the live-size counters and the
 "recount exactly only when it could exceed" rule [8.5.1]; checked `int` with Euclidean
 `div`/`mod` [7.3]; decimal (D7) with `divide`, `rescale`, all six rounding modes, `units`,
 `fromUnits`, exact `power`, `floor`/`ceiling`/`truncate`/`sign`/`scaleOf` [7.4, 9.5];
@@ -409,7 +413,8 @@ The language's restrictions decide the compiler's shape, so decide the shape bef
 | No interpreter means no independent execution of the semantics | chosen trade-off | D13's four substitutes, with the conformance suite built **first**, not last |
 | LLVM optimizes away semantics | charge sites, step polls and GC frame stores look like bookkeeping to it | `-O0` vs `-O2` differential runs in CI from Phase 3b; conservative call attributes; IR verifier |
 | LLVM version drift | textual `.ll` is version-sensitive at the edges | Pin a version in CI, keep emission to a conservative subset, test against two versions |
-| Precise GC without statepoints costs speed | reference locals stay in memory (D4) | Accept it; `mem2reg` still promotes non-reference, non-aliased locals; measure before optimizing |
+| A tap dereference costs a generation compare | one step per hop in a tree walk (D4) | Accept it; it is the price of `StaleTap` over undefined behaviour, and it is predictable, which lockstep needs |
+| Ownership is real work for the programmer | graphs, back-pointers and second indexes all need taps | Accept it; it is what buys a countable live size and a runtime writable in Alúma |
 | `almc` exceeds its memory limit | size units are counts, not bytes | Measure at M6; id/arena structures (§6); raise `--memory` for the compiler's own build |
 | Decimal bignum discovered late | §2.6 | It is in Phase 9, before the port, not during it |
 | `almc0` and `almc` disagree subtly | two implementations of a 1,600-line spec | D8 plus differentials at every component boundary in Phase 10 — token streams, then AST dumps, then IR |

@@ -185,6 +185,8 @@ pub enum TypeKind {
     Int,
     Bool,
     Char,
+    /// `byte`: 8-bit unsigned, 0 to 255 [7.3].
+    Byte,
     /// `fixed ( precision , scale )`, both constant expressions [7.4].
     Fixed {
         precision: Box<Expr>,
@@ -199,10 +201,14 @@ pub enum TypeKind {
     Record {
         fields: Vec<Field>,
     },
-    /// `ref R`
+    /// `ref R`: an owning reference [7.6]
     Ref(QIdent),
-    /// `ref array of T`
+    /// `ref array of T`: an owning reference
     RefArray(Box<Type>),
+    /// `tap R`: a non-owning reference [7.6]
+    Tap(QIdent),
+    /// `tap array of T`: a non-owning reference
+    TapArray(Box<Type>),
     /// `inbox of M`
     Inbox(QIdent),
     /// `mailbox of M`
@@ -602,6 +608,7 @@ impl Dumper<'_> {
             TypeKind::Int => self.line("int"),
             TypeKind::Bool => self.line("bool"),
             TypeKind::Char => self.line("char"),
+            TypeKind::Byte => self.line("byte"),
             TypeKind::Fixed { precision, scale } => self.nest("fixed", |w| {
                 w.expr(precision);
                 w.expr(scale);
@@ -622,6 +629,8 @@ impl Dumper<'_> {
             }),
             TypeKind::Ref(q) => self.line(&format!("ref {}", self.qident(q))),
             TypeKind::RefArray(t) => self.nest("ref-array", |w| w.ty(t)),
+            TypeKind::Tap(q) => self.line(&format!("tap {}", self.qident(q))),
+            TypeKind::TapArray(t) => self.nest("tap-array", |w| w.ty(t)),
             TypeKind::Inbox(q) => self.line(&format!("inbox {}", self.qident(q))),
             TypeKind::Mailbox(q) => self.line(&format!("mailbox {}", self.qident(q))),
             TypeKind::Reply(q) => self.line(&format!("reply {}", self.qident(q))),

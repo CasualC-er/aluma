@@ -326,6 +326,7 @@ impl Checker<'_, '_> {
             "int" => self.find_predefined(TypeKind::Int),
             "bool" => self.find_predefined(TypeKind::Bool),
             "char" => self.find_predefined(TypeKind::Char),
+            "byte" => self.find_predefined(TypeKind::Byte),
             _ => Typed::Unknown,
         }
     }
@@ -389,7 +390,9 @@ impl Checker<'_, '_> {
             Typed::Nil | Typed::Unknown => None,
             Typed::Known(id) => {
                 let num = match self.types.kind(self.types.underlying(id)) {
-                    TypeKind::Int => Num::Int,
+                    // `byte` mixes with `int` in arithmetic as an `int`; what makes it a
+                    // `byte` is the range check on assignment [7.3].
+                    TypeKind::Int | TypeKind::Byte => Num::Int,
                     TypeKind::Fixed { scale, .. } => Num::Fixed { scale: *scale },
                     _ => return None,
                 };
@@ -1207,6 +1210,30 @@ impl Checker<'_, '_> {
                     ),
                 );
             }
+            // Taking a tap: assigning `ref R` to `tap R` is how a tap is made, since
+            // there is no operator for it [7.6]. The object is not moved.
+            (None, Typed::Known(v)) if self.types.taps_the_same(id, v) => {}
+            // The other direction is never allowed: a tap does not own, so it cannot
+            // become an owner [7.6].
+            (None, Typed::Known(v)) if self.types.taps_the_same(v, id) => {
+                self.diags.push(
+                    Diagnostic::error(
+                        value,
+                        format!(
+                            "{} cannot be assigned to {}: a `tap` does not own its \
+                             object, so it cannot become an owner [7.6]",
+                            self.types.describe(v),
+                            self.types.describe(id)
+                        ),
+                    )
+                    .note(
+                        target,
+                        "to hand the object over, move the owning reference; to keep \
+                         reaching it without owning it, declare this as a `tap` too"
+                            .to_owned(),
+                    ),
+                );
+            }
             // Neither side is a number: the underlying types must match, and a named
             // type takes its own name or no name at all (A-005).
             (None, Typed::Known(v)) => {
@@ -1254,7 +1281,9 @@ impl Checker<'_, '_> {
             return Typed::Unknown;
         };
         match self.types.kind(self.types.underlying(id)) {
-            TypeKind::Array { element, .. } | TypeKind::RefArray(element) => Typed::Known(*element),
+            TypeKind::Array { element, .. }
+            | TypeKind::RefArray(element)
+            | TypeKind::TapArray(element) => Typed::Known(*element),
             _ => {
                 self.diags.error(
                     span,
@@ -1274,9 +1303,11 @@ impl Checker<'_, '_> {
         let Some(id) = target.id() else {
             return Typed::Unknown;
         };
-        // A `ref R` is followed: `c.value` where `c: ref Cell` reads the record.
+        // A `ref R` is followed: `c.value` where `c: ref Cell` reads the record. A
+        // `tap R` is followed the same way; the difference is ownership, not reach, and
+        // the reach is checked at run time against the generation [7.6].
         let holder = match self.types.kind(self.types.underlying(id)) {
-            TypeKind::Ref(inner) => self.types.underlying(*inner),
+            TypeKind::Ref(inner) | TypeKind::Tap(inner) => self.types.underlying(*inner),
             _ => self.types.underlying(id),
         };
         let TypeKind::Record { module, fields } = self.types.kind(holder) else {
@@ -1579,6 +1610,63 @@ mod tests {
                  var v: view of R;\n  var same: bool;\nbegin\n  \
                  same := a ~ b;\n  same := a ~ nil;\n  same := m ~ m;\n  same := v ~ v;\n\
                  end;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_tap_is_taken_by_assigning_an_owning_reference_to_it() {
+        // There is no operator for making a tap: the declared types say which is meant
+        // [7.6]. This is the repaired `find` of [11], in miniature.
+        assert!(
+            check_one(
+                "type Node is record key: int; left: ref Node; right: ref Node; end;\n\
+                 proc find(root: ref Node, k: int): tap Node\n  var cur: tap Node;\n\
+                 begin\n  cur := root;\n  while not (cur ~ nil) do\n    \
+                 if k < cur.key then\n      cur := cur.left;\n    else\n      \
+                 cur := cur.right;\n    end;\n  end;\n  return nil;\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_tap_cannot_become_an_owner() {
+        let e = check_one(
+            "type Node is record key: int; end;\n\
+             proc start()\n  var owner: ref Node;\n  var t: tap Node;\nbegin\n  \
+             owner := t;\nend;\n",
+        );
+        assert!(
+            e.iter()
+                .any(|m| m.contains("a `tap` does not own its object")),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn a_tap_reaches_fields_elements_and_identity() {
+        // A tap is as capable as a borrow; only ownership differs [7.6].
+        assert!(
+            check_one(
+                "type Node is record key: int; end;\n\
+                 proc start()\n  var t: tap Node;\n  var a: tap array of int;\n  \
+                 var n: int;\n  var same: bool;\nbegin\n  n := t.key;\n  \
+                 n := a[0];\n  same := t ~ nil;\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_byte_is_a_number_that_mixes_with_int() {
+        // [7.3]: `byte` mixes with `int` in arithmetic; the range check is on assignment.
+        assert!(
+            check_one(
+                "proc start()\n  var b: byte;\n  var n: int;\n  \
+                 var buf: ref array of byte;\nbegin\n  b := 255;\n  n := b + 1;\n  \
+                 buf := new(array of byte, 16);\n  b := buf[0];\nend;\n"
             )
             .is_empty()
         );

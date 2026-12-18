@@ -1,5 +1,5 @@
-# name: 10. Resources
-# source: documentation/style_guide.md:175
+# name: 13. Tasks
+# source: documentation/style_guide.md:234
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = compile-ok
-main = Resources.alm
+main = Tasks.alm

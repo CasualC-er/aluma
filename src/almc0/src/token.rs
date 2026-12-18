@@ -2,7 +2,7 @@
 
 use alm_core::Span;
 
-/// The 52 reserved words of [2], in the order the specification lists them.
+/// The 54 reserved words of [2], in the order the specification lists them.
 ///
 /// The list is checked against the specification itself by a test, which reads the
 /// ```keywords block out of `documentation/language_reference.md` and compares it to
@@ -39,7 +39,8 @@ macro_rules! keywords {
 
 keywords! {
     Also => "also", And => "and", Array => "array", Begin => "begin", Bool => "bool",
-    Catch => "catch", Char => "char", Const => "const", Defer => "defer", Div => "div",
+    Byte => "byte", Catch => "catch", Char => "char", Const => "const", Defer => "defer",
+    Div => "div",
     Do => "do", Else => "else", Elsif => "elsif", End => "end", Enum => "enum",
     Exception => "exception", Exit => "exit", False => "false", Fixed => "fixed",
     Generic => "generic", If => "if", Import => "import", Inbox => "inbox", Int => "int",
@@ -47,7 +48,8 @@ keywords! {
     Next => "next", Not => "not", Of => "of", Or => "or", Private => "private",
     Proc => "proc", Publisher => "publisher", Raise => "raise", Record => "record",
     Ref => "ref", Reply => "reply", Return => "return", Rounded => "rounded",
-    Share => "share", Task => "task", Then => "then", True => "true", Try => "try",
+    Share => "share", Tap => "tap", Task => "task", Then => "then", True => "true",
+    Try => "try",
     Type => "type", Var => "var", View => "view", Void => "void", While => "while",
 }
 
@@ -272,7 +274,7 @@ mod tests {
         let want: Vec<&str> = block.split_whitespace().collect();
         let got: Vec<&str> = Keyword::ALL.iter().map(|k| k.text()).collect();
         assert_eq!(got, want, "the keyword table has drifted from [2]");
-        assert_eq!(want.len(), 52, "[2] lists 52 reserved words");
+        assert_eq!(want.len(), 54, "[2] lists 54 reserved words");
     }
 
     #[test]

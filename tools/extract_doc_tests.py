@@ -216,25 +216,44 @@ def is_output_block(block: Block) -> bool:
 #
 # Each of these was found by the compiler rejecting it, which is the harness working:
 # a fragment that cannot compile is not a conformance test, whatever it looks like.
+# Keyed by the block's **first line of code**, not by its line number in the document.
+# A line number is wrong the moment anything above the block is edited, and the failure
+# mode is silent: the exclusion stops matching, the fragment is extracted as a whole
+# program, and the suite fails somewhere that looks unrelated. The ownership rework hit
+# exactly that, three times at once.
 EXCLUDED = {
-    ("documentation/language_reference.md", 114): (
+    ("documentation/language_reference.md", "4. Declarations", "const Size is 100;"): (
         "a schema of the declaration forms, not a program: `params`, `result` and "
         "`block` are placeholders"
     ),
-    ("documentation/language_reference.md", 145): (
+    ("documentation/language_reference.md", "4.2 Shared values", "share Squares: ref array of int is squares(1000);"): (
         "a fragment: the `share` line calls `squares`, which the prose declares, not "
         "the block"
     ),
-    ("documentation/guide.md", 467): (
+    ("documentation/guide.md", "8.1 Parameters", "proc push(head: ref Cell, x: int)"): (
         "a fragment: `push` takes a `ref Cell`, and `Cell` is declared in the prose "
         "around it, not in the block"
     ),
 }
 
 
+def first_code_line(body: str) -> str:
+    """The first non-blank, non-comment line of a block, as EXCLUDED keys it."""
+    for line in body.splitlines():
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#"):
+            return stripped
+    return ""
+
+
+USED_EXCLUSIONS: set[tuple[str, str, str]] = set()
+
+
 def classify(block: Block) -> None:
-    excluded = EXCLUDED.get((block.doc, block.line))
+    key = (block.doc, block.heading, first_code_line(block.body))
+    excluded = EXCLUDED.get(key)
     if excluded:
+        USED_EXCLUSIONS.add(key)
         block.disposition, block.reason = "skipped", excluded
         return
     if block.tag in ("ebnf", "keywords"):
@@ -332,6 +351,14 @@ def main() -> int:
         blocks.extend(read_blocks(d))
     for b in blocks:
         classify(b)
+
+    # An exclusion that matches nothing means a document moved under it. Say so loudly:
+    # the alternative is a fragment quietly becoming a failing test somewhere else.
+    stale = set(EXCLUDED) - USED_EXCLUSIONS
+    if stale:
+        for doc, heading, line in sorted(stale):
+            print(f"stale exclusion: {doc} / {heading} / {line!r} matches no block")
+        raise SystemExit("EXCLUDED is out of date with the documents")
 
     # Which block is the source of which module, as the documents declare it.
     registry: dict[str, Block] = {}

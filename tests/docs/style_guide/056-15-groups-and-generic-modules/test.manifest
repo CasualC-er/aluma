@@ -1,8 +1,8 @@
-# name: 13. Tests
-# source: documentation/style_guide.md:260
+# name: 15. Groups and generic modules
+# source: documentation/style_guide.md:296
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
-main = Tests.alm
+main = GroupsAndGenericModules.alm
 exit = 0
 
 [stdout] ignore

@@ -104,6 +104,7 @@ Any other escape is an error. A literal cannot contain a line break. A character
 | `int` | whole numbers from -9223372036854775808 to 9223372036854775807 |
 | `bool` | `true` and `false` |
 | `char` | one Unicode character, stored as its code point |
+| `byte` | a whole number from 0 to 255, for buffers of bytes |
 | `fixed(p, s)` | exact decimal numbers with at most `p` digits, of which `s` come after the decimal point |
 
 `ord(c)` gives the code of a character, and `chr(n)` gives the character with code `n`. `chr` raises `InvalidCharacter` if `n` is not a valid code point.
@@ -152,8 +153,7 @@ p.x := 3;
 ```
 
 - A reference can be `nil`. Using a field or element through `nil` raises `NilReference`.
-- Assigning a reference copies the reference. Both variables then refer to the same record.
-- A reference can only point to a record or to a run-time array. It cannot point to an `int`, `bool`, `char` or `fixed` value.
+- A reference can only point to a record or to a run-time array. It cannot point to an `int`, `byte`, `bool`, `char` or `fixed` value.
 - A record can contain a reference to its own type. This makes lists and trees:
 
 ```
@@ -164,7 +164,45 @@ type Node is record
 end;
 ```
 
-Objects that nothing refers to any more are freed automatically.
+**A `ref` owns what it points at.** Every object has exactly one owner, and the owner is the field, the array element or the local variable that holds the reference. When the owner goes away, so does the object. There is no collector deciding when; it happens where you can see it.
+
+Because an object has one owner, assigning one `ref` to another **moves** the object, and leaves the old reference `nil`:
+
+```fragment
+var a: ref Point;
+var b: ref Point;
+a := new(Point);
+b := a;            # b now owns the record; a is nil
+```
+
+That is why pushing onto a list reads the way it does:
+
+```fragment
+c := new(Cell);
+c.value := x;
+c.link := l.head;  # the old head moves into the new cell
+l.head := c;       # the new cell moves into the list; c is nil
+```
+
+If you assign to a `ref` that is holding something, the thing it was holding is released first, so `l.head := l.head.link` drops a cell and frees it, right there.
+
+**Parameters do not own.** A `ref` parameter is a *borrow*: the procedure reaches your object for the length of the call and gives it back. Passing an argument never moves it, so `countNodes(tree)` does not empty your variable. What a borrow may not do is outlive the call: you cannot store it in a field, and you cannot return it.
+
+**Taps are for everything else.** A `tap` is a reference that does not own:
+
+```fragment
+var cur: tap Node;
+cur := root;       # takes a tap; root is untouched
+cur := cur.left;   # walks the tree without taking it apart
+```
+
+Assigning a `ref` to a `tap` takes a tap of it; there is no special operator, because the declared types already say which you meant. A tap can be stored in a field, kept in an index, passed around and returned, which is exactly what a borrow cannot do. So a lookup that returns something out of a tree returns a `tap Node`.
+
+A tap does not keep its object alive. If the owner releases the object and you then reach through the tap, you get `StaleTap` — a checked failure, like `NilReference` and `IndexRange`. That is usually the answer you wanted: in a simulation, "the thing I was pointing at is gone" is an event, not a crash.
+
+Taps are also how a structure points back at itself. Owning references cannot form a cycle — a move empties its source, so you can never get two owners of one object, let alone a loop of them — so a parent pointer, a neighbour list or an observer is a `tap`.
+
+One restriction: a tap names a place in one task's heap, so it cannot travel. A message type, a published type or a shared value that contains a tap is rejected by the compiler (sections 11 and 12).
 
 ### 4.5 Strings
 
@@ -172,7 +210,7 @@ Objects that nothing refers to any more are freed automatically.
 
 ### 4.6 Zero values
 
-Everything starts as zero: an `int` is 0, a `bool` is `false`, a `char` has code 0, a `fixed` is 0, a `ref`, `mailbox`, `reply`, `view`, `publisher`, `task`, `File` or `Listener` is `nil`. Records and arrays start with every part zero.
+Everything starts as zero: an `int` is 0, a `byte` is 0, a `bool` is `false`, a `char` has code 0, a `fixed` is 0, a `ref`, `tap`, `mailbox`, `reply`, `view`, `publisher`, `task`, `File` or `Listener` is `nil`. Records and arrays start with every part zero.
 
 ### 4.7 Named types
 
@@ -211,9 +249,12 @@ end;
 
 | Assigning a value of this type | does this |
 |---|---|
-| `int`, `bool`, `char`, `fixed` | copies the value |
+| `int`, `byte`, `bool`, `char`, `fixed` | copies the value |
 | record, fixed-length array | copies all parts |
-| `ref` | copies the reference |
+| `ref` | moves the object, and leaves the source `nil` |
+| `ref` passed as an argument | nothing; the parameter borrows it |
+| `ref` assigned to a `tap` | takes a tap, and leaves the source alone |
+| `tap` | copies the tap; neither one owns |
 
 ## 5. Expressions
 
@@ -559,6 +600,7 @@ end;
 | `IndexRange` | an array position is below 0 or at least the length |
 | `NegativeSize` | a size, count or shift that must not be negative is negative (`new(array of T, n)`, `repeat`, `power`, `shl`, `shr`, `sleep`), or `random(n)` has `n` less than 1 |
 | `NilReference` | a field or element is used through `nil`, or a message is sent to a `nil` mailbox |
+| `StaleTap` | a field or element is used through a `tap` whose object has been released (section 4.4) |
 | `OutOfMemory` | a task's live size would go over the memory limit, or a sent message does not fit in the receiver's limit, or a view's version no longer fits |
 | `StackOverflow` | calls are nested deeper than the depth limit |
 | `DeadTask` | a message is sent to a task that ended in an earlier round; a reply is used a second time; `spawn` is given a link to a task that is closing down or has ended; `awaitChange` is called on a view whose owner has ended and has nothing newer |
@@ -1067,7 +1109,7 @@ A message therefore takes one round to arrive. Two tasks that answer each other 
 
 ### 11.6 Steps and memory
 
-Each task has a step budget for each round and a memory limit. Both are counted in abstract units, not in time or bytes.
+Each task has a step budget for each round and a memory limit. Steps are abstract; a size unit is one 64-bit word. The program as a whole also has limits: `--tasks` caps how many tasks are live at once, and `--total-memory` caps the sum of their live sizes. Those two exist because every other limit is per task, so without them a program that keeps spawning has no bound at all.
 
 **Steps.**
 
@@ -1086,6 +1128,8 @@ Each task has a step budget for each round and a memory limit. Both are counted 
 | `write` | the size units of the string |
 | `readLine` | the size units of the result |
 | each byte read or written | 1 |
+| releasing one object | 1 |
+| reaching a field or element through a `tap` | 1 |
 | whole-number arithmetic, comparisons, indexing | 0 |
 
 The **copy price** of some objects is 1 step for each object and 1 step for each 16 size units, rounded up. A reference into a shared value or a view counts as one unit and is not followed.
@@ -1098,16 +1142,19 @@ An operation is never cut in half. If an operation costs more than the budget th
 
 | Value | Units |
 |---|---|
-| `int`, `bool`, `char`, reference, mailbox, reply, publisher, task, `File`, `Listener` | 1 |
+| `int`, `bool`, `char`, `ref`, `tap`, mailbox, reply, publisher, task, `File`, `Listener` | 1 |
+| `byte` | 1 on its own or as a field; an array of `n` bytes is `n` divided by 8, rounded up |
 | `view` | 1; after its owner has ended, 1 plus the units of its last version |
 | `fixed(p, s)` | one for every 18 digits of `p`, rounded up |
 | record | 1 plus the sum of its fields |
 | fixed-length array of `n` values of `T` | `n` times the size of `T` |
 | `ref array of T` | 1 plus `n` times the size of `T` |
 
-The live size of a task is the total of the units of the distinct objects in its own heap that can still be reached from its variables, counted once each, together with the versions it can reach (section 11.9). A tree node with a key and two children is 4 units. A string of 1000 characters is 1001 units. Shared values are not counted, and a reference to one is 1 unit. Messages waiting in the inbox are counted.
+The live size of a task is the total of the units of the objects it owns, plus the storage of the procedures it is inside, plus the messages waiting in its inbox, plus the versions it can reach (section 11.9). A tree node with a key and two children is 4 units. A string of 1000 characters is 1001 units. Shared values are not counted, and a reference to one is 1 unit.
 
-If an allocation would take the live size over the memory limit, `OutOfMemory` is raised. A task can also get `OutOfMemory` at a round boundary, when a message arrives that does not fit, or when the owner of a view ends and the last version is more than the task can hold. It is then raised the next time the task returns from `sync` or `await`.
+Nothing has to go looking for that number. Because every object has one owner (section 4.4), the live size is a running count: making an object adds its units, releasing one takes them away, entering a procedure adds its variables and leaving takes them away. Every one of those points is somewhere you can put your finger on in the program text, which is why two compilers agree about exactly which operation raises `OutOfMemory`.
+
+If an allocation, or entering a procedure, would take the live size over the memory limit, `OutOfMemory` is raised. A task can also get `OutOfMemory` at a round boundary, when a message arrives that does not fit, when the owner of a view ends and the last version is more than the task can hold, or when the program is over `--tasks` or `--total-memory`. It is then raised the next time the task returns from `sync` or `await`.
 
 ### 11.7 Handles and links
 
