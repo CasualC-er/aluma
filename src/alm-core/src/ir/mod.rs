@@ -568,12 +568,37 @@ pub enum Instr {
         src: Place,
         site: Site,
     },
-    /// `fixed` arithmetic, charged by limb count [8.4].
+    /// Exact `fixed` arithmetic, charged by limb count [8.4].
+    ///
+    /// Add, subtract and multiply only. [7.4] makes all three exact — "addition and
+    /// subtraction are exact, with the larger of the two scales", "multiplication is
+    /// exact, and the scales add" — so none of them can lose a digit, none is a rounding
+    /// step, and none needs a target scale. Division is [`Instr::DecDiv`], which is a
+    /// different instruction for exactly those reasons.
     Dec {
         op: DecOp,
         dst: Place,
         left: Place,
         right: Place,
+        site: Site,
+    },
+    /// `fixed` division: the quotient at `scale`, which **is** a rounding step [7.4].
+    ///
+    /// The only inexact decimal operation, and the only one that can raise
+    /// `LostPrecision`. `scale` is carried rather than derived from the operands because
+    /// it is not always their sum: under single rounding [7.4] a division that is the
+    /// whole right-hand side of a `rounded` assignment is "rounded once, to the smaller
+    /// of its own scale and the destination's scale, so the assignment loses nothing
+    /// more", and nothing in the operands says which case this is.
+    ///
+    /// `rounded` says the statement said `rounded`, so digits are rounded half away from
+    /// zero instead of raising.
+    DecDiv {
+        dst: Place,
+        left: Place,
+        right: Place,
+        scale: u32,
+        rounded: bool,
         site: Site,
     },
     DecNeg {
@@ -724,7 +749,6 @@ pub enum DecOp {
     Add,
     Sub,
     Mul,
-    Div,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1125,6 +1149,21 @@ fn instr_text(i: &Instr) -> String {
             place_text(*right),
             site.0
         ),
+        Instr::DecDiv {
+            dst,
+            left,
+            right,
+            scale,
+            rounded,
+            site,
+        } => format!(
+            "ddiv {} {} {} scale={scale}{} @{}",
+            place_text(*dst),
+            place_text(*left),
+            place_text(*right),
+            if *rounded { " rounded" } else { "" },
+            site.0
+        ),
         Instr::DecNeg { dst, src } => format!("dneg {} {}", place_text(*dst), place_text(*src)),
         Instr::Rescale {
             dst,
@@ -1134,7 +1173,7 @@ fn instr_text(i: &Instr) -> String {
             rounded,
             site,
         } => format!(
-            "rescale {} {} {scale} {} {} @{}",
+            "rescale {} {} scale={scale} {} {} @{}",
             place_text(*dst),
             place_text(*src),
             mode.map_or("-", RoundMode::name),
@@ -1251,7 +1290,6 @@ const fn dec_op_text(op: DecOp) -> &'static str {
         DecOp::Add => "dadd",
         DecOp::Sub => "dsub",
         DecOp::Mul => "dmul",
-        DecOp::Div => "ddiv",
     }
 }
 

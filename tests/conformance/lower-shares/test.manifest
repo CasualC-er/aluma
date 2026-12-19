@@ -1,0 +1,4 @@
+# name: Shares and constants, read from their own module and from another
+# source: documentation/language_reference.md:4.2
+mode = compile-ok
+main = Reader.alm

@@ -1,0 +1,4 @@
+# name: rounding steps, single rounding, and the assignment's own rescale [7.4]
+# source: documentation/language_reference.md:7.4
+mode = compile-ok
+main = Round.alm

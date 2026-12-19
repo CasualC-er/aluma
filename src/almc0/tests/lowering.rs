@@ -308,3 +308,153 @@ fn byte_narrowing_is_checked_and_a_call_result_takes_selectors() {
         "a result that owns nothing is not released:\n{start}"
     );
 }
+
+/// The rounding rules of [7.4].
+///
+/// Four decisions that a compiling program would not reveal: where the scale of a
+/// quotient comes from, when single rounding suppresses the assignment's own rescale,
+/// that an intermediate carries its own scale rather than the destination's, and that a
+/// literal does too.
+#[test]
+fn rounding_steps_round_where_seven_four_says() {
+    let root = repo_root();
+    let ir = emit(&root, "lower-rounding", "Round.alm");
+    let start = ir
+        .split("proc Round::start")
+        .nth(1)
+        .expect("start is in the IR");
+    let body: Vec<&str> = start.lines().map(str::trim).collect();
+    let after = |needle: &str, n: usize| -> Vec<String> {
+        let at = body
+            .iter()
+            .position(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("`{needle}` is not in:\n{start}"));
+        body[at..(at + n).min(body.len())]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect()
+    };
+
+    // "Division `/` gives the quotient at the sum of the two scales": 2 + 2 = 4, and the
+    // destination is scale 4, so nothing is rescaled afterwards.
+    let exact = after("ddiv s6", 2);
+    assert!(exact[0].contains("scale=4"), "{exact:?}");
+    assert!(
+        !exact[0].contains("rounded") && exact[1].starts_with("copy"),
+        "an exact division needs no rescale after it: {exact:?}"
+    );
+
+    // Single rounding, the whole point of the rule: one division, rounded once "to the
+    // smaller of its own scale and the destination's scale, so the assignment loses
+    // nothing more". Scale 2, not 4, and no rescale follows — a second rescale here
+    // would be the second rounding the rule exists to prevent.
+    let single = after("ddiv s7", 2);
+    assert!(
+        single[0].contains("scale=2") && single[0].contains("rounded"),
+        "{single:?}"
+    );
+    assert!(
+        single[1].starts_with("copy"),
+        "single rounding emits no rescale: {single:?}"
+    );
+
+    // And when the destination is as wide as the quotient, the smaller of the two is the
+    // quotient's own scale, so the same rule leaves it at 4.
+    assert!(after("ddiv s8", 1)[0].contains("scale=4"));
+
+    // Not a single step: the division rounds at its own scale and the assignment rounds
+    // again. [7.4] says that "can differ from rounding once", which is why the compiler
+    // warns rather than quietly folding them.
+    let twice = after("ddiv s9", 6);
+    assert!(twice[0].contains("scale=4"), "{twice:?}");
+    assert!(
+        twice.iter().any(|l| l.starts_with("dadd")),
+        "the add is between the two roundings: {twice:?}"
+    );
+    assert!(
+        twice
+            .iter()
+            .any(|l| l.contains("rescale") && l.contains("scale=2") && l.contains("rounded")),
+        "the assignment rounds again, at the destination's scale: {twice:?}"
+    );
+
+    // "The same rule applies when a `fixed` is assigned to an `int`" [7.4].
+    assert!(
+        body.iter()
+            .any(|l| l.contains("rescale") && l.contains("scale=0") && l.contains("rounded")),
+        "a `fixed` into an `int` rescales to 0:\n{start}"
+    );
+
+    // "Addition and subtraction are exact, with the larger of the two scales": both
+    // operands are scale 2 here, so the result is, and nothing is rescaled.
+    let add = after("dadd s14", 2);
+    assert!(
+        add[1].starts_with("copy"),
+        "an exact add needs no rescale: {add:?}"
+    );
+
+    // A literal keeps its own scale. `1v005` into a `fixed(7,2)` has a third fractional
+    // digit, and the assignment is where it is checked — typed at the destination's
+    // scale it would vanish with neither a `LostPrecision` nor a rounding.
+    assert!(
+        body.iter()
+            .any(|l| l.contains("rescale") && l.contains("scale=2") && l.contains("rounded")),
+        "the literal is rescaled at the assignment:\n{start}"
+    );
+    // `1v0` widens to scale 2 and loses nothing, so its rescale is not a rounding one.
+    assert!(
+        body.iter()
+            .any(|l| l.contains("rescale") && l.contains("scale=2") && l.contains("exact")),
+        "a widening rescale is exact:\n{start}"
+    );
+}
+
+/// A `share` is read by index, and a constant never reaches a place at all.
+///
+/// Both are [4.2]'s and [4.1]'s, and both are decisions a second compiler has to repeat
+/// exactly: the index is the share's position in its module's declaration order, which
+/// is the order the shares are built in, and nothing else in the artifact records it.
+#[test]
+fn a_share_is_read_by_its_index_and_a_constant_is_folded() {
+    let root = repo_root();
+    let ir = emit(&root, "lower-shares", "Reader.alm");
+    let start = ir
+        .split("proc Reader::start")
+        .nth(1)
+        .expect("start is in the IR");
+
+    // `First` is declared before `Second`, so it is index 0 and `Second` is index 1.
+    // A compiler that interned the names instead would still verify and still round
+    // trip; it would simply read the wrong shared value.
+    assert!(
+        start.contains("shared Tables 0"),
+        "`Tables::First` is the first share declared, so it is index 0:\n{start}"
+    );
+    assert!(
+        start.contains("shared Tables 1"),
+        "`Tables::Second` is the second, so it is index 1:\n{start}"
+    );
+
+    // A constant is a value, not a place [4.1], so no `shared` and no `field` for it:
+    // `Tables::Size` is a `load` of a constant, and the constant table holds 8.
+    assert!(
+        ir.contains("int 8"),
+        "`Tables::Size` is folded into the constant table:\n{ir}"
+    );
+    assert!(
+        ir.contains("fixed 125 scale 2"),
+        "`Tables::Rate` is folded with its own scale, not the destination's:\n{ir}"
+    );
+
+    // The module's own share, read without qualification, is the same instruction. The
+    // bare name reaches it only because no slot has it, which is the scope order of
+    // [4.1]: a local hides a share, a share does not hide a local.
+    let own = ir
+        .split("proc Tables::own")
+        .nth(1)
+        .expect("own is in the IR");
+    assert!(
+        own.contains("shared Tables 1"),
+        "`Second` inside `Tables` is the same share as `Tables::Second`:\n{own}"
+    );
+}

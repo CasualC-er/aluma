@@ -60,7 +60,9 @@ pub fn lower(
         constants: ir::Constants::default(),
         translated: BTreeMap::new(),
         record_names: record_names(types),
+        shares: share_names(loaded),
         declared_exceptions: declared_exceptions(loaded),
+        at: first_span(loaded),
         failed: false,
     };
     // Every record first, declared before any is defined: a record that holds a
@@ -73,8 +75,9 @@ pub fn lower(
         let Some(program) = &m.program else { continue };
         let mut procedures = Vec::new();
         let mut exceptions = Vec::new();
-        let shares = Vec::new();
+        let mut shares = Vec::new();
         for decl in &program.decls {
+            l.at = decl.span;
             match &decl.kind {
                 DeclKind::Proc { .. } => {
                     if let Some(p) = l.procedure(&m.name, decl) {
@@ -82,8 +85,10 @@ pub fn lower(
                     }
                 }
                 DeclKind::Exception { name, .. } => exceptions.push(name.text.clone()),
-                DeclKind::Share { name, .. } => {
-                    l.not_yet(decl.span, &format!("the `share` value `{}`", name.text));
+                DeclKind::Share { name, ty, value } => {
+                    if let Some(share) = l.share(&m.name, name, ty, value) {
+                        shares.push(share);
+                    }
                 }
                 _ => {}
             }
@@ -111,6 +116,40 @@ pub fn lower(
 /// `almc0` keeps a record's name on the `Named` that declares it, while the IR keeps it
 /// on the record itself, because the IR identifies a record by `module::name` so that it
 /// can refer to itself (`ir.md` §8.1). This recovers the pairing.
+/// A span to fall back on before any declaration has been reached: the main module's
+/// first declaration, which exists because [4.1] requires `start`.
+fn first_span(loaded: &Loaded) -> Span {
+    loaded.modules[loaded.main]
+        .program
+        .as_ref()
+        .and_then(|p| p.decls.first())
+        .map(|d| d.span)
+        .unwrap_or_else(|| Span::new(alm_core::span::SourceId(0), 0, 0))
+}
+
+/// Each module's `share` names, in declaration order.
+///
+/// `shared m k` names a share by *index*, and the index is its position in the order
+/// [4.2] builds them in — "a module's own shared values are built from the top down".
+/// Carrying the names lets a read be turned into that index without a second traversal,
+/// and keeps the index a function of the source text (ADR-008).
+fn share_names(loaded: &Loaded) -> BTreeMap<String, Vec<String>> {
+    let mut out = BTreeMap::new();
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        let names: Vec<String> = program
+            .decls
+            .iter()
+            .filter_map(|d| match &d.kind {
+                DeclKind::Share { name, .. } => Some(name.text.clone()),
+                _ => None,
+            })
+            .collect();
+        out.insert(m.name.clone(), names);
+    }
+    out
+}
+
 fn record_names(types: &Types) -> BTreeMap<TypeId, (String, String)> {
     let mut out = BTreeMap::new();
     for i in 0..types.len() {
@@ -153,8 +192,14 @@ struct Lowering<'a, 'd> {
     /// `almc0` type id to IR type id.
     translated: BTreeMap<TypeId, ir::TypeId>,
     record_names: BTreeMap<TypeId, (String, String)>,
+    /// Each module's `share` names in declaration order, which is the order they are
+    /// built in [4.2] and therefore the index `shared m k` names.
+    shares: BTreeMap<String, Vec<String>>,
     /// `(module, name)` of every exception the program declares [4.1].
     declared_exceptions: std::collections::BTreeSet<(String, String)>,
+    /// The declaration being lowered, for the two refusals that have no span of their
+    /// own: a type is interned by id, and an id carries no position.
+    at: Span,
     failed: bool,
 }
 
@@ -181,6 +226,19 @@ impl Lowering<'_, '_> {
     /// must say *something*, because a lowering that gives up in silence produces a
     /// short artifact that still verifies, still serializes and still equals itself — so
     /// nothing downstream can notice.
+    /// Refuse, where there is no span to point at.
+    ///
+    /// A type is interned by id, and an id carries no position, so the two cases that
+    /// can only be noticed here have nowhere to point. Reported all the same: a silent
+    /// `failed` is a compiler that exits 0 having written nothing, which is the one
+    /// outcome a lowering gate cannot distinguish from success.
+    fn gave_up_without_a_span(&mut self, what: &str) {
+        self.failed = true;
+        let at = self.at;
+        self.diags
+            .error(at, format!("almc0 could not lower this: {what}"));
+    }
+
     fn gave_up(&mut self, at: Span, what: &str) {
         self.failed = true;
         self.diags
@@ -290,8 +348,16 @@ impl Lowering<'_, '_> {
             // A type parameter is opaque only *inside* a generic module [4.4]; by
             // lowering every instance has been substituted, so one reaching here is a
             // gap in the instance table rather than a program error.
-            TypeKind::Parameter { .. } | TypeKind::Error => {
-                self.failed = true;
+            TypeKind::Parameter { ref name, .. } => {
+                self.gave_up_without_a_span(&format!(
+                    "the type parameter `{name}` reached lowering, so the instance table                      has a gap in it [4.4]"
+                ));
+                ir::IrType::Int
+            }
+            TypeKind::Error => {
+                self.gave_up_without_a_span(
+                    "a type the checker could not work out reached lowering",
+                );
                 ir::IrType::Int
             }
         };
@@ -405,6 +471,16 @@ struct Body<'a, 'b, 'd> {
     defers: u32,
     /// Whether the statement being lowered is inside a handler, for a bare `raise` [5.1].
     in_handler: usize,
+    /// Whether the statement being lowered said `rounded` [7.4].
+    ///
+    /// A property of the statement that every rounding step inside it reads: "without
+    /// `rounded`, losing a non-zero digit at any of them raises `LostPrecision`. With
+    /// `rounded`, each rounds half away from zero."
+    rounded: bool,
+    /// The destination's scale, when the right-hand side is the **single** rounding step
+    /// of a `rounded` assignment [7.4] and must therefore round once, "to the smaller of
+    /// its own scale and the destination's scale, so the assignment loses nothing more".
+    single_scale: Option<u32>,
     /// Owning temporaries created while lowering the statement in progress (A-011).
     ///
     /// A stack, because one expression nests inside another; `temps_mark` records where
@@ -494,6 +570,8 @@ impl Lowering<'_, '_> {
             regions: Vec::new(),
             defers: 0,
             in_handler: 0,
+            rounded: false,
+            single_scale: None,
             owning_temps: Vec::new(),
         };
         // "entering a user-defined procedure | 1" [8.4].
@@ -529,6 +607,101 @@ impl Lowering<'_, '_> {
             regions,
             defers,
             sites,
+        })
+    }
+}
+
+impl Lowering<'_, '_> {
+    /// Lower one `share` declaration [4.2].
+    ///
+    /// The initializer becomes a procedure with no parameters whose result is the value,
+    /// because that is what it is: "each initializer runs in a pseudo-task of its own,
+    /// numbered 0, with a private heap. Its result is then copied into the shared region
+    /// the way a message is copied." The copying and the marking are `almrt`'s; what
+    /// lowering owes is a body that computes the value and returns it.
+    ///
+    /// It is a procedure and not a block of the program's entry because [7.5] needs a
+    /// name for the report — "(initialization of Module::Name)" — and because the step
+    /// budget, the memory limit and the shared-region limit all apply to it separately.
+    fn share(
+        &mut self,
+        module: &str,
+        name: &crate::ast::Ident,
+        ty: &crate::ast::Type,
+        value: &Expr,
+    ) -> Option<ir::Share> {
+        let Some(id) = self.written(module, ty) else {
+            self.gave_up(
+                name.span,
+                "the type of this `share` is not in the type graph",
+            );
+            return None;
+        };
+        let ty = self.ty(id);
+        let mut b = Body {
+            low: self,
+            module: module.to_owned(),
+            // Not a procedure name a call could reach: [4.2] makes a share a value, not
+            // a procedure, and the report prints this form rather than a qualified name.
+            name: format!("(initialization of {module}::{})", name.text),
+            slots: Vec::new(),
+            params: 0,
+            result: Some(ty),
+            named: BTreeMap::new(),
+            places: 0,
+            place_types: BTreeMap::new(),
+            blocks: Vec::new(),
+            current: Vec::new(),
+            label: ir::Label(0),
+            next_label: 1,
+            sites: Vec::new(),
+            site_index: BTreeMap::new(),
+            loops: Vec::new(),
+            regions: Vec::new(),
+            defers: 0,
+            in_handler: 0,
+            rounded: false,
+            single_scale: None,
+            owning_temps: Vec::new(),
+        };
+        // An initializer is entered like any procedure, and [8.4] charges that: it runs
+        // under the step budget, so the entry it is charged for has to be the same one.
+        b.charge(steps::Event::ProcedureEntry);
+        let returned = Stmt {
+            kind: StmtKind::Return(Some(value.clone())),
+            span: value.span,
+        };
+        b.stmt(&returned);
+        b.finish();
+        if b.low.failed {
+            return None;
+        }
+        let Body {
+            module: m,
+            name: n,
+            slots,
+            places,
+            blocks,
+            sites,
+            regions,
+            defers,
+            ..
+        } = b;
+        Some(ir::Share {
+            name: name.text.clone(),
+            ty,
+            init: ir::Procedure {
+                module: m,
+                name: n,
+                slots,
+                params: 0,
+                result: Some(ty),
+                places,
+                blocks,
+                regions,
+                defers,
+                sites,
+            },
         })
     }
 }
@@ -711,7 +884,7 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    fn assign(&mut self, s: &Stmt, target: &Designator, value: &Expr, rounded: bool) {
+    fn assign(&mut self, _s: &Stmt, target: &Designator, value: &Expr, rounded: bool) {
         self.charge(steps::Event::Statement);
         // [6]: strict left to right, "incl. target index expressions before the
         // right-hand side". The target's own index expressions are therefore evaluated
@@ -728,17 +901,42 @@ impl Body<'_, '_, '_> {
             None,
         );
         let computed = self.computed_as(want);
-        let Some(from) = self.value(value, computed) else {
+        // [7.4]: `rounded` belongs to the statement, and every rounding step inside the
+        // right-hand side reads it. Single rounding needs the destination's scale as
+        // well, so that the one step rounds to "the smaller of its own scale and the
+        // destination's scale".
+        self.rounded = rounded;
+        self.single_scale = if rounded && self.is_single_step(value) {
+            want.and_then(|w| self.scale_of(w))
+        } else {
+            None
+        };
+        let from = self.value(value, computed);
+        let single = self.single_scale.is_some();
+        self.single_scale = None;
+        let Some(from) = from else {
+            self.rounded = false;
             self.low.failed = true;
             return;
         };
-        if rounded {
-            // The rounding itself is part of the right-hand side's lowering [7.4]; this
-            // slice does not emit it yet, and silently dropping it would change answers.
-            self.low.not_yet(s.span, "`rounded` on an assignment");
-            return;
-        }
-        self.store(place, from, want, value.span);
+        // Under single rounding the step has already rounded to the destination's scale,
+        // so the assignment "loses nothing more" and emits no rescale of its own. That is
+        // not an optimization: a second rescale here would be a second rounding, which is
+        // exactly what the rule exists to prevent.
+        // `self.rounded` is still set here on purpose: the assignment's own rescale is
+        // one of [7.4]'s rounding steps, and "with `rounded`, each rounds half away from
+        // zero". Cleared only once the statement is over.
+        self.store_scaled(place, from, want, value.span, !single);
+        self.rounded = false;
+    }
+
+    /// Is the whole right-hand side a single rounding step [7.4]?
+    ///
+    /// Read from the checker's record rather than recomputed: deciding it needs to know
+    /// whether `divide` names the library's or the module's own [4.1], which is a scope
+    /// question lowering cannot answer and the checker already has.
+    fn is_single_step(&self, e: &Expr) -> bool {
+        self.low.facts.single_rounding.contains(&e.span)
     }
 
     /// Write a value into a place, choosing between a copy, a move and taking a tap.
@@ -747,9 +945,47 @@ impl Body<'_, '_, '_> {
     /// arrays copies the value. Assignment of an owning `ref` **moves** the object and
     /// leaves the source `nil`. Assignment of a `tap` copies the tap."
     fn store(&mut self, place: ir::Place, from: ir::Place, want: Option<ir::TypeId>, at: Span) {
+        self.store_scaled(place, from, want, at, true);
+    }
+
+    /// `store`, with the choice of whether the assignment's own rescale is due.
+    ///
+    /// It is not, and only, when the right-hand side was the single rounding step of a
+    /// `rounded` assignment and has already rounded to this place's scale [7.4].
+    fn store_scaled(
+        &mut self,
+        place: ir::Place,
+        from: ir::Place,
+        want: Option<ir::TypeId>,
+        at: Span,
+        rescale: bool,
+    ) {
         let Some(ty) = want else {
             self.low.failed = true;
             return;
+        };
+        // "**Assignment is where precision is checked.** Too many integer digits raises
+        // `Overflow`. If non-zero fractional digits would be lost, `LostPrecision` is
+        // raised, unless the statement says `rounded`" [7.4]. Emitted only where the
+        // scales differ: at an equal scale there is nothing to round and no digit to
+        // lose, so a rescale would be a charge and a check for no event.
+        let from = if rescale
+            && let (Some(into), Some(have)) = (self.scale_of(ty), self.place_scale(from))
+            && into != have
+        {
+            let site = self.site(at);
+            let tmp = self.temp(ty);
+            self.push(ir::Instr::Rescale {
+                dst: tmp,
+                src: from,
+                scale: into,
+                mode: None,
+                rounded: self.rounded,
+                site,
+            });
+            tmp
+        } else {
+            from
         };
         let site = self.site(at);
         let owns = self.low.ir_types.owns_references(ty);
@@ -901,6 +1137,43 @@ impl Body<'_, '_, '_> {
         self.push(ir::Instr::Charge { steps, event });
     }
 
+    /// The scale a value of this type carries [7.4].
+    ///
+    /// `None` for anything that is not a number: there is no rescaling to do, and the
+    /// caller must not invent a scale for it.
+    fn scale_of(&self, ty: ir::TypeId) -> Option<u32> {
+        match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
+            ir::IrType::Fixed { scale, .. } => Some(*scale),
+            // "An `int` acts as a `fixed` of scale 0 when mixed with fixed values", and
+            // "the same rule applies when a `fixed` is assigned to an `int`" [7.4].
+            ir::IrType::Int => Some(0),
+            _ => None,
+        }
+    }
+
+    /// `ty` with its scale replaced, keeping its precision.
+    ///
+    /// The type a temporary needs when it holds an intermediate: [7.4] gives
+    /// intermediates no declared precision, so the precision the checker computed for
+    /// the expression is the one to keep, while the scale is the arithmetic's.
+    fn rescaled(&mut self, ty: ir::TypeId, scale: Option<u32>) -> ir::TypeId {
+        let Some(scale) = scale else { return ty };
+        match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
+            ir::IrType::Fixed { precision, .. } => {
+                let precision = (*precision).max(scale);
+                self.low
+                    .ir_types
+                    .intern(ir::IrType::Fixed { precision, scale })
+            }
+            _ => ty,
+        }
+    }
+
+    /// The scale of whatever a place holds, when lowering knows its type.
+    fn place_scale(&self, place: ir::Place) -> Option<u32> {
+        self.scale_of(self.type_of_place(place)?)
+    }
+
     /// Charge a copy price the program text fixes.
     ///
     /// Only for a row [8.4] prices by a graph, where lowering can see the whole graph:
@@ -984,19 +1257,80 @@ impl Body<'_, '_, '_> {
     /// Selectors are walked left to right, which is also the order [6] requires their
     /// index expressions to be evaluated in.
     fn place_of(&mut self, d: &Designator) -> Option<ir::Place> {
-        if d.base.module.is_some() {
-            // A qualified name is a constant, an exception or a `share` [4.1]; a `share`
-            // read is `Instr::Shared`, which arrives with `share` lowering.
-            self.low.not_yet(d.span, "a qualified name as a designator");
+        // A local shadows nothing a qualified name can reach, and [4.1] lets a module's
+        // own declaration hide an imported one, so the order here is the scope order:
+        // slot, then this module's shares and constants, then the named module's.
+        let module = d.base.module.as_ref().map(|m| m.text.as_str());
+        if module.is_none()
+            && let Some(slot) = self.named.get(&d.base.name.text).copied()
+        {
+            return self.walk_selectors(
+                ir::Place::Slot(slot),
+                self.slots[slot as usize].ty,
+                &d.selectors,
+                d.span,
+            );
+        }
+        let owner = module.unwrap_or(&self.module).to_owned();
+        if let Some(place) = self.shared(&owner, d) {
+            return Some(place);
+        }
+        self.low.gave_up(
+            d.span,
+            &format!(
+                "`{}` is not a slot, a share or a constant",
+                d.base.name.text
+            ),
+        );
+        None
+    }
+
+    /// Intern the constant `d` names, if it names one [4.1].
+    ///
+    /// A local hides it, and a selector on it is already rejected by the checker, so a
+    /// bare name reaches a constant only when no slot has it.
+    fn const_of(&mut self, d: &Designator) -> Option<ir::ConstId> {
+        if !d.selectors.is_empty() {
             return None;
         }
-        let slot = *self.named.get(&d.base.name.text)?;
-        self.walk_selectors(
-            ir::Place::Slot(slot),
-            self.slots[slot as usize].ty,
-            &d.selectors,
-            d.span,
-        )
+        if d.base.module.is_none() && self.named.contains_key(&d.base.name.text) {
+            return None;
+        }
+        let owner = match &d.base.module {
+            Some(m) => m.text.clone(),
+            None => self.module.clone(),
+        };
+        let value = self.low.consts.get(&owner, &d.base.name.text)?.clone();
+        Some(self.low.constants.intern(match value {
+            crate::consts::ConstValue::Int(v) => ir::Constant::Int(v),
+            crate::consts::ConstValue::Bool(b) => ir::Constant::Bool(b),
+            crate::consts::ConstValue::Char(c) => ir::Constant::Char(c),
+            crate::consts::ConstValue::Fixed(d) => ir::Constant::Fixed {
+                negative: d.is_negative(),
+                digits: trim_zeros(&d.unscaled_digits()),
+                scale: d.scale(),
+            },
+        }))
+    }
+
+    /// Read module `owner`'s `share` named by `d`, if it has one [4.2].
+    fn shared(&mut self, owner: &str, d: &Designator) -> Option<ir::Place> {
+        let index = self
+            .low
+            .shares
+            .get(owner)?
+            .iter()
+            .position(|n| *n == d.base.name.text)? as u32;
+        let ty = self.low.facts.sigs.share(owner, &d.base.name.text)??;
+        let ty = self.low.ty(ty);
+        let dst = self.fresh_place();
+        self.push(ir::Instr::Shared {
+            dst,
+            module: owner.to_owned(),
+            index,
+        });
+        self.place_types.insert(dst, ty);
+        self.walk_selectors(ir::Place::Computed(dst), ty, &d.selectors, d.span)
     }
 
     /// Follow a chain of selectors from a place of known type.
@@ -1114,11 +1448,28 @@ impl Body<'_, '_, '_> {
     fn value(&mut self, e: &Expr, want: Option<ir::TypeId>) -> Option<ir::Place> {
         match &e.kind {
             ExprKind::Paren(inner) => self.value(inner, want),
-            ExprKind::Designator(d) => self.place_of(d),
+            ExprKind::Designator(d) => {
+                // A constant is a value, not a place: [4.1] makes it "a name for a value
+                // fixed at compile time", so it has no storage to alias. It is checked
+                // before the designator so that a qualified constant needs no place.
+                if let Some(k) = self.const_of(d) {
+                    let ty = self.low.expr_ty(e, want);
+                    return self.constant(k, ty);
+                }
+                self.place_of(d)
+            }
             ExprKind::Int { value } => {
                 let k = self.low.constants.intern(ir::Constant::Int(*value));
                 let ty = match want {
-                    Some(t) => Some(t),
+                    // "An `int` acts as a `fixed` of scale 0 when mixed with fixed
+                    // values" [7.4] — so where a `fixed` is wanted the literal is still
+                    // scale 0, and the assignment's rescale fills in the zeros. Typing it
+                    // at the destination's scale instead would claim digits the literal
+                    // does not have.
+                    Some(t) => {
+                        let scale = self.scale_of(t).map(|_| 0);
+                        Some(self.rescaled(t, scale))
+                    }
                     None => Some(self.low.ir_types.intern(ir::IrType::Int)),
                 };
                 self.constant(k, ty)
@@ -1139,7 +1490,14 @@ impl Body<'_, '_, '_> {
                     digits: trim_zeros(digits),
                     scale: *scale,
                 });
-                let ty = self.low.expr_ty(e, want);
+                // The literal's **own** scale, not the destination's. `1v005` written
+                // into a `fixed(7,2)` has three fractional digits and the assignment is
+                // where the third is checked [7.4]: typed at the destination's scale the
+                // digit would vanish with neither a `LostPrecision` nor a rounding.
+                let ty = self
+                    .low
+                    .expr_ty(e, want)
+                    .map(|t| self.rescaled(t, Some(*scale)));
                 self.constant(k, ty)
             }
             ExprKind::Nil => {
@@ -1323,28 +1681,54 @@ impl Body<'_, '_, '_> {
         }
 
         let ty = self.low.expr_ty(e, want)?;
-        let l = self.value(left, Some(ty))?;
-        let r = self.value(right, Some(ty))?;
-        let out = self.temp(ty);
+        // A decimal operand carries its **own** scale, which the result's type does not
+        // give: [7.4] makes the scales of a product add and those of a quotient add, so
+        // typing both operands at the result's type would make a literal operand arrive
+        // with the wrong scale and the arithmetic below wrong.
+        let (lw, rw) = if self.low.ir_types.is_decimal(ty) {
+            (
+                self.low.expr_ty(left, Some(ty)),
+                self.low.expr_ty(right, Some(ty)),
+            )
+        } else {
+            (Some(ty), Some(ty))
+        };
+        let l = self.value(left, lw)?;
+        let r = self.value(right, rw)?;
         let site = self.site(e.span);
         if self.low.ir_types.is_decimal(ty) {
+            if op == BinOp::Divide {
+                return self.divide(l, r, ty, site);
+            }
             let dec = match op {
                 BinOp::Add => ir::DecOp::Add,
                 BinOp::Subtract => ir::DecOp::Sub,
                 BinOp::Multiply => ir::DecOp::Mul,
-                BinOp::Divide => ir::DecOp::Div,
                 // `div` and `mod` are integer-only [7.3]; the checker rejects them here.
                 _ => {
                     self.low.failed = true;
                     return None;
                 }
             };
+            // "Intermediate results of `+`, `-` and `*` are exact however many digits
+            // they need" [7.4], so the result carries its own scale and not the
+            // destination's: addition and subtraction take "the larger of the two
+            // scales", and for multiplication "the scales add". Typing it at the
+            // destination's scale instead would hide the rescale the assignment owes,
+            // and with it the `LostPrecision` the assignment is where to check.
+            let exact = match (self.place_scale(l), self.place_scale(r)) {
+                (Some(a), Some(b)) if dec == ir::DecOp::Mul => Some(a.saturating_add(b)),
+                (Some(a), Some(b)) => Some(a.max(b)),
+                _ => None,
+            };
+            let exact_ty = self.rescaled(ty, exact);
+            let out = self.temp(exact_ty);
             // [8.4]: an add or subtract costs the larger operand's limb count, a
-            // multiply or divide the product. Neither is known until it runs, because an
+            // multiply the product. Neither is known until it runs, because an
             // intermediate has no declared precision [7.4].
             let event = match dec {
                 ir::DecOp::Add | ir::DecOp::Sub => steps::Event::FixedAddSub,
-                ir::DecOp::Mul | ir::DecOp::Div => steps::Event::FixedMulDiv,
+                ir::DecOp::Mul => steps::Event::FixedMulDiv,
             };
             self.charge_dyn(event, l);
             self.push(ir::Instr::Dec {
@@ -1354,7 +1738,10 @@ impl Body<'_, '_, '_> {
                 right: r,
                 site,
             });
-        } else {
+            return Some(out);
+        }
+        {
+            let out = self.temp(ty);
             let int = match op {
                 BinOp::Add => ir::IntOp::Add,
                 BinOp::Subtract => ir::IntOp::Sub,
@@ -1374,7 +1761,43 @@ impl Body<'_, '_, '_> {
                 right: r,
                 site,
             });
+            Some(out)
         }
+    }
+
+    /// `a / b`: the quotient at a scale [7.4] fixes, and a rounding step.
+    ///
+    /// "Division `/` gives the quotient at the sum of the two scales, as multiplication
+    /// does... If the quotient is not exact at that scale, non-zero digits are lost, and
+    /// this is a rounding step." Under single rounding the scale is instead the smaller
+    /// of that sum and the destination's, so the assignment that follows loses nothing
+    /// more — which is the whole of [7.4]'s "single rounding" rule, and the reason the
+    /// scale is on the instruction rather than derived from the operands.
+    fn divide(
+        &mut self,
+        l: ir::Place,
+        r: ir::Place,
+        ty: ir::TypeId,
+        site: ir::Site,
+    ) -> Option<ir::Place> {
+        let sum = self.place_scale(l)?.saturating_add(self.place_scale(r)?);
+        let scale = match self.single_scale {
+            Some(destination) => sum.min(destination),
+            None => sum,
+        };
+        // The result's type carries the scale the quotient actually has, so that a
+        // following rescale can tell whether there is anything to do.
+        let quotient = self.rescaled(ty, Some(scale));
+        let out = self.temp(quotient);
+        self.charge_dyn(steps::Event::FixedMulDiv, l);
+        self.push(ir::Instr::DecDiv {
+            dst: out,
+            left: l,
+            right: r,
+            scale,
+            rounded: self.rounded,
+            site,
+        });
         Some(out)
     }
 

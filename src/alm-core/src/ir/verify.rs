@@ -1101,6 +1101,7 @@ fn site_of(i: &Instr) -> Option<super::Site> {
         | Instr::Int { site, .. }
         | Instr::IntNeg { site, .. }
         | Instr::Dec { site, .. }
+        | Instr::DecDiv { site, .. }
         | Instr::Rescale { site, .. }
         | Instr::ByteCheck { site, .. }
         | Instr::New { site, .. }
@@ -1143,8 +1144,9 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         // Priced at run time.
         Instr::Dec { op, .. } => Some(match op {
             DecOp::Add | DecOp::Sub => steps::Event::FixedAddSub,
-            DecOp::Mul | DecOp::Div => steps::Event::FixedMulDiv,
+            DecOp::Mul => steps::Event::FixedMulDiv,
         }),
+        Instr::DecDiv { .. } => Some(steps::Event::FixedMulDiv),
         Instr::New { .. } | Instr::NewArray { .. } | Instr::NewText { .. } => {
             Some(steps::Event::CopyPrice)
         }
@@ -1236,6 +1238,7 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         Instr::Release { place, .. } => vec![(*place, "the place released")],
         Instr::Int { left, right, .. }
         | Instr::Dec { left, right, .. }
+        | Instr::DecDiv { left, right, .. }
         | Instr::Compare { left, right, .. }
         | Instr::Same { left, right, .. } => {
             vec![(*left, "the left operand"), (*right, "the right operand")]
@@ -1278,6 +1281,7 @@ fn writes(i: &Instr) -> Vec<(Place, &'static str)> {
         | Instr::Int { dst, .. }
         | Instr::IntNeg { dst, .. }
         | Instr::Dec { dst, .. }
+        | Instr::DecDiv { dst, .. }
         | Instr::DecNeg { dst, .. }
         | Instr::Rescale { dst, .. }
         | Instr::Compare { dst, .. }

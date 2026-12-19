@@ -660,6 +660,16 @@ impl Decimal {
         (value, lost)
     }
 
+    /// The unscaled digits, with no sign and no point: the inverse of `from_digits`.
+    ///
+    /// `from_digits(d.unscaled_digits(), d.scale(), d.is_negative())` is `d` again. The
+    /// artifact stores a `fixed` constant in exactly this form, so a folded constant and
+    /// a literal reach the IR the same way [7.4].
+    pub fn unscaled_digits(&self) -> String {
+        let digits = Decimal::to_digits(&self.limbs);
+        digits.iter().map(|d| (d + b'0') as char).collect()
+    }
+
     /// The text of [9.2]: the decimal digits "with all its scale digits (`-1.50`,
     /// `0.00`, `7`)", with a leading `-` for a negative number.
     pub fn to_text(&self) -> String {

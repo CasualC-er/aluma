@@ -144,6 +144,13 @@ pub struct Facts {
     /// The signature table, built here and needed again by lowering, which must know a
     /// call's result type and which of its parameters are `ref`.
     pub sigs: crate::sig::Signatures,
+    /// The right-hand sides that **are** a single rounding step [7.4], by span.
+    ///
+    /// Recorded here rather than recomputed in lowering, because deciding it needs to
+    /// know whether `divide` means the library's or the module's own [4.1] — a scope
+    /// question the checker has already answered and lowering cannot. Two copies of that
+    /// rule would be two chances to disagree about which assignment rounds twice.
+    pub single_rounding: BTreeSet<Span>,
 }
 
 impl Facts {
@@ -174,9 +181,45 @@ pub fn check(
     // instance table is what Phase 3 lowers one copy of each instance from.
     let _instances = crate::generic::check(loaded, types, consts, &sigs, diags);
     let mut expr_types: BTreeMap<Span, Typed> = BTreeMap::new();
+    let mut single_rounding: BTreeSet<Span> = BTreeSet::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         for decl in &program.decls {
+            // A `share`'s initializer is an expression, and nothing had been checking
+            // it: [4.2] runs it "in a pseudo-task of its own" and copies "its result"
+            // into the shared region, so it is an expression whose type must reach the
+            // declared type. Checked as the `return` it is, which is also the shape
+            // lowering gives it, so one rule covers both.
+            if let DeclKind::Share { ty, value, .. } = &decl.kind {
+                let mut builder = crate::types::Lookup {
+                    module: &m.name,
+                    types,
+                    consts,
+                };
+                let result = builder.resolve(ty);
+                let mut c = Checker {
+                    module: &m.name,
+                    symbols,
+                    types,
+                    consts,
+                    options,
+                    locals: BTreeMap::new(),
+                    borrows: BTreeSet::new(),
+                    expr_types: &mut expr_types,
+                    single_rounding: &mut single_rounding,
+                    sigs: &sigs,
+                    proc_params: BTreeMap::new(),
+                    result,
+                    has_result: true,
+                    loops: 0,
+                    diags,
+                };
+                c.stmt(&Stmt {
+                    kind: StmtKind::Return(Some(value.clone())),
+                    span: value.span,
+                });
+                continue;
+            }
             if let DeclKind::Proc {
                 name, params, body, ..
             } = &decl.kind
@@ -234,6 +277,7 @@ pub fn check(
                     locals,
                     borrows,
                     expr_types: &mut expr_types,
+                    single_rounding: &mut single_rounding,
                     sigs: &sigs,
                     proc_params,
                     result: sig.and_then(|s| s.result),
@@ -247,7 +291,11 @@ pub fn check(
             }
         }
     }
-    Facts { expr_types, sigs }
+    Facts {
+        expr_types,
+        sigs,
+        single_rounding,
+    }
 }
 
 /// The rules that depend only on declarations, not on any procedure body.
@@ -481,6 +529,8 @@ struct Checker<'a, 'd> {
     borrows: BTreeSet<String>,
     /// Filled in as expressions are typed, for lowering.
     expr_types: &'d mut BTreeMap<Span, Typed>,
+    /// Right-hand sides that are a single rounding step, for lowering (7.4).
+    single_rounding: &'d mut BTreeSet<Span>,
     /// Every user procedure in the program [7.2].
     sigs: &'a crate::sig::Signatures,
     /// The procedure parameters of the procedure being checked. They are second-class
@@ -506,7 +556,7 @@ impl Checker<'_, '_> {
             } => {
                 let into = self.designator(target);
                 let from = self.expr(value);
-                if self.is_variable(target) {
+                if self.require_variable(target) {
                     self.assign(into, from, *rounded, target.span, value.span);
                 }
                 self.borrow_does_not_escape(value, into.id(), "assigned to", target.span);
@@ -1227,7 +1277,13 @@ impl Checker<'_, '_> {
     /// see QUESTIONS.md.
     fn one_rounding(&mut self, value: &Expr) {
         let steps = rounding::steps(value, &|c| self.rounding_step(c));
-        if steps.is_empty() || rounding::single(value, &|c| self.rounding_step(c)).is_some() {
+        if rounding::single(value, &|c| self.rounding_step(c)).is_some() {
+            // Lowering needs this: the step rounds to the destination's scale and the
+            // assignment then emits no rescale of its own.
+            self.single_rounding.insert(value.span);
+            return;
+        }
+        if steps.is_empty() {
             return;
         }
         let mut d = Diagnostic::warning(
@@ -2187,16 +2243,70 @@ impl Checker<'_, '_> {
         );
     }
 
-    /// Can this designator be assigned to at all?
+    /// Can this designator be assigned to at all, reporting if it cannot?
     ///
-    /// Only a variable can: a parameter, a local, or a field or element reached from
+    /// For an assignment target. The argument positions want the question without the
+    /// answer being an error, and ask [`Self::is_variable`] instead: [7.2] permits a
+    /// non-variable argument, and copies it into a temporary.
+    fn require_variable(&mut self, d: &Designator) -> bool {
+        if self.is_variable(d) {
+            return true;
+        }
+        let Some((what, rule, span)) = self.why_not_a_variable(d) else {
+            // Resolution has already reported it, or it is a library name.
+            return false;
+        };
+        self.diags.push(
+            Diagnostic::error(
+                d.span,
+                format!(
+                    "`{}` is {what}, so it cannot be assigned to {rule}",
+                    d.base.name.text
+                ),
+            )
+            .note(span, "declared here".to_owned()),
+        );
+        false
+    }
+
+    /// Is this designator a variable?
+    ///
+    /// Only a variable is: a parameter, a local, or a field or element reached from
     /// one. [4] has no top-level variables, [4.1] makes a qualified name "never
     /// assigned to", and [4.2] says of a shared value that it "is not a variable and
     /// cannot be assigned to".
+    ///
+    /// Pure. It used to report as it went, which made it unusable where [7.2] asks the
+    /// same question for a different purpose: `fill(Size)` was rejected for assigning to
+    /// a constant it never assigned to.
     fn is_variable(&mut self, d: &Designator) -> bool {
+        self.why_not_a_variable(d).is_none() && self.names_something(d)
+    }
+
+    /// Is this a name the module has at all?
+    fn names_something(&mut self, d: &Designator) -> bool {
         let q = &d.base;
         if q.module.is_none() && self.locals.contains_key(&q.name.text) {
             return true;
+        }
+        let module = q
+            .module
+            .as_ref()
+            .map(|m| m.text.as_str())
+            .unwrap_or(self.module);
+        self.symbols
+            .modules
+            .get(module)
+            .and_then(|names| names.by_name.get(&q.name.text))
+            .is_some()
+    }
+
+    /// Why this designator is not a variable: what it is, the rule, and where it was
+    /// declared. `None` when it *is* a variable, or when it names nothing.
+    fn why_not_a_variable(&mut self, d: &Designator) -> Option<(&'static str, &'static str, Span)> {
+        let q = &d.base;
+        if q.module.is_none() && self.locals.contains_key(&q.name.text) {
+            return None;
         }
         let module = q
             .module
@@ -2211,7 +2321,7 @@ impl Checker<'_, '_> {
         else {
             // Not a name this module has: resolution reported it, or it is a library
             // name, which is never a variable either. Either way, nothing to add.
-            return false;
+            return None;
         };
         let (what, rule) = match symbol.kind {
             SymbolKind::Const | SymbolKind::GenericConst => ("a constant", "[4]"),
@@ -2234,7 +2344,7 @@ impl Checker<'_, '_> {
                         .flatten()
                         .is_some_and(|id| self.types.is_ref(id) || self.types.is_tap(id))
                 {
-                    return true;
+                    return None;
                 }
                 (
                     "a shared value, which is read-only data and not a variable",
@@ -2245,20 +2355,9 @@ impl Checker<'_, '_> {
             SymbolKind::Exception => ("an exception", "[5.1]"),
             SymbolKind::Module => ("an imported module's name", "[4.1]"),
             // Resolution reports a type used as a value.
-            SymbolKind::Type | SymbolKind::GenericType => return false,
+            SymbolKind::Type | SymbolKind::GenericType => return None,
         };
-        let span = symbol.span;
-        self.diags.push(
-            Diagnostic::error(
-                d.span,
-                format!(
-                    "`{}` is {what}, so it cannot be assigned to {rule}",
-                    q.name.text
-                ),
-            )
-            .note(span, "declared here".to_owned()),
-        );
-        false
+        Some((what, rule, symbol.span))
     }
 
     /// What may be assigned to what.
@@ -2772,6 +2871,38 @@ mod tests {
              a[0] := c;\nend;\n\
              proc start()\nbegin\nend;\n",
             "`c` is a `ref` parameter",
+        );
+    }
+
+    #[test]
+    fn a_constant_may_be_passed_as_an_argument() {
+        // [7.2]: "a non-variable argument is a temporary", so a constant is a perfectly
+        // good argument even though every parameter is by reference. Rejected until the
+        // predicate that answers "is this a variable?" stopped reporting an error as it
+        // answered — `share First: ... is fill(Size);` could not be written at all.
+        let d = check_one(
+            "const Size is 8;\n             private proc twice(n: int): int\nbegin\n  return n + n;\nend;\n             proc start()\n  var n: int;\nbegin\n  n := twice(Size);\nend;\n",
+        );
+        assert!(d.is_empty(), "expected no diagnostics, got {d:#?}");
+    }
+
+    #[test]
+    fn a_share_initializer_is_checked_against_its_declared_type() {
+        // [4.2] copies "its result" into the shared region, so the initializer is an
+        // expression that has to reach the declared type. Nothing checked it at all
+        // until lowering asked for its type and got `Unknown`: a `share` of the wrong
+        // type compiled, and a call in one went unchecked.
+        only(
+            "share Count: int is true;\n             proc start()\nbegin\nend;\n",
+            "cannot be assigned to int",
+        );
+    }
+
+    #[test]
+    fn a_call_in_a_share_initializer_is_checked() {
+        only(
+            "private proc twice(n: int): int\nbegin\n  return n + n;\nend;\n             share Count: int is twice(true);\n             proc start()\nbegin\nend;\n",
+            "cannot be assigned to int",
         );
     }
 

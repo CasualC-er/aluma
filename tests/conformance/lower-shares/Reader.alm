@@ -1,0 +1,12 @@
+import Tables;
+
+proc start()
+  var n: int;
+  var r: fixed(9,2);
+begin
+  n := Tables::First[0];
+  n := Tables::Second[1];
+  n := Tables::Size;
+  n := Tables::own(2);
+  r := Tables::Rate;
+end;

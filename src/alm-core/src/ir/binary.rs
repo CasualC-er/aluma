@@ -84,6 +84,9 @@ mod op {
     pub const SAME: u8 = 0x26;
     pub const NOT: u8 = 0x27;
     pub const BYTE_CHECK: u8 = 0x28;
+    /// `fixed` division. Numbered after the §3.3 group rather than beside `DEC`, because
+    /// the opcodes are numbered by hand and an existing number never moves (§7).
+    pub const DEC_DIV: u8 = 0x29;
     // §3.4 allocation
     pub const NEW: u8 = 0x30;
     pub const NEW_ARRAY: u8 = 0x31;
@@ -625,11 +628,26 @@ impl Writer {
                     DecOp::Add => 0,
                     DecOp::Sub => 1,
                     DecOp::Mul => 2,
-                    DecOp::Div => 3,
                 });
                 self.place(*dst);
                 self.place(*left);
                 self.place(*right);
+                self.site(*site);
+            }
+            Instr::DecDiv {
+                dst,
+                left,
+                right,
+                scale,
+                rounded,
+                site,
+            } => {
+                self.byte(op::DEC_DIV);
+                self.place(*dst);
+                self.place(*left);
+                self.place(*right);
+                self.uint(u64::from(*scale));
+                self.bool(*rounded);
                 self.site(*site);
             }
             Instr::DecNeg { dst, src } => {
@@ -1306,7 +1324,6 @@ impl Reader<'_> {
                         0 => DecOp::Add,
                         1 => DecOp::Sub,
                         2 => DecOp::Mul,
-                        3 => DecOp::Div,
                         other => {
                             return Err(ReadError::Unknown {
                                 at,
@@ -1321,6 +1338,14 @@ impl Reader<'_> {
                     site: self.site()?,
                 }
             }
+            op::DEC_DIV => Instr::DecDiv {
+                dst: self.place()?,
+                left: self.place()?,
+                right: self.place()?,
+                scale: self.u32v("a scale")?,
+                rounded: self.bool("a rounded flag")?,
+                site: self.site()?,
+            },
             op::DEC_NEG => Instr::DecNeg {
                 dst: self.place()?,
                 src: self.place()?,
@@ -1801,7 +1826,7 @@ mod tests {
                 site: Site(0),
             });
         }
-        for op in [DecOp::Add, DecOp::Sub, DecOp::Mul, DecOp::Div] {
+        for op in [DecOp::Add, DecOp::Sub, DecOp::Mul] {
             instrs.push(Instr::Dec {
                 op,
                 dst: s0,
@@ -1836,6 +1861,17 @@ mod tests {
                 site: Site(0),
             });
         }
+        for rounded in [false, true] {
+            instrs.push(Instr::DecDiv {
+                dst: s0,
+                left: s0,
+                right: s1,
+                scale: 7,
+                rounded,
+                site: Site(0),
+            });
+        }
+
         // Every row of the step table, so that a row added without a tag fails here
         // rather than at the first artifact that happens to charge it.
         for (_, event) in steps::Event::TABLE {

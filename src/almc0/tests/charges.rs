@@ -39,6 +39,13 @@ struct Expected {
 
 fn count_program(p: &Program, into: &mut Expected) {
     for decl in &p.decls {
+        // A `share`'s initializer is lowered as a procedure with one `return` in it
+        // [4.2], and it runs under the step budget like any other, so it is entered
+        // once and its one statement is charged once.
+        if matches!(decl.kind, almc0::ast::DeclKind::Share { .. }) {
+            into.procedures += 1;
+            into.statements += 1;
+        }
         if let almc0::ast::DeclKind::Proc { body, .. } = &decl.kind {
             // "entering a user-defined procedure | 1" — one per procedure *body*. A
             // declaration without one is a forward declaration in an `also` group [4.3].

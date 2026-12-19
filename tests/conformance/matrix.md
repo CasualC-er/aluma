@@ -285,6 +285,13 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an element of a shared **reference** is assignable, failing with `ReadOnly` at run time; a shared **value** type is refused statically [4.2] | `check.rs::an_element_of_a_shared_reference_is_assignable_and_fails_at_run_time` | tested |
 | an argument whose type is not the parameter's is converted into a temporary, not aliased [7.2, 7.6] | `tests/lowering.rs` (the `tap` parameter given a `ref`) | tested |
 | a snippet is the statement's source text, collapsed to one line (§6.2) | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected` + lowering | tested |
+| a `share` is read as `shared m k`, where `k` is its position in its module's declaration order [4.2] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
+| a module's own `share`, read without qualification, is the same instruction [4.1] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
+| a constant is folded into the constant table, with its own scale, and reaches no place [4.1, 7.4] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
+| a `share` initializer is lowered as a procedure with one `return`, charged an entry and a statement [4.2, 8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
+| a `share` initializer's expression is checked against the declared type [4.2] | `check.rs::a_share_initializer_is_checked_against_its_declared_type`, `check.rs::a_call_in_a_share_initializer_is_checked` | tested |
+| a non-variable argument is permitted, and copied into a temporary [7.2] | `check.rs::a_constant_may_be_passed_as_an_argument` | tested |
+| a refusal with no span of its own is still reported, rather than exiting 0 having written nothing | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
 | textual-IR golden snapshots for the doc corpus | — | todo |
 | a `tap R` argument may be given to a `ref R` parameter, checked once at the call (A-010) | `check.rs::a_reference_and_its_tap_form_pass_to_each_others_parameter`, `tests/lowering.rs` | tested |
 | a converted argument goes into a **borrowing** temporary, which the release walk skips (A-010) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
