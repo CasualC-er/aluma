@@ -150,10 +150,11 @@ enumerate those, and rows are added here as each is implemented.
 | a tap cannot become an owner [7.6] | `check.rs::a_tap_cannot_become_an_owner`, `tests/conformance/check-ownership-and-taps` | tested |
 | a tap reaches fields, elements and `~` as a borrow does [7.1, 7.6] | `check.rs::a_tap_reaches_fields_elements_and_identity`, `tests/conformance/check-ownership-and-taps` | tested |
 | `byte` is 0 to 255 and mixes with `int` [7.3] | `check.rs::a_byte_is_a_number_that_mixes_with_int`, `tests/conformance/check-ownership-and-taps` | tested |
-| a move empties its source; overwriting an owner releases first [7.6] | — | todo |
-| the two borrow clauses: no storing a `ref` parameter, no returning it [7.2, 7.6] | — | todo |
-| a `byte` out of range on assignment raises `Overflow` [7.3] | — | todo |
-| a `tap` is rejected in a message, published or shared type [8.2, 8.12, 4.2] | — | todo |
+| a move empties its source; overwriting an owner releases first [7.6] | `check.rs::a_local_ref_may_still_be_moved_and_a_tap_may_be_stored`, `tests/lowering.rs` (the `release` then `move` of `store`) | tested |
+| the two borrow clauses: no storing a `ref` parameter, no returning it [7.2, 7.6] | see "a borrow may not reach an owning place" under Ownership (A-009) | tested |
+| a `byte` out of range on assignment raises `Overflow` [7.3] | — | todo (`almbe`) |
+| an array of `n` bytes is ⌈n / 8⌉ units, on its own and as a field; a `byte` alone is 1 [8.4, 7.3] | `ir::tests::the_sizes_of_section_eight_four` | tested |
+| a `tap` is rejected in a message, published or shared type [8.2, 8.12, 4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | `--tasks` and `--total-memory` are checked at the numbering boundary [8.1, 8.9] | — | todo |
 | an array length is a constant | `types.rs::an_array_length_comes_from_a_constant` | tested |
 | a record cannot declare one field twice | `types.rs::a_record_cannot_declare_one_field_twice` | tested |
@@ -163,7 +164,7 @@ enumerate those, and rows are added here as each is implemented.
 | the library's types [9] | `types.rs::the_library_types_resolve` | tested |
 | a generic type parameter is opaque [4.4] | `types.rs::a_generic_type_parameter_is_opaque` | tested |
 | the predefined exceptions are in scope everywhere [7.5] | `library.rs::the_predefined_exceptions_are_in_scope`, `resolve.rs::an_exception_is_not_a_value_and_a_value_is_not_an_exception` | tested |
-| named number types' tag rules in expressions | — | todo |
+| named number types' tag rules in expressions | `check.rs::two_different_tags_do_not_mix_under_plus_or_minus`, `check.rs::the_comparisons_take_the_tag_rule_too`, `check.rs::a_tagged_value_does_not_go_into_a_differently_tagged_variable` | tested |
 
 ## Expressions [6], [7.1], [10] — Phase 2
 
@@ -234,8 +235,8 @@ these sections; nothing there may be ticked without a row here.
 | a borrow may be passed on, and what it reaches may be moved [7.2] | `check.rs::a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved` | tested |
 | a `tap` is refused in a message type [8.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | a `tap` is refused in a published type [8.12] and in a shared value [4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
-| a move empties the source, and overwriting a non-`nil` owner releases first [7.6] | — | todo (lowering) |
-| `byte` range-checked on assignment, with no wrapping [7.3] | — | todo (lowering) |
+| a move empties the source, and overwriting a non-`nil` owner releases first [7.6] | `tests/lowering.rs`, `tests/conformance/lower-byte-and-selectors` (`release` then `move` at every owning write) | tested |
+| `byte` range-checked on assignment, with no wrapping [7.3] | `ir::verify::tests::narrowing_into_a_byte_place_needs_its_check`, `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
 
 ## The IR and its artifact (`documentation/ir.md`) — Phase 3
 
@@ -282,7 +283,7 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a procedure may return one of its reference arguments, as a `tap` [7.2] | `tests/docs/guide/036-10-modules`, `tests/docs/language_reference/016-hiding-a-library-name` | tested |
 | a `try` is a region with a handler table keyed by **name**, not by position; both names of one `catch` share a target; a predefined exception is spelled with an empty module [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `tests/conformance/lower-exceptions` | tested |
 | a nested `try` is a region of its own, entered and left inside the enclosing one [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
-| a handler runs **outside** the region it belongs to: it neither enters nor leaves it (§8.5) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `ir::verify::tests` | tested |
+| a handler runs **outside** the region it belongs to: it neither enters nor leaves it (§8.5) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `ir::verify::tests::a_block_reached_with_two_different_region_stacks_is_rejected` | tested |
 | the failure edge is not a branch in the block graph; lowering emits no edge to a handler (§3.6) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
 | a bare `raise` in a handler re-raises; a named one carries its module [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
 | one `deferrec` per `defer` statement, binding a variable argument to its **place** so the call reads it when it runs [5.1] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |

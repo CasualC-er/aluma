@@ -89,14 +89,15 @@ pub fn record_units(field_units: impl IntoIterator<Item = u64>) -> u64 {
     1 + field_units.into_iter().sum::<u64>()
 }
 
-/// Units of a fixed-length `array [n] of T`: `n × size(T)`, with no header.
+/// Units of `n` elements of a type that is **not** `byte`: `n × size(T)`.
+///
+/// Call [`crate::ir::Types::elements_units`] instead wherever the element type is in
+/// hand. `byte` is the one row of the size table where an array is not its element's
+/// size times its length — "an array of `n` bytes is ⌈n / 8⌉" [8.4] — and this function
+/// cannot see the element type, so it cannot apply that row. It is kept because the
+/// arithmetic is the same for every other element type and `Types` delegates to it.
 pub const fn array_units(n: u64, element_units: u64) -> u64 {
     n.saturating_mul(element_units)
-}
-
-/// Units of a `ref array of T` of length `n`: `1 + n × size(T)`.
-pub const fn ref_array_units(n: u64, element_units: u64) -> u64 {
-    1 + n.saturating_mul(element_units)
 }
 
 #[cfg(test)]
@@ -153,7 +154,10 @@ mod tests {
         // "a tree node with a key and two children is 4 units" [8.4].
         assert_eq!(record_units([SCALAR_UNITS, SCALAR_UNITS, SCALAR_UNITS]), 4);
         // "a 1000-character string is 1001" — a string is a `ref array of char` [3.4].
-        assert_eq!(ref_array_units(1000, SCALAR_UNITS), 1001);
+        // The header is the `ref array`'s own; `ir::Types::ref_array_object_units` adds
+        // it, and pins this case against the element type, which is what the `byte` row
+        // of the table needs.
+        assert_eq!(1 + array_units(1000, SCALAR_UNITS), 1001);
         // A fixed-length array has no header of its own.
         assert_eq!(array_units(1000, SCALAR_UNITS), 1000);
     }

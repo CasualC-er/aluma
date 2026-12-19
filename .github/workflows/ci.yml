@@ -68,6 +68,10 @@ jobs:
       # schedule signal, and a case blocked by a spec conflict is named in the log with
       # the question it is waiting on.
       - run: cargo test -p almc0 --test lowering -- --nocapture
+      # The matrix is the project's claim about its own coverage, and it is written by
+      # hand: this fails the job if a row names a test that does not exist, or claims to
+      # be tested while naming none.
+      - run: cargo test -p almc0 --test matrix
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —

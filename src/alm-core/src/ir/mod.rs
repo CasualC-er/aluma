@@ -218,16 +218,36 @@ impl Types {
             IrType::Record { fields, .. } => {
                 steps::record_units(fields.iter().map(|f| self.units(f.ty)))
             }
-            // "an array of `n` bytes is ⌈n / 8⌉" [8.4] — the one place an element's own
-            // size is not what an array of them costs.
-            IrType::Array { length, element }
-                if matches!(self.get(self.underlying(*element)), IrType::Byte) =>
-            {
-                length.div_ceil(8)
-            }
-            IrType::Array { length, element } => steps::array_units(*length, self.units(*element)),
+            IrType::Array { length, element } => self.elements_units(*element, *length),
             IrType::Named { .. } => unreachable!("underlying() already followed it"),
         }
+    }
+
+    /// Units of `n` elements of `element`, laid out end to end and with no header.
+    ///
+    /// The one place in the size table where an element's own size is not what an array
+    /// of them costs: "`byte` | 1 on its own or as a field; an array of `n` bytes is
+    /// ⌈n / 8⌉" [8.4]. It is the whole reason `byte` exists — [7.3] says so: "`byte`
+    /// exists so that a buffer of bytes is a byte array and not an `int` array" — so
+    /// getting it wrong costs exactly the factor of 8 the type was added for, and costs
+    /// it in the one quantity [8.5.1] makes observable through `OutOfMemory`.
+    ///
+    /// Both array forms go through here, because the rule is about the elements and not
+    /// about which kind of array holds them.
+    pub fn elements_units(&self, element: TypeId, n: u64) -> u64 {
+        if matches!(self.get(self.underlying(element)), IrType::Byte) {
+            return n.div_ceil(8);
+        }
+        steps::array_units(n, self.units(element))
+    }
+
+    /// Units of the **object** a `ref array of T` of length `n` points at: `1 + n × T`,
+    /// or `1 + ⌈n / 8⌉` for bytes [8.4].
+    ///
+    /// Not `units`, which answers for the reference and is 1. The length is not in the
+    /// type, so this is what a backend calls once it knows `n`.
+    pub fn ref_array_object_units(&self, element: TypeId, n: u64) -> u64 {
+        1 + self.elements_units(element, n)
     }
 
     /// `true` for `fixed(p, s)`, which is arithmetic on limbs rather than on a word.
@@ -1362,9 +1382,37 @@ mod tests {
         let ch = t.intern(IrType::Char);
         let s = t.intern(IrType::RefArray(ch));
         assert_eq!(t.units(s), 1, "the reference itself is one unit");
-        // The *object* is 1 + n, which `steps::ref_array_units` gives, since `n` is not
-        // in the type.
-        assert_eq!(steps::ref_array_units(1000, t.units(ch)), 1001);
+        // The *object* is 1 + n, since `n` is not in the type.
+        assert_eq!(t.ref_array_object_units(ch, 1000), 1001);
+
+        // And a buffer of bytes is a byte array and not an `int` array [7.3]: 1000 bytes
+        // are 125 units, not 1000. The element is still 1 unit on its own and as a
+        // field — the rule is about the array, which is why both array forms ask the
+        // type table rather than multiplying by the element's size.
+        let by = t.intern(IrType::Byte);
+        assert_eq!(t.units(by), 1, "a `byte` on its own is one unit");
+        assert_eq!(t.ref_array_object_units(by, 1000), 126);
+        assert_eq!(t.elements_units(by, 1000), 125);
+        assert_eq!(t.elements_units(by, 1), 1, "⌈1 / 8⌉");
+        assert_eq!(t.elements_units(by, 8), 1);
+        assert_eq!(t.elements_units(by, 9), 2);
+        assert_eq!(t.elements_units(by, 0), 0);
+        let fixed_bytes = t.intern(IrType::Array {
+            length: 1000,
+            element: by,
+        });
+        assert_eq!(t.units(fixed_bytes), 125, "a fixed-length byte array too");
+        // A record field of byte-array type is counted by the same rule, plus the header.
+        let buf = t.declare_record("Net", "Buffer");
+        t.define_record(
+            buf,
+            vec![Field {
+                name: "data".to_owned(),
+                ty: fixed_bytes,
+                offset: 1,
+            }],
+        );
+        assert_eq!(t.units(buf), 126);
 
         // `fixed(p, s)` is ⌈p / 18⌉.
         let f = t.intern(IrType::Fixed {
