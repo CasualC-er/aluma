@@ -1,0 +1,129 @@
+program main=Unwind
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Unwind::Node { key:1@1 }
+  1 int
+  2 bool
+  3 named Unwind::Node 0
+  4 ref 3
+constants
+  0 int 0
+  1 int 100
+  2 int 1
+module Unwind
+  exception Empty
+  proc Unwind::inner params=1 result=1 places=0 defers=0
+    slot 0 : 1 param
+    slot 1 : 1
+    slot 2 : 2
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 1
+    site 0 "raise Empty"
+    site 1 "100 div n"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s1 k0
+      eq s2 s0 s1
+      brif s2 L2 L3
+    L2:
+      charge 1 stmt
+      raise Unwind::Empty @0
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s4 k1
+      idiv s5 s4 s0 @1
+      copy s3 s5
+      ret s3
+    L5:
+      ret
+  proc Unwind::cleanup params=1 result=- places=0 defers=0
+    slot 0 : 1 param
+    L0:
+      charge 1 entry
+      ret
+  proc Unwind::start params=0 result=- places=0 defers=1
+    slot 0 : 1
+    slot 1 : 4 owns
+    slot 2 : 4 owns
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 1
+    slot 6 : 1
+    slot 7 : 1
+    slot 8 : 1
+    region 0
+      catch Unwind::Empty,::DivideByZero -> L2
+      catch * -> L3
+    region 1
+      catch ::Overflow -> L5
+    site 0 "new(Node)"
+    site 1 "owner := new(Node)"
+    site 2 "defer cleanup(a)"
+    site 3 "inner(0)"
+    site 4 "inner(1)"
+    site 5 "0"
+    site 6 "1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s2 3 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s2
+      chargedyn release s2
+      release s2 @1
+      charge 1 stmt
+      deferrec 0 Unwind::cleanup(s0) @2
+      tryenter 0
+      charge 1 stmt
+      load s4 k0
+      s3 = call Unwind::inner(s4) @3
+      copy s0 s3
+      tryenter 1
+      charge 1 stmt
+      load s6 k2
+      s5 = call Unwind::inner(s6) @4
+      copy s0 s5
+      tryleave 1
+      br L4
+    L5:
+      charge 1 stmt
+      load s7 k0
+      copy s0 s7
+      br L4
+    L4:
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      load s8 k2
+      copy s0 s8
+      br L1
+    L3:
+      charge 1 stmt
+      reraise
+    L6:
+      br L1
+    L1:
+      ret

@@ -1,0 +1,25 @@
+program main=MessagesAndReplies
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record MessagesAndReplies::Reply { found:2@1, value:3@2 }
+  1 record MessagesAndReplies::Request { kind:3@1, key:3@2, value:3@3, back:5@4 }
+  2 bool
+  3 int
+  4 named MessagesAndReplies::Reply 0
+  5 reply 4
+constants
+module MessagesAndReplies

@@ -1,0 +1,111 @@
+program main=SharedValues
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 refarray 0
+  2 bool
+constants
+  0 int 0
+  1 int 1
+  2 int 1000
+module SharedValues
+  share Squares : 1
+    proc SharedValues::(initialization of SharedValues::Squares) params=0 result=1 places=0 defers=0
+      slot 0 : 1 owns
+      slot 1 : 1 owns
+      slot 2 : 0
+      site 0 "squares(1000)"
+      L0:
+        charge 1 entry
+        charge 1 stmt
+        load s2 k2
+        s1 = call SharedValues::squares(s2) @0
+        chargedyn release s0
+        release s0 @0
+        move s0 s1
+        chargedyn release s1
+        release s1 @0
+        ret s0
+      L1:
+        ret
+  proc SharedValues::squares params=1 result=1 places=1 defers=0
+    slot 0 : 0 param
+    slot 1 : 1 owns
+    slot 2 : 0
+    slot 3 : 1 owns
+    slot 4 : 0
+    slot 5 : 2
+    slot 6 : 0
+    slot 7 : 0
+    slot 8 : 0
+    slot 9 : 1 owns
+    site 0 "new(array of int, n)"
+    site 1 "a := new(array of int, n)"
+    site 2 "0"
+    site 3 "a[i]"
+    site 4 "i * i"
+    site 5 "i + 1"
+    site 6 "a"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      chargedyn copy s0
+      newarray s3 0 s0 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      load s4 k0
+      copy s2 s4
+      br L1
+    L1:
+      charge 1 cond
+      lt s5 s2 s0
+      brif s5 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s1 s2 ref @3
+      imul s6 s2 s2 @4
+      copy p0 s6
+      charge 1 stmt
+      load s7 k1
+      iadd s8 s2 s7 @5
+      copy s2 s8
+      br L1
+    L2:
+      charge 1 stmt
+      chargedyn release s9
+      release s9 @6
+      move s9 s1
+      ret s9
+    L4:
+      ret
+  proc SharedValues::square params=1 result=0 places=2 defers=0
+    slot 0 : 0 param
+    slot 1 : 0
+    site 0 "Squares[i]"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = shared SharedValues 0
+      p1 = elem p0 s0 ref @0
+      copy s1 p1
+      ret s1
+    L1:
+      ret

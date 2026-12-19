@@ -1,0 +1,195 @@
+program main=BinarySearchInABalancedT
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record BinarySearchInABalancedT::Node { key:1@1, left:3@2, right:3@3 }
+  1 int
+  2 named BinarySearchInABalancedT::Node 0
+  3 ref 2
+  4 tap 2
+  5 bool
+  6 refarray 1
+constants
+  0 int 2
+  1 int 1
+module BinarySearchInABalancedT
+  proc BinarySearchInABalancedT::find params=2 result=4 places=4 defers=0
+    slot 0 : 3 param
+    slot 1 : 1 param
+    slot 2 : 4
+    slot 3 : 4
+    slot 4 : 5
+    slot 5 : 5
+    slot 6 : 5
+    slot 7 : 4
+    slot 8 : 5
+    slot 9 : 4
+    slot 10 : 4
+    site 0 "root"
+    site 1 "cur.key"
+    site 2 "cur"
+    site 3 "cur.left"
+    site 4 "cur.right"
+    site 5 "nil"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      taken s2 s0
+      br L1
+    L1:
+      charge 1 cond
+      nil s3
+      same s4 s2 s3
+      not s5 s4
+      brif s5 L3 L2
+    L3:
+      charge 1 cond
+      charge 1 tap
+      p0 = field s2 0 tap @1
+      eq s6 s1 p0
+      brif s6 L5 L6
+    L5:
+      charge 1 stmt
+      taken s7 s2
+      ret s7
+    L7:
+      br L4
+    L6:
+      charge 1 cond
+      charge 1 tap
+      p1 = field s2 0 tap @1
+      lt s8 s1 p1
+      brif s8 L8 L9
+    L8:
+      charge 1 stmt
+      charge 1 tap
+      p2 = field s2 1 tap @3
+      taken s2 p2
+      br L4
+    L9:
+      charge 1 stmt
+      charge 1 tap
+      p3 = field s2 2 tap @4
+      taken s2 p3
+      br L4
+    L4:
+      br L1
+    L2:
+      charge 1 stmt
+      nil s10
+      taken s9 s10
+      ret s9
+    L10:
+      ret
+  proc BinarySearchInABalancedT::build params=3 result=3 places=4 defers=0
+    slot 0 : 6 param
+    slot 1 : 1 param
+    slot 2 : 1 param
+    slot 3 : 3 owns
+    slot 4 : 1
+    slot 5 : 5
+    slot 6 : 3 owns
+    slot 7 : 3 owns
+    slot 8 : 1
+    slot 9 : 1
+    slot 10 : 1
+    slot 11 : 3 owns
+    slot 12 : 3 owns
+    slot 13 : 1
+    slot 14 : 1
+    slot 15 : 3 owns
+    slot 16 : 1
+    slot 17 : 1
+    slot 18 : 3 owns
+    site 0 "nil"
+    site 1 "lo + hi"
+    site 2 "(lo + hi) div 2"
+    site 3 "new(Node)"
+    site 4 "n := new(Node)"
+    site 5 "n.key"
+    site 6 "keys[mid]"
+    site 7 "n.left"
+    site 8 "mid - 1"
+    site 9 "build(keys, lo, mid - 1)"
+    site 10 "n.left := build(keys, lo, mid - 1)"
+    site 11 "n.right"
+    site 12 "mid + 1"
+    site 13 "build(keys, mid + 1, hi)"
+    site 14 "n.right := build(keys, mid + 1, hi)"
+    site 15 "n"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      lt s5 s2 s1
+      brif s5 L2 L3
+    L2:
+      charge 1 stmt
+      nil s7
+      chargedyn release s6
+      release s6 @0
+      move s6 s7
+      chargedyn release s7
+      release s7 @0
+      ret s6
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      iadd s8 s1 s2 @1
+      load s9 k0
+      idiv s10 s8 s9 @2
+      copy s4 s10
+      charge 1 stmt
+      charge 2 copy
+      new s11 2 @3
+      chargedyn release s3
+      release s3 @3
+      move s3 s11
+      chargedyn release s11
+      release s11 @4
+      charge 1 stmt
+      p0 = field s3 0 ref @5
+      p1 = elem s0 s4 ref @6
+      copy p0 p1
+      charge 1 stmt
+      p2 = field s3 1 ref @7
+      load s13 k1
+      isub s14 s4 s13 @8
+      s12 = call BinarySearchInABalancedT::build(s0, s1, s14) @9
+      chargedyn release p2
+      release p2 @9
+      move p2 s12
+      chargedyn release s12
+      release s12 @10
+      charge 1 stmt
+      p3 = field s3 2 ref @11
+      load s16 k1
+      iadd s17 s4 s16 @12
+      s15 = call BinarySearchInABalancedT::build(s0, s17, s2) @13
+      chargedyn release p3
+      release p3 @13
+      move p3 s15
+      chargedyn release s15
+      release s15 @14
+      charge 1 stmt
+      chargedyn release s18
+      release s18 @15
+      move s18 s3
+      ret s18
+    L5:
+      ret

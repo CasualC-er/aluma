@@ -1,0 +1,36 @@
+program main=Parameters
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+constants
+module Parameters
+  proc Parameters::swap params=2 result=- places=0 defers=0
+    slot 0 : 0 param
+    slot 1 : 0 param
+    slot 2 : 0
+    site 0 "a"
+    site 1 "b"
+    site 2 "t"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      copy s2 s0
+      charge 1 stmt
+      copy s0 s1
+      charge 1 stmt
+      copy s1 s2
+      ret

@@ -1,0 +1,99 @@
+program main=RecursiveGroups
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 bool
+constants
+  0 int 0
+  1 bool true
+  2 int 1
+  3 bool false
+module RecursiveGroups
+  proc RecursiveGroups::isEven params=1 result=1 places=0 defers=0
+    slot 0 : 0 param
+    slot 1 : 0
+    slot 2 : 1
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 1
+    slot 6 : 1
+    slot 7 : 0
+    slot 8 : 0
+    site 0 "true"
+    site 1 "n - 1"
+    site 2 "isOdd(n - 1)"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s1 k0
+      eq s2 s0 s1
+      brif s2 L2 L3
+    L2:
+      charge 1 stmt
+      load s4 k1
+      copy s3 s4
+      ret s3
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s7 k2
+      isub s8 s0 s7 @1
+      s6 = call RecursiveGroups::isOdd(s8) @2
+      copy s5 s6
+      ret s5
+    L5:
+      ret
+  proc RecursiveGroups::isOdd params=1 result=1 places=0 defers=0
+    slot 0 : 0 param
+    slot 1 : 0
+    slot 2 : 1
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 1
+    slot 6 : 1
+    slot 7 : 0
+    slot 8 : 0
+    site 0 "false"
+    site 1 "n - 1"
+    site 2 "isEven(n - 1)"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s1 k0
+      eq s2 s0 s1
+      brif s2 L2 L3
+    L2:
+      charge 1 stmt
+      load s4 k3
+      copy s3 s4
+      ret s3
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s7 k2
+      isub s8 s0 s7 @1
+      s6 = call RecursiveGroups::isEven(s8) @2
+      copy s5 s6
+      ret s5
+    L5:
+      ret

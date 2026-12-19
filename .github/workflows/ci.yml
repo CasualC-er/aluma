@@ -80,6 +80,9 @@ jobs:
       # different path: the bytes must be a function of the source alone (ADR-008), or
       # the fixpoint comparison of M8 means nothing.
       - run: cargo test -p almc0 --test artifact -- --nocapture
+      # The snapshots, without ALM_BLESS: in CI a difference is a report, never an
+      # approval. Blessing here would make every change agree with itself.
+      - run: cargo test -p almc0 --test golden -- --nocapture
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —
