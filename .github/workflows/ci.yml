@@ -76,6 +76,10 @@ jobs:
       # entering a procedure — counted in the parse tree and compared with the charges
       # in the emitted IR. `--nocapture` so the audited count is in the log.
       - run: cargo test -p almc0 --test charges -- --nocapture
+      # The artifact written for real, twice and from a copy of the sources under a
+      # different path: the bytes must be a function of the source alone (ADR-008), or
+      # the fixpoint comparison of M8 means nothing.
+      - run: cargo test -p almc0 --test artifact -- --nocapture
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —

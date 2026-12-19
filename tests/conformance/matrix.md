@@ -260,6 +260,11 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a charge names the **row** of [8.4] it pays, and the row's pricing decides the form: flat 1, run-time only, or a copy price the text may fix | `ir::verify::tests::a_charge_must_agree_with_the_row_it_names`, `steps::tests::the_event_table_is_the_table_of_section_eight_four` | tested |
 | the step table in the code is the step table in [8.4], row for row and cost for cost | `steps::tests::the_event_table_is_the_table_of_section_eight_four`, `steps::tests::every_event_is_a_row_and_every_row_but_one_is_an_event` | tested |
 | every instruction is classified as charged or free, exhaustively, so a new one cannot skip the decision | `ir::verify::charged_event` (an exhaustive `match`; the compiler is the test) | tested |
+| the statement, condition and procedure-entry charges match the source, statement for statement [8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
+| "unwinding one procedure frame | 1" [8.4] | — | todo (`almrt`) |
+| the artifact's bytes are a function of the source: same twice, and the same from a different directory (ADR-008) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
+| a corpus artifact reads back, verifies, and re-serializes to the same bytes (§7, §8) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
+| the option values are part of the program's identity, so a different `--steps` is a different artifact [8.4] | `tests/artifact.rs::the_artifact_carries_the_options_that_shaped_it` | tested |
 | §8.5: one terminator per block, existing targets, distinct labels | `ir::verify::tests::a_block_without_a_terminator_is_rejected`, `::an_instruction_after_a_terminator_is_rejected`, `::a_branch_to_a_label_no_block_has_is_rejected`, `::two_blocks_with_one_label_are_rejected` | tested |
 | §8.5: `try` regions nest, agree at every join, and are closed at a return | `ir::verify::tests::a_region_left_out_of_order_is_rejected`, `::a_block_reached_with_two_different_region_stacks_is_rejected`, `::a_region_still_open_at_a_return_is_rejected` | tested |
 | §8.5: the nameless handler is last [5.2] | `ir::verify::tests::a_nameless_handler_that_is_not_last_is_rejected` | tested |
