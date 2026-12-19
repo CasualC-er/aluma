@@ -742,6 +742,30 @@ impl<'a> Verifier<'a> {
                         },
                     );
                 }
+                Instr::Copy { dst, src } => {
+                    // [7.3]: assigning to a `byte` "raises `Overflow` outside 0 to 255",
+                    // and there is "no wrapping". A copy that narrows into a `byte` place
+                    // from anything wider must therefore be guarded, immediately before,
+                    // by the `bytecheck` on the value it narrows. Without this rule the
+                    // omission is invisible: the IR verifies, `almbe` emits a truncating
+                    // store, and `b := 300` silently becomes 44.
+                    let into = self.own_type(p, *dst, &defined);
+                    let from = self.own_type(p, *src, &defined);
+                    let types = self.types_of();
+                    if into.is_some_and(|t| types.is_byte(t))
+                        && from.is_some_and(|t| !types.is_byte(t))
+                    {
+                        let guarded = ii.checked_sub(1).and_then(|j| b.instrs.get(j)).is_some_and(
+                            |i| matches!(i, Instr::ByteCheck { place, .. } if place == src),
+                        );
+                        if !guarded {
+                            bad("narrows into a `byte` place without a `bytecheck` on its \
+                                 source immediately before it; [7.3] raises `Overflow` \
+                                 outside 0 to 255 and never wraps"
+                                .to_owned());
+                        }
+                    }
+                }
                 Instr::Shared { dst, module, index } => {
                     let ty = self
                         .program
@@ -842,15 +866,29 @@ impl<'a> Verifier<'a> {
             }
 
             // §8.4: a dynamically-priced event is immediately preceded by its charge.
+            let before = || ii.checked_sub(1).and_then(|j| b.instrs.get(j));
             if let Some(wanted) = dynamic_cost(instr) {
-                let before = ii.checked_sub(1).and_then(|j| b.instrs.get(j));
-                match before {
+                match before() {
                     Some(Instr::ChargeDyn { kind, .. }) if *kind == wanted => {}
                     _ => pending.push((
                         ii,
                         format!(
                             "needs a `charge.dyn {wanted:?}` immediately before it, so that a task \
                              out of budget parks before the work (ir.md §8.4)"
+                        ),
+                    )),
+                }
+            }
+            // And so is an event the step table prices at one step for the type of its
+            // operand rather than for the shape of the statement.
+            if let Some(event) = unit_cost(instr) {
+                match before() {
+                    Some(Instr::Charge { steps: 1 }) => {}
+                    _ => pending.push((
+                        ii,
+                        format!(
+                            "is {event}, which [8.4] charges 1 step: it needs a `charge 1` \
+                             immediately before it (ir.md §8.4)"
                         ),
                     )),
                 }
@@ -1035,6 +1073,30 @@ fn site_of(i: &Instr) -> Option<super::Site> {
         | Instr::CallP { site, .. }
         | Instr::Raise { site, .. }
         | Instr::DeferRec { site, .. } => Some(*site),
+        _ => None,
+    }
+}
+
+/// The events of [8.4] that cost exactly one step and are not statements.
+///
+/// The statement, condition and procedure-entry charges are placed by the shape of the
+/// program, so a missing one shows up as a wrong total. These three are placed by the
+/// *type* of an operand, which no later pass can recover: whether a dereference went
+/// through a tap decides whether a step was due, and a task that should have yielded one
+/// step earlier lands its next `send` in a different round [8.7]. So the verifier
+/// requires the charge the way §8.4 requires a dynamic one — immediately before, so a
+/// task out of budget parks rather than doing the work first.
+fn unit_cost(i: &Instr) -> Option<&'static str> {
+    match i {
+        Instr::Field {
+            through: Through::Tap,
+            ..
+        }
+        | Instr::Elem {
+            through: Through::Tap,
+            ..
+        } => Some("reaching a field or element through a `tap`"),
+        Instr::Borrow { .. } => Some("converting a `tap` argument to a `ref` parameter [7.2]"),
         _ => None,
     }
 }
@@ -1243,6 +1305,7 @@ mod tests {
                             right: Place::Computed(0),
                             site: Site(1),
                         },
+                        Instr::Charge { steps: 1 },
                         Instr::Field {
                             dst: 1,
                             base: Place::Slot(2),
@@ -1487,6 +1550,134 @@ mod tests {
     }
 
     // -- §8.4 ------------------------------------------------------------
+
+    #[test]
+    fn narrowing_into_a_byte_place_needs_its_check() {
+        // A `byte` local and a copy into it from the `int` accumulator: the shape
+        // `b := n` lowers to, and the one [7.3] will not let wrap.
+        let narrowing = |guarded: bool| {
+            let mut p = sum();
+            let byte = p.types.intern(IrType::Byte);
+            let proc = &mut p.modules[0].procedures[0];
+            proc.slots.push(Slot {
+                ty: byte,
+                owns: false,
+                borrows: false,
+                parameter: false,
+            });
+            let dst = Place::Slot(proc.slots.len() as u32 - 1);
+            let src = Place::Slot(1);
+            let instrs = &mut proc.blocks[3].instrs;
+            instrs.insert(0, Instr::Copy { dst, src });
+            if guarded {
+                instrs.insert(
+                    0,
+                    Instr::ByteCheck {
+                        place: src,
+                        site: Site(0),
+                    },
+                );
+            }
+            p
+        };
+        assert_eq!(verify(&narrowing(true)), vec![]);
+        rejects(&narrowing(false), "without a `bytecheck`");
+
+        // The check has to name the value being narrowed, not some other place: guarding
+        // `b := n` by checking `b` proves nothing.
+        let mut p = narrowing(false);
+        let instrs = &mut p.modules[0].procedures[0].blocks[3].instrs;
+        let other = Place::Slot(0);
+        instrs.insert(
+            0,
+            Instr::ByteCheck {
+                place: other,
+                site: Site(0),
+            },
+        );
+        rejects(&p, "without a `bytecheck`");
+
+        // And a copy that does not narrow needs nothing: a `byte` place cannot hold a
+        // value out of range, so byte-to-byte is free of the check.
+        let mut p = sum();
+        let byte = p.types.intern(IrType::Byte);
+        let proc = &mut p.modules[0].procedures[0];
+        proc.slots.push(Slot {
+            ty: byte,
+            owns: false,
+            borrows: false,
+            parameter: false,
+        });
+        proc.slots.push(Slot {
+            ty: byte,
+            owns: false,
+            borrows: false,
+            parameter: false,
+        });
+        let n = proc.slots.len() as u32;
+        proc.blocks[3].instrs.insert(
+            0,
+            Instr::Copy {
+                dst: Place::Slot(n - 2),
+                src: Place::Slot(n - 1),
+            },
+        );
+        assert_eq!(verify(&p), vec![]);
+    }
+
+    #[test]
+    fn a_tap_dereference_needs_its_one_step_charge_first() {
+        // The fixture walks a list through a `tap`, so both dereferences are charged.
+        assert_eq!(verify(&sum()), vec![]);
+
+        // Drop the charge before the first one.
+        let mut p = sum();
+        p.modules[0].procedures[0].blocks[2].instrs.remove(0);
+        rejects(&p, "reaching a field or element through a `tap`");
+
+        // The same event through a `ref` is free, because a borrow or an owner cannot be
+        // stale [7.6]. This is the half that matters: a verifier demanding the charge
+        // unconditionally would price work nobody does. §8.2 already ties `through` to
+        // the base's type, so the walk has to be rebuilt as a borrow to test it — the
+        // slot becomes a `ref Node` parameter, which borrows and so owns nothing.
+        let mut p = sum();
+        let borrowed = p.types.intern(IrType::Ref(TypeId(2)));
+        {
+            let proc = &mut p.modules[0].procedures[0];
+            proc.slots[2].ty = borrowed;
+            proc.slots[2].borrows = true;
+            let instrs = &mut proc.blocks[2].instrs;
+            instrs.retain(|i| !matches!(i, Instr::Charge { .. }));
+            for i in instrs.iter_mut() {
+                match i {
+                    Instr::Field { through, .. } => *through = Through::Ref,
+                    // `taken` makes a tap; walking a borrow re-borrows [7.2].
+                    Instr::Taken { dst, src } => {
+                        *i = Instr::Borrow {
+                            dst: *dst,
+                            src: *src,
+                            site: Site(0),
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            // The `borrow` is itself a priced conversion, so it keeps a charge.
+            let at = instrs
+                .iter()
+                .position(|i| matches!(i, Instr::Borrow { .. }))
+                .expect("the borrow");
+            instrs.insert(at, Instr::Charge { steps: 1 });
+        }
+        assert_eq!(verify(&p), vec![], "two `ref` dereferences cost nothing");
+
+        // And the charge has to be *immediately* before: a task whose budget runs out
+        // must park at the charge, not after the dereference it paid for.
+        let mut p = sum();
+        let instrs = &mut p.modules[0].procedures[0].blocks[2].instrs;
+        instrs.swap(0, 1);
+        rejects(&p, "immediately before it");
+    }
 
     #[test]
     fn a_site_past_the_table_is_rejected() {

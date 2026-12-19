@@ -152,10 +152,17 @@ free.
 | `move d s` | owner to owner: transfer, then set `s` to `nil` [7.6] |
 | `taken d s` | take a tap: record `s`'s object and its generation [7.6] |
 | `nil d` | set a reference or tap place to `nil` |
-| `release p` | release the object `p` owns, depth first in field and index order; 1 step per object [8.4] |
+| `release p` | release the object `p` owns, depth first in field and index order, and leave `p` `nil`; 1 step per object [8.4] |
 
 `move` and `release` are separate because overwriting a non-`nil` owner does both, in
 that order — release the old object, then move — and the step charges differ.
+
+**`release` empties the place, so it is idempotent.** Releasing `nil` is a no-op, and a
+place that has been released holds `nil`, so releasing it again costs nothing and frees
+nothing. This is not a convenience: a short-circuit `and` leaves one branch's temporary
+unwritten, so the release at the end of the statement reaches a place the other path
+filled on an earlier pass through the same block. Without the emptying that is a double
+free, and finding it would need lowering to prove which paths wrote which temporary.
 
 ### 3.3 Arithmetic and comparison
 

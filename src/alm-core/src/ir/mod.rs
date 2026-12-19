@@ -239,6 +239,15 @@ impl Types {
         matches!(self.get(self.underlying(id)), IrType::Fixed { .. })
     }
 
+    /// `true` for `byte`, through any chain of declared types.
+    ///
+    /// The one scalar whose assignment carries a check: [7.3] carries byte arithmetic
+    /// out "on `int` values", so a value on its way into a `byte` place has to be proved
+    /// to be in 0 to 255 rather than wrapped into range.
+    pub fn is_byte(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying(id)), IrType::Byte)
+    }
+
     /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
     ///
     /// The distinction assignment turns on: a `tap` is copied, an owner is moved [3.5].
@@ -505,8 +514,13 @@ pub enum Instr {
     Nil {
         dst: Place,
     },
-    /// Release what `place` owns, depth first in field and index order; one step per
-    /// object [8.4], [7.6].
+    /// Release what `place` owns, depth first in field and index order, and leave
+    /// `place` `nil`; one step per object [8.4], [7.6].
+    ///
+    /// Emptying the place makes release idempotent, which lowering relies on: the
+    /// release of a statement's owning temporaries runs on whichever path reaches the
+    /// end of the statement, and a short-circuit `and` leaves one branch's temporary
+    /// unwritten. Without it, a second pass through that block would free twice.
     Release {
         place: Place,
         site: Site,

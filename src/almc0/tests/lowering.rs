@@ -213,3 +213,98 @@ fn try_defer_and_raise_lower_to_the_shapes_the_spec_fixes() {
     // above would pass vacuously otherwise.
     has("owns");
 }
+
+/// `byte` narrowing, and selectors on a call's result.
+///
+/// Three decisions, each of which would be invisible in a passing compile: that a value
+/// on its way into a `byte` is computed as an `int` and checked once at the write [7.3],
+/// that a widening copy is *not* checked, and that an owning call result is released at
+/// the end of its statement rather than at frame exit (A-011).
+#[test]
+fn byte_narrowing_is_checked_and_a_call_result_takes_selectors() {
+    let root = repo_root();
+    let ir = emit(&root, "lower-byte-and-selectors", "Narrow.alm");
+    let start = ir
+        .split("proc Narrow::start")
+        .nth(1)
+        .expect("start is in the IR");
+
+    // `b := b + 1`: the add is an `int` add into an `int` temporary, checked, then
+    // narrowed. [7.3] carries byte arithmetic out "on `int` values" and never wraps, so
+    // computing in a byte-width temporary would wrap before anything could object.
+    let add = start
+        .split("iadd s5")
+        .nth(1)
+        .expect("the add")
+        .lines()
+        .take(3)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        add.contains("bytecheck s5") && add.contains("copy s0 s5"),
+        "the narrowing copy must be guarded by a check on its source:\n{add}"
+    );
+
+    // Every `bytecheck` guards the copy on the very next line, and names that copy's
+    // source — not its destination, and not some other place. Checking the destination
+    // would prove nothing, since the destination is where the wrapped value would
+    // already be.
+    let lines: Vec<&str> = start.lines().map(str::trim).collect();
+    let mut checks = 0;
+    for (i, line) in lines.iter().enumerate() {
+        let Some(checked) = line.strip_prefix("bytecheck ") else {
+            continue;
+        };
+        let checked = checked.split(' ').next().expect("the place checked");
+        let next = lines.get(i + 1).copied().unwrap_or("");
+        let src = next
+            .strip_prefix("copy ")
+            .and_then(|r| r.split_once(' '))
+            .map(|(_, src)| src);
+        assert_eq!(
+            src,
+            Some(checked),
+            "a `bytecheck` must be followed by the copy of the value it checked, at \
+             line {i}:\n{start}"
+        );
+        checks += 1;
+    }
+    // `b := 7`, `b := b + 1` and `buf[1] := n` narrow; the four widening writes do not.
+    assert_eq!(
+        checks, 3,
+        "three narrowing writes in this program:\n{start}"
+    );
+
+    // A widening copy is free of it: a `byte` place cannot hold a value out of range, so
+    // `n := b` and `n := valued().age` need nothing. This is the half a verifier that
+    // demanded the check unconditionally would get wrong.
+    assert!(
+        start.contains("charge 1\n      copy s1 s0\n"),
+        "`n := b` must be a bare copy:\n{start}"
+    );
+
+    // [6]: the selectors apply to the result; a reference result is followed, a record
+    // result is read from the temporary that holds it. Both are `field` — `owned()`
+    // returns `ref Point` and `valued()` returns `Point` — which is why one instruction
+    // serves both.
+    assert!(start.contains("s11 = call Narrow::owned()"), "{start}");
+    assert!(start.contains("p2 = field s11 0 ref"), "{start}");
+    assert!(start.contains("s12 = call Narrow::valued()"), "{start}");
+    assert!(start.contains("p3 = field s12 0 ref"), "{start}");
+
+    // A-011: the owning result is released at the end of its statement. The by-value
+    // result owns nothing, so it is not released at all — the check that this is about
+    // ownership and not about being a temporary.
+    let owned = start
+        .split("p2 = field s11 0 ref")
+        .nth(1)
+        .expect("the field");
+    assert!(
+        owned.contains("release s11"),
+        "an owning call result is released at the end of its statement:\n{owned}"
+    );
+    assert!(
+        !start.contains("release s12"),
+        "a result that owns nothing is not released:\n{start}"
+    );
+}

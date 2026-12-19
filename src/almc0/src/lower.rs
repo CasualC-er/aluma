@@ -405,6 +405,11 @@ struct Body<'a, 'b, 'd> {
     defers: u32,
     /// Whether the statement being lowered is inside a handler, for a bare `raise` [5.1].
     in_handler: usize,
+    /// Owning temporaries created while lowering the statement in progress (A-011).
+    ///
+    /// A stack, because one expression nests inside another; `temps_mark` records where
+    /// a scope started and `release_temps` unwinds to it.
+    owning_temps: Vec<ir::Place>,
 }
 
 impl Lowering<'_, '_> {
@@ -489,6 +494,7 @@ impl Lowering<'_, '_> {
             regions: Vec::new(),
             defers: 0,
             in_handler: 0,
+            owning_temps: Vec::new(),
         };
         // "entering a user-defined procedure | 1" [8.4].
         b.push(ir::Instr::Charge {
@@ -609,7 +615,43 @@ impl Body<'_, '_, '_> {
             borrows: false,
             parameter: false,
         });
-        ir::Place::Slot(i)
+        let place = ir::Place::Slot(i);
+        if owns {
+            // A-011: an owning temporary is released at the end of the statement that
+            // created it, not at frame exit.
+            self.owning_temps.push(place);
+        }
+        place
+    }
+
+    /// Where the current statement's owning temporaries begin.
+    fn temps_mark(&self) -> usize {
+        self.owning_temps.len()
+    }
+
+    /// Release the owning temporaries created since `mark`, innermost first (A-011).
+    ///
+    /// [7.6] lists the release points — an owner overwritten, an owning local going out
+    /// of scope, a frame unwound, an owning object released — and a temporary is none of
+    /// them, because the reference never says a call's result is held anywhere. The
+    /// choice is not free: leaving them to frame exit makes a task's live size depend on
+    /// how many distinct *call sites* a procedure has, and [8.5.1] makes live size
+    /// observable through `OutOfMemory`. Releasing at the end of the statement keeps it a
+    /// property of the program text, which is what [12] settled when it said release
+    /// happens "at points the program text names".
+    ///
+    /// Almost always a no-op at run time: a temporary whose value was moved into a
+    /// variable holds `nil` by then, and releasing `nil` frees nothing.
+    fn release_temps(&mut self, mark: usize, at: Span) {
+        while self.owning_temps.len() > mark {
+            let place = self.owning_temps.pop().expect("a temporary above the mark");
+            let site = self.site(at);
+            self.push(ir::Instr::ChargeDyn {
+                kind: ir::DynCost::ReleaseCount,
+                operand: place,
+            });
+            self.push(ir::Instr::Release { place, site });
+        }
     }
 
     fn fresh_place(&mut self) -> u32 {
@@ -621,6 +663,25 @@ impl Body<'_, '_, '_> {
     // -- Statements --------------------------------------------------------
 
     fn stmt(&mut self, s: &Stmt) {
+        // A-011: the leaf statements open a scope for their owning temporaries. `if`,
+        // `while` and `try` do not, because their nested statements each open their own
+        // and their conditions are released where they are consumed; `return` does not,
+        // because its result slot must outlive the release (see `return_stmt`).
+        let scoped = !matches!(
+            s.kind,
+            StmtKind::If { .. }
+                | StmtKind::While { .. }
+                | StmtKind::Try { .. }
+                | StmtKind::Return(_)
+        );
+        let mark = self.temps_mark();
+        self.stmt_inner(s);
+        if scoped {
+            self.release_temps(mark, s.span);
+        }
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) {
         match &s.kind {
             StmtKind::Assign {
                 target,
@@ -675,7 +736,8 @@ impl Body<'_, '_, '_> {
             },
             None,
         );
-        let Some(from) = self.value(value, want) else {
+        let computed = self.computed_as(want);
+        let Some(from) = self.value(value, computed) else {
             self.low.failed = true;
             return;
         };
@@ -722,6 +784,8 @@ impl Body<'_, '_, '_> {
             });
             return;
         }
+        // [7.3]: raise rather than wrap, and before the narrowing copy, not after.
+        self.byte_check(from, ty, site);
         self.push(ir::Instr::Copy {
             dst: place,
             src: from,
@@ -736,19 +800,24 @@ impl Body<'_, '_, '_> {
             None => None,
             Some(e) => {
                 let want = self.result;
-                let Some(p) = self.value(e, want) else {
-                    self.low.failed = true;
-                    return;
-                };
                 // The result is read into a slot of its own *before* the frame's owners
                 // are released, because a release can empty the very place the result
-                // was read from.
+                // was read from. It is allocated **before** the temporary scope opens,
+                // so that the A-011 release at the end of the statement does not reach
+                // the very value being returned.
                 let Some(ty) = want else {
                     self.low.failed = true;
                     return;
                 };
                 let out = self.temp(ty);
+                let mark = self.temps_mark();
+                let computed = self.computed_as(want);
+                let Some(p) = self.value(e, computed) else {
+                    self.low.failed = true;
+                    return;
+                };
                 self.store(out, p, want, e.span);
+                self.release_temps(mark, e.span);
                 Some(out)
             }
         };
@@ -826,11 +895,68 @@ impl Body<'_, '_, '_> {
 
     fn condition(&mut self, e: &Expr) -> Option<ir::Place> {
         let b = self.low.ir_types.intern(ir::IrType::Bool);
-        self.value(e, Some(b))
+        // A condition's owning temporaries are released here, where the condition has
+        // been evaluated, and not at the end of the `if` or `while` — the body may
+        // allocate, and a temporary held across it would inflate the live size [8.5.1]
+        // for as long as the loop runs (A-011). The result is a `bool`, so the release
+        // cannot reach it.
+        let mark = self.temps_mark();
+        let c = self.value(e, Some(b));
+        self.release_temps(mark, e.span);
+        c
     }
 }
 
 impl Body<'_, '_, '_> {
+    /// The type a value destined for `want` is actually computed in.
+    ///
+    /// [7.3]: `byte` "mixes with `int` in arithmetic and comparison as an `int` does with
+    /// `fixed`: the operation is carried out on `int` values, and assigning the result to
+    /// a `byte` raises `Overflow` outside 0 to 255". So the temporaries of a byte-valued
+    /// expression are `int` temporaries, and the narrowing happens once, at the write,
+    /// where `bytecheck` guards it. Computing in a `byte` temporary instead would put the
+    /// out-of-range value in a byte-width location before anything could object, and the
+    /// check would then be reading an already-wrapped number — the one outcome [7.3]
+    /// rules out ("no wrapping").
+    fn computed_as(&mut self, want: Option<ir::TypeId>) -> Option<ir::TypeId> {
+        let want = want?;
+        if self.low.ir_types.is_byte(want) {
+            return Some(self.low.ir_types.intern(ir::IrType::Int));
+        }
+        Some(want)
+    }
+
+    /// Guard a write into a `byte` place.
+    ///
+    /// Skipped when the source is already a `byte` place, which cannot be out of range:
+    /// an elision, but not an optimization the two compilers could disagree about, since
+    /// it is decided by the declared types alone.
+    fn byte_check(&mut self, from: ir::Place, ty: ir::TypeId, site: ir::Site) {
+        if !self.low.ir_types.is_byte(ty) {
+            return;
+        }
+        if self
+            .type_of_place(from)
+            .is_some_and(|t| self.low.ir_types.is_byte(t))
+        {
+            return;
+        }
+        self.push(ir::Instr::ByteCheck { place: from, site });
+    }
+
+    /// The step [8.4] charges for reaching a field or element through a `tap`.
+    ///
+    /// Through a `ref` it is free: a borrow or an owner cannot be stale, so there is no
+    /// generation to compare [7.6]. The charge is a separate instruction rather than a
+    /// cost on the dereference because ADR-005 never merges charges — folding this one
+    /// into the statement's charge would move the yield point, and with it the round a
+    /// following `send` lands in.
+    fn charge_tap(&mut self, through: ir::Through) {
+        if through == ir::Through::Tap {
+            self.push(ir::Instr::Charge { steps: 1 });
+        }
+    }
+
     // -- Places ------------------------------------------------------------
 
     /// The place a designator names: a frame slot, or a place register reached by a
@@ -846,20 +972,45 @@ impl Body<'_, '_, '_> {
             return None;
         }
         let slot = *self.named.get(&d.base.name.text)?;
-        let mut place = ir::Place::Slot(slot);
-        let mut ty = self.slots[slot as usize].ty;
-        for selector in &d.selectors {
+        self.walk_selectors(
+            ir::Place::Slot(slot),
+            self.slots[slot as usize].ty,
+            &d.selectors,
+            d.span,
+        )
+    }
+
+    /// Follow a chain of selectors from a place of known type.
+    ///
+    /// Shared between a designator and a call's result [6], because the reference draws
+    /// no distinction between them: "the selectors apply to the result. A reference
+    /// result is followed, so a `nil` result raises `NilReference` and an index out of
+    /// range raises `IndexRange`. A record or fixed-length array result is read from the
+    /// temporary that holds it." Both of those are what `field` and `elem` already do —
+    /// `referent` is the step that reads through a reference and leaves a record or
+    /// array alone — so the only thing a call's result needed was a place to start from.
+    fn walk_selectors(
+        &mut self,
+        from: ir::Place,
+        from_ty: ir::TypeId,
+        selectors: &[Selector],
+        span: Span,
+    ) -> Option<ir::Place> {
+        let mut place = from;
+        let mut ty = from_ty;
+        for selector in selectors {
             let through = if self.low.ir_types.is_tap(ty) {
                 ir::Through::Tap
             } else {
                 ir::Through::Ref
             };
-            let site = self.site(d.span);
+            let site = self.site(span);
             let reached = self.referent(ty);
             match selector {
                 Selector::Field(name) => {
                     let (index, field_ty) = self.field_of(reached, &name.text)?;
                     let dst = self.fresh_place();
+                    self.charge_tap(through);
                     self.push(ir::Instr::Field {
                         dst,
                         base: place,
@@ -876,6 +1027,9 @@ impl Body<'_, '_, '_> {
                     let index = self.value(e, Some(int))?;
                     let element = self.element_of(reached)?;
                     let dst = self.fresh_place();
+                    // After the index, because [6] evaluates it first, and immediately
+                    // before the dereference, because that is the event being priced.
+                    self.charge_tap(through);
                     self.push(ir::Instr::Elem {
                         dst,
                         base: place,
@@ -1043,16 +1197,25 @@ impl Body<'_, '_, '_> {
                 });
                 Some(p)
             }
-            ExprKind::Call { call, selectors } => {
-                if !selectors.is_empty() {
-                    self.low
-                        .not_yet(e.span, "a selector chain on a call's result");
-                    return None;
-                }
+            ExprKind::Call { call, selectors } if selectors.is_empty() => {
                 let ty = self.low.expr_ty(e, want)?;
                 let out = self.temp(ty);
                 self.call(call, Some(out))?;
                 Some(out)
+            }
+            ExprKind::Call { call, selectors } => {
+                // With selectors, `want` describes the *selected* value, so the result
+                // temporary has to come from the callee's declared result type instead —
+                // the one place lowering reads a signature for a type rather than for an
+                // arity.
+                let result = self.result_type(call)?;
+                let out = self.temp(result);
+                self.call(call, Some(out))?;
+                // [6]: "such a selection is an expression only: it cannot be the target
+                // of `:=`". Nothing here enforces that, and nothing needs to — a target
+                // is lowered by `place_of`, which only accepts a designator, so the
+                // grammar has already ruled it out.
+                self.walk_selectors(out, result, selectors, e.span)
             }
             ExprKind::Binary { op, left, right } => self.binary(e, *op, left, right, want),
         }
@@ -1192,6 +1355,31 @@ impl Body<'_, '_, '_> {
     }
 
     /// Lower a call, with `dst` the place its result goes into.
+    /// The declared result type of a call's callee.
+    fn result_type(&mut self, call: &Call) -> Option<ir::TypeId> {
+        let module = call
+            .callee
+            .module
+            .as_ref()
+            .map_or_else(|| self.module.clone(), |m| m.text.clone());
+        let result = self
+            .low
+            .facts
+            .sigs
+            .get(&module, &call.callee.name.text)
+            .and_then(|s| s.result);
+        match result {
+            Some(id) => Some(self.low.ty(id)),
+            None => {
+                // A library name or a built-in: `callee_and_args` would report the same
+                // thing, but it has not run yet and the temporary is needed first.
+                self.low
+                    .not_yet(call.span, &format!("a call to `{}`", call.callee.name.text));
+                None
+            }
+        }
+    }
+
     fn call(&mut self, call: &Call, dst: Option<ir::Place>) -> Option<()> {
         let (module, name, args) = self.callee_and_args(call)?;
         let site = self.site(call.span);
@@ -1268,7 +1456,10 @@ impl Body<'_, '_, '_> {
                     });
                 } else if self.low.ir_types.is_tap(got) {
                     // `tap R` to a `ref R` parameter: one staleness check here, so that
-                    // the callee dereferences a borrow for free (A-010).
+                    // the callee dereferences a borrow for free (A-010). [8.4] charges
+                    // the conversion 1 step, which is the step the callee then does not
+                    // pay per dereference.
+                    self.push(ir::Instr::Charge { steps: 1 });
                     self.push(ir::Instr::Borrow {
                         dst: tmp,
                         src: place,

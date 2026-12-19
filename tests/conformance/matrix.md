@@ -291,6 +291,16 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the records run in reverse order, and the frame leaves with the exception from the last one that failed [5.1] | — | todo (`almrt`) |
 | `reraise` appears only where an exception is in flight (§8.5) | — | todo |
 | `borrows` is set exactly where `owns_references` is true and `owns` is false: not on an `int` parameter, not on a `tap` (§4) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
+| reaching a field or element through a `tap` is charged 1 step, immediately before the dereference; through a `ref` it is free [8.4, 7.6] | `ir::verify::tests::a_tap_dereference_needs_its_one_step_charge_first`, `tests/lowering.rs` | tested |
+| converting a `tap` argument to a `ref` parameter is charged 1 step (A-010) | `ir::verify::tests::a_tap_dereference_needs_its_one_step_charge_first` | tested |
+| a byte-valued expression is computed in `int` temporaries and narrowed once, at the write [7.3] | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors`, `tests/conformance/lower-byte-and-selectors` | tested |
+| a narrowing copy into a `byte` place is guarded by a `bytecheck` on its **source**, immediately before; a widening one is not [7.3] | `ir::verify::tests::narrowing_into_a_byte_place_needs_its_check`, `tests/lowering.rs` | tested |
+| `byte` assignment raises `Overflow` outside 0 to 255 and never wraps [7.3] | — | todo (`almbe`) |
+| a call's result takes field and index selectors; a reference result is followed, a record or array result read from the temporary [6] | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
+| a selection from a call cannot be the target of `:=` [6] | the grammar: a target is a designator | tested |
+| an owning temporary is released at the end of its statement, a condition's where the condition is consumed (A-011) | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
+| `release` empties its place, so releasing twice frees once (§3.2, A-011) | — | todo (`almbe`) |
+| `IndexRange`, `NilReference` and `StaleTap` are carried by `field` and `elem`, each with a site, so [7.5] can print the expression that failed | `tests/lowering.rs` (every `field` and `elem` carries `@n`) | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

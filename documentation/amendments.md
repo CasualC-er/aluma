@@ -464,3 +464,49 @@ converted argument had to be mislabelled: as a parameter it breaks the frame lay
 owner it makes the release walk free the caller's object. Pinned by
 `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` and by
 `tests/lowering.rs`, which lowers both examples of [11] and `guide.md` §10.
+
+## A-011 — an owning temporary is released at the end of its statement
+
+**Where.** [7.6], "Release"; [8.5.1], live size.
+
+**What the reference says.** "An object is released when its owner is overwritten, when
+an owning local goes out of scope or its frame is unwound (8.4), or when the object that
+owns it is released." Four release points, and a temporary is none of them: the reference
+never says where a call's result is held. [6] comes closest — "a record or fixed-length
+array result is read from the temporary that holds it", and "as an argument it is a
+temporary (7.2)" — but it says nothing about a temporary's lifetime, and until now
+nothing had to, because before ownership the collector answered the question.
+
+**Why it needs an answer.** `proc get(): ref Node` returns an owner. `n := get().key`
+puts that owner somewhere, and whatever holds it owns a live object. Two readings are
+available and they differ observably:
+
+- The temporary is an unnamed local, released when the frame is unwound. Then a
+  procedure with four such call sites pins up to four objects for its whole duration, and
+  a task's live size depends on **how many call sites a procedure happens to contain** —
+  a fact about the program's shape that no rule in [7.6] mentions. [8.5.1] makes live
+  size observable through `OutOfMemory`, so this is not a question of tidiness.
+- The temporary's scope is the statement, so it is released at the end of the statement
+  whose expression created it. Live size is then a property of what the text does, which
+  is what [12] settled when it listed "release at points the program text names".
+
+**The ruling.** The second. An owning temporary is released at the end of the statement
+that created it, innermost first, and a condition's temporaries are released where the
+condition is consumed rather than at the end of the `if` or `while` — otherwise a loop
+body holds the condition's object for every iteration it runs.
+
+**What it costs.** Nothing in the common case: a temporary whose value was moved into a
+variable holds `nil` by the release, and releasing `nil` frees nothing and charges
+nothing. What it buys is that `while c do n := get().key; end;` holds one object at a
+time rather than one per iteration of the surrounding procedure's lifetime.
+
+**One change to the IR this forced.** `release p` now leaves `p` `nil`, so that release
+is idempotent (`ir.md` §3.2). A short-circuit `and` leaves one branch's temporary
+unwritten, so the release at the end of the statement reaches a place that an earlier
+pass through the same block filled; without the emptying that is a double free, and
+ruling it out would need lowering to prove which paths wrote which temporary.
+
+**Implemented in.** `almc0::lower::{temp, temps_mark, release_temps}`, with the scope
+opened per leaf statement in `lower::stmt`, inside `condition`, and inside `return_stmt`
+after the result slot is allocated — the result must outlive the release of the
+expression that produced it.

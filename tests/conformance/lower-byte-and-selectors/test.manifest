@@ -1,0 +1,4 @@
+# name: byte narrowing is checked, and a call's result takes selectors [7.3, 6]
+# source: documentation/language_reference.md:7.3
+mode = compile-ok
+main = Narrow.alm
