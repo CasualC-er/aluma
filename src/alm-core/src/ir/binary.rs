@@ -107,7 +107,6 @@ mod op {
     // §3.8 accounting
     pub const CHARGE: u8 = 0x5a;
     pub const CHARGE_DYN: u8 = 0x5b;
-    pub const SAFEPOINT: u8 = 0x5c;
 }
 
 /// Constant-pool tags, in the order of `ir.md` §2.3.
@@ -818,7 +817,6 @@ impl Writer {
                 self.byte(event_tag(*event));
                 self.place(*operand);
             }
-            Instr::Safepoint => self.byte(op::SAFEPOINT),
         }
     }
 }
@@ -1498,7 +1496,6 @@ impl Reader<'_> {
                     operand: self.place()?,
                 }
             }
-            op::SAFEPOINT => Instr::Safepoint,
             other => {
                 return Err(ReadError::Unknown {
                     at,
@@ -1552,7 +1549,6 @@ pub fn tag_table() -> BTreeMap<&'static str, u8> {
         ("op::DEFER_REC", op::DEFER_REC),
         ("op::CHARGE", op::CHARGE),
         ("op::CHARGE_DYN", op::CHARGE_DYN),
-        ("op::SAFEPOINT", op::SAFEPOINT),
     ])
 }
 
@@ -1815,7 +1811,6 @@ mod tests {
                 args: vec![s1],
                 site: Site(0),
             },
-            Instr::Safepoint,
         ];
         for op in [IntOp::Add, IntOp::Sub, IntOp::Mul, IntOp::Div, IntOp::Mod] {
             instrs.push(Instr::Int {

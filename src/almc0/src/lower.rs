@@ -1430,6 +1430,19 @@ impl Body<'_, '_, '_> {
             .map(|i| (i as u32, fields[i].ty))
     }
 
+    /// The length of a `new(array of T, n)` where the text fixes it [4].
+    ///
+    /// A throwaway `Diagnostics` because this is an attempt to fold and not a demand:
+    /// a length that is not constant is the ordinary case, not a mistake.
+    fn constant_length(&mut self, length: &Expr) -> Option<u64> {
+        let mut quiet = Diagnostics::new();
+        let module = self.module.clone();
+        crate::consts::evaluate_expr(&module, self.low.consts, length, &mut quiet)
+            .filter(|_| !quiet.has_errors())
+            .and_then(|v| v.as_int())
+            .and_then(|n| u64::try_from(n).ok())
+    }
+
     fn element_of(&self, array: ir::TypeId) -> Option<ir::TypeId> {
         match self.low.ir_types.get(self.low.ir_types.underlying(array)) {
             ir::IrType::Array { element, .. }
@@ -1570,7 +1583,21 @@ impl Body<'_, '_, '_> {
                 let element = self.element_of(self.referent(ty))?;
                 let p = self.temp(ty);
                 let site = self.site(e.span);
-                self.charge_dyn(steps::Event::CopyPrice, n);
+                // "`new` | the copy price of the objects created" [8.4]. The object is
+                // `1 + n × T` units, or `1 + ⌈n / 8⌉` for bytes — so where `n` is fixed
+                // by the program text the whole price is, and §3.8 prefers the constant:
+                // `new(array of int, Size)` is as statically known as `new(R)`.
+                match self.constant_length(length) {
+                    Some(count) => {
+                        let units = self.low.ir_types.ref_array_object_units(element, count);
+                        self.charge_fixed(steps::Event::CopyPrice, steps::copy_price(1, units));
+                    }
+                    // Otherwise the length is the run's to decide. The operand is the
+                    // length and not a graph, which §3.8 says of this one case: there is
+                    // no graph yet, the object is the one being created, and its element
+                    // type is named by the `newarray` the charge sits in front of.
+                    None => self.charge_dyn(steps::Event::CopyPrice, n),
+                }
                 self.push(ir::Instr::NewArray {
                     dst: p,
                     element,

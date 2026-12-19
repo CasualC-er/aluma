@@ -729,8 +729,6 @@ pub enum Instr {
         event: steps::Event,
         operand: Place,
     },
-    /// A yield point: the budget is tested here.
-    Safepoint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1271,7 +1269,6 @@ fn instr_text(i: &Instr) -> String {
         Instr::ChargeDyn { event, operand } => {
             format!("chargedyn {} {}", event_text(*event), place_text(*operand))
         }
-        Instr::Safepoint => "safepoint".to_owned(),
     }
 }
 

@@ -280,8 +280,17 @@ run: "objects the recorded call refers to stay reachable until it has run".
 | Instruction | Meaning |
 |---|---|
 | `charge n e` | `n` steps for row `e` of [8.4]'s step table, one site per event (ADR-005) |
-| `chargedyn e p` | row `e`, priced at run time over the graph `p` reaches |
-| `safepoint` | a yield point: the budget is tested here |
+| `chargedyn e p` | row `e`, priced at run time over the graph `p` reaches, except before `newarray` (below) |
+
+**There is no safepoint instruction.** [8.4] puts the test at the charge, not at a point
+of its own: "when the budget reaches zero the task is stopped as if it had called
+`sync()`", and "an operation cannot be interrupted: if it costs more than the budget
+left, it completes and the balance goes negative". So a charge *is* the yield point — the
+subtraction and the test are one event — and an instruction that tested the budget
+anywhere else would be a yield point the language does not have, which moves the round a
+following `send` lands in. A loop always reaches one: [8.4] charges every condition, so
+`while true do end;` is charged once per iteration. The IR had a `safepoint` until this
+was worked through; it is gone, and nothing replaces it.
 
 Never coalesced. Folding a block's charges into one subtraction moves the yield point,
 which moves the round a following `send` lands in — so the charges are part of the
@@ -305,11 +314,24 @@ A row is priced in one of three ways, and the verifier holds each to its own for
   array's length and a `nil` field are not in the source). A constant here would be a
   guess, and the two compilers would have to guess alike.
 - **Either way.** A copy price. `new(R)` creates one object whose size the type table
-  fixes, and a string literal a known length, so those sites charge a constant;
-  `new(array of T, n)`, `send` and `publish` copy a shape the run decides. Folding is
-  safe because the copy price of a statically known graph is a function of the IR, so
-  both compilers fold exactly the same sites — and it is not coalescing, which is about
+  fixes, a string literal a known length, and `new(array of T, n)` a known one wherever
+  the text fixes `n`, so those sites charge a constant; an allocation whose length is
+  computed, and `send` and `publish`, copy a shape the run decides. Folding is safe
+  because the copy price of a statically known graph is a function of the IR, so both
+  compilers fold exactly the same sites — and it is not coalescing, which is about
   merging two *events* into one charge.
+
+  A lowering that leaves a statically known length unfolded is **not** conforming, even
+  though the total is the same: a constant charge and a dynamic one are different bytes
+  in the artifact, so the fixpoint comparison sees the difference.
+
+**The one `chargedyn` whose operand is not a graph.** A copy price before `newarray` is
+charged over an object that does not exist yet, so there is nothing for an operand to
+reach. The operand is the **length**, an `int`, and the element type is the one the
+`newarray` on the next line names; the object's size is `1 + n × T`, or `1 + ⌈n / 8⌉`
+for bytes, per [8.4]. The alternative — emitting the arithmetic for the unit count and
+charging over that — was rejected: `n × T` on a large `n` would raise `Overflow` from a
+multiplication the program does not contain, where [8.5] wants `OutOfMemory`.
 
 **Three rows no instruction carries.** A simple statement, a condition and entering a
 procedure are placed by the shape of the program rather than by an instruction, so the

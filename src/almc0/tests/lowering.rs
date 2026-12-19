@@ -458,3 +458,42 @@ fn a_share_is_read_by_its_index_and_a_constant_is_folded() {
         "`Second` inside `Tables` is the same share as `Tables::Second`:\n{own}"
     );
 }
+
+/// An allocation is charged the copy price of what it creates, folded where the text
+/// fixes the length [8.4].
+///
+/// The totals here are the ones the table gives, and they are not interchangeable with
+/// a dynamic charge of the same value: a folded charge and a `chargedyn` are different
+/// bytes, so the fixpoint comparison would see a second compiler that declined to fold.
+#[test]
+fn an_allocation_is_charged_the_copy_price_of_what_it_creates() {
+    let root = repo_root();
+    let ir = emit(&root, "lower-allocation", "Alloc.alm");
+    let start = ir
+        .split("proc Alloc::start")
+        .nth(1)
+        .expect("start is in the IR");
+    let charges: Vec<&str> = start
+        .lines()
+        .map(str::trim)
+        .filter(|l| {
+            l.starts_with("charge ") && l.ends_with(" copy") || l.starts_with("chargedyn copy")
+        })
+        .collect();
+
+    // `array of int` of 40: the object is 1 + 40 = 41 units, so 1 + ⌈41/16⌉ = 4.
+    // `array of byte` of 40: 1 + ⌈40/8⌉ = 6 units, so 1 + ⌈6/16⌉ = 2 — the byte row,
+    // which counted eight times too high until `elements_units` applied it here too.
+    // `Point`: 1 + 2 fields = 3 units, so 1 + ⌈3/16⌉ = 2.
+    // `n` is a variable, so the last one is the run's to price.
+    assert_eq!(
+        charges,
+        vec![
+            "charge 4 copy",
+            "charge 2 copy",
+            "charge 2 copy",
+            "chargedyn copy s4",
+        ],
+        "the allocation charges of [8.4], in order:\n{start}"
+    );
+}

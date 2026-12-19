@@ -25,7 +25,7 @@ Everything whose address can be taken lives in an addressable frame slot; LLVM's
 `mem2reg` promotes the rest. A non-variable argument materialises a caller temporary
 and passes a place to it [7.2].
 
-The IR carries explicitly: charge sites (ADR-005), safepoints, place computations with
+The IR carries explicitly: charge sites (ADR-005), place computations with
 their bounds and `nil` checks, `try` regions, per-procedure slot maps (ADR-004), and
 the site table with its source snippets (see ADR-004 and `../ir.md`).
 

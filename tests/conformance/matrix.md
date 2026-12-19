@@ -292,6 +292,10 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a `share` initializer's expression is checked against the declared type [4.2] | `check.rs::a_share_initializer_is_checked_against_its_declared_type`, `check.rs::a_call_in_a_share_initializer_is_checked` | tested |
 | a non-variable argument is permitted, and copied into a temporary [7.2] | `check.rs::a_constant_may_be_passed_as_an_argument` | tested |
 | a refusal with no span of its own is still reported, rather than exiting 0 having written nothing | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
+| `new`, a string literal and `new(array of T, n)` with a constant `n` charge a folded copy price [8.4] | `tests/lowering.rs::an_allocation_is_charged_the_copy_price_of_what_it_creates` | tested |
+| a computed allocation length charges `chargedyn copy` over the length, not a graph (§3.8) | `tests/lowering.rs::an_allocation_is_charged_the_copy_price_of_what_it_creates` | tested |
+| the byte row applies to an allocation's price, not only to a declared array's size [8.4] | `tests/lowering.rs::an_allocation_is_charged_the_copy_price_of_what_it_creates` | tested |
+| there is no safepoint instruction: the budget is tested at the charge [8.4] | — (nothing to test; the instruction is gone) | n/a |
 | textual-IR golden snapshots for the doc corpus | — | todo |
 | a `tap R` argument may be given to a `ref R` parameter, checked once at the call (A-010) | `check.rs::a_reference_and_its_tap_form_pass_to_each_others_parameter`, `tests/lowering.rs` | tested |
 | a converted argument goes into a **borrowing** temporary, which the release walk skips (A-010) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |

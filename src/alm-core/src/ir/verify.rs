@@ -918,7 +918,7 @@ impl<'a> Verifier<'a> {
             }
             if let Instr::Charge { event, .. } | Instr::ChargeDyn { event, .. } = instr
                 && placed_by_its_instruction(*event)
-                && charged_event(after.unwrap_or(&Instr::Safepoint)) != Some(*event)
+                && after.and_then(charged_event) != Some(*event)
             {
                 pending.push((
                     ii,
@@ -1194,8 +1194,7 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         | Instr::Status { .. }
         | Instr::DeferRec { .. }
         | Instr::Charge { .. }
-        | Instr::ChargeDyn { .. }
-        | Instr::Safepoint => None,
+        | Instr::ChargeDyn { .. } => None,
     }
 }
 
@@ -1263,7 +1262,7 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
             Vec::new()
         }
         Instr::Status { .. } => Vec::new(),
-        Instr::Charge { .. } | Instr::Safepoint => Vec::new(),
+        Instr::Charge { .. } => Vec::new(),
         Instr::ChargeDyn { operand, .. } => vec![(*operand, "the operand priced")],
     }
 }
@@ -1941,7 +1940,9 @@ mod tests {
     #[test]
     fn an_instruction_after_a_terminator_is_rejected() {
         let mut p = sum();
-        body(&mut p, 3).push(Instr::Safepoint);
+        body(&mut p, 3).push(Instr::Status {
+            dst: Place::Slot(0),
+        });
         rejects(&p, "with 1 after it");
     }
 
