@@ -497,9 +497,7 @@ impl Lowering<'_, '_> {
             owning_temps: Vec::new(),
         };
         // "entering a user-defined procedure | 1" [8.4].
-        b.push(ir::Instr::Charge {
-            steps: steps::cost::PROCEDURE_ENTRY,
-        });
+        b.charge(steps::Event::ProcedureEntry);
         for s in &body.body {
             b.stmt(s);
         }
@@ -646,10 +644,7 @@ impl Body<'_, '_, '_> {
         while self.owning_temps.len() > mark {
             let place = self.owning_temps.pop().expect("a temporary above the mark");
             let site = self.site(at);
-            self.push(ir::Instr::ChargeDyn {
-                kind: ir::DynCost::ReleaseCount,
-                operand: place,
-            });
+            self.charge_dyn(steps::Event::Release, place);
             self.push(ir::Instr::Release { place, site });
         }
     }
@@ -689,9 +684,7 @@ impl Body<'_, '_, '_> {
                 rounded,
             } => self.assign(s, target, value, *rounded),
             StmtKind::Call { call, .. } => {
-                self.push(ir::Instr::Charge {
-                    steps: steps::cost::SIMPLE_STATEMENT,
-                });
+                self.charge(steps::Event::Statement);
                 self.call(call, None);
             }
             StmtKind::If { arms, otherwise } => self.if_stmt(arms, otherwise.as_deref()),
@@ -719,9 +712,7 @@ impl Body<'_, '_, '_> {
     }
 
     fn assign(&mut self, s: &Stmt, target: &Designator, value: &Expr, rounded: bool) {
-        self.push(ir::Instr::Charge {
-            steps: steps::cost::SIMPLE_STATEMENT,
-        });
+        self.charge(steps::Event::Statement);
         // [6]: strict left to right, "incl. target index expressions before the
         // right-hand side". The target's own index expressions are therefore evaluated
         // first, which is what naming the place before the value does.
@@ -766,10 +757,7 @@ impl Body<'_, '_, '_> {
             // "If the target is not `nil`, the object it held is released first, before
             // the move" [7.6]. Unconditionally emitted: whether it is `nil` is a run-time
             // question, and `release` on `nil` is a no-op.
-            self.push(ir::Instr::ChargeDyn {
-                kind: ir::DynCost::ReleaseCount,
-                operand: place,
-            });
+            self.charge_dyn(steps::Event::Release, place);
             self.push(ir::Instr::Release { place, site });
             self.push(ir::Instr::Move {
                 dst: place,
@@ -793,9 +781,7 @@ impl Body<'_, '_, '_> {
     }
 
     fn return_stmt(&mut self, _s: &Stmt, value: Option<&Expr>) {
-        self.push(ir::Instr::Charge {
-            steps: steps::cost::SIMPLE_STATEMENT,
-        });
+        self.charge(steps::Event::Statement);
         let value = match value {
             None => None,
             Some(e) => {
@@ -835,9 +821,7 @@ impl Body<'_, '_, '_> {
         let done = self.fresh_label();
         for (cond, body) in arms {
             // "evaluating the condition of `if`, `elsif` or `while` | 1 each time" [8.4].
-            self.push(ir::Instr::Charge {
-                steps: steps::cost::CONDITION,
-            });
+            self.charge(steps::Event::Condition);
             let Some(c) = self.condition(cond) else {
                 self.low.failed = true;
                 return;
@@ -869,9 +853,7 @@ impl Body<'_, '_, '_> {
         let head = self.fresh_label();
         let done = self.fresh_label();
         self.end_block(ir::Instr::Br { to: head }, head);
-        self.push(ir::Instr::Charge {
-            steps: steps::cost::CONDITION,
-        });
+        self.charge(steps::Event::Condition);
         let Some(c) = self.condition(condition) else {
             self.low.failed = true;
             return;
@@ -908,6 +890,43 @@ impl Body<'_, '_, '_> {
 }
 
 impl Body<'_, '_, '_> {
+    /// Charge a constant-cost row of [8.4].
+    ///
+    /// The event is the row, not a number, so that a charge in the wrong place is a
+    /// *typed* mistake rather than an indistinguishable `1`.
+    fn charge(&mut self, event: steps::Event) {
+        let steps = event
+            .constant_steps()
+            .expect("a constant row of the step table");
+        self.push(ir::Instr::Charge { steps, event });
+    }
+
+    /// Charge a copy price the program text fixes.
+    ///
+    /// Only for a row [8.4] prices by a graph, where lowering can see the whole graph:
+    /// `new(R)` and a string literal. Folding is safe because `copy_price` over a
+    /// statically known graph is a function of the IR, so the two compilers fold the same
+    /// sites and the artifacts stay byte-identical — and it is not coalescing (ADR-005),
+    /// which is about merging two *events* into one charge.
+    fn charge_fixed(&mut self, event: steps::Event, steps: u64) {
+        debug_assert!(
+            matches!(event.pricing(), steps::Pricing::EitherWay),
+            "{} is not priced by a graph",
+            event.describe()
+        );
+        self.push(ir::Instr::Charge { steps, event });
+    }
+
+    /// Charge a row [8.4] prices at run time, over the graph `operand` reaches.
+    fn charge_dyn(&mut self, event: steps::Event, operand: ir::Place) {
+        debug_assert!(
+            event.constant_steps().is_none(),
+            "{} has a constant cost",
+            event.describe()
+        );
+        self.push(ir::Instr::ChargeDyn { event, operand });
+    }
+
     /// The type a value destined for `want` is actually computed in.
     ///
     /// [7.3]: `byte` "mixes with `int` in arithmetic and comparison as an `int` does with
@@ -953,7 +972,7 @@ impl Body<'_, '_, '_> {
     /// following `send` lands in.
     fn charge_tap(&mut self, through: ir::Through) {
         if through == ir::Through::Tap {
-            self.push(ir::Instr::Charge { steps: 1 });
+            self.charge(steps::Event::TapReach);
         }
     }
 
@@ -1136,10 +1155,12 @@ impl Body<'_, '_, '_> {
                 let ty = self.low.expr_ty(e, want).or_else(|| self.string_type())?;
                 let p = self.temp(ty);
                 let site = self.site(e.span);
-                self.push(ir::Instr::ChargeDyn {
-                    kind: ir::DynCost::CopyPrice,
-                    operand: p,
-                });
+                // The literal's length is in the text, so the price is too: one object
+                // of `1 + n` units [8.4], folded rather than recomputed per evaluation.
+                let chars = text.chars().count() as u64;
+                let ch = self.low.ir_types.intern(ir::IrType::Char);
+                let units = self.low.ir_types.ref_array_object_units(ch, chars);
+                self.charge_fixed(steps::Event::CopyPrice, steps::copy_price(1, units));
                 self.push(ir::Instr::NewText {
                     dst: p,
                     constant: k,
@@ -1171,6 +1192,12 @@ impl Body<'_, '_, '_> {
                 let p = self.temp(ty);
                 let site = self.site(e.span);
                 let record = self.referent(ty);
+                // "`new` | the copy price of the objects created" [8.4]. One zeroed
+                // record of a size the type table fixes, so the whole price is a
+                // constant — and `copy_price` of a statically known graph is a function
+                // of the IR, so both compilers fold exactly the same sites.
+                let units = self.low.ir_types.units(record);
+                self.charge_fixed(steps::Event::CopyPrice, steps::copy_price(1, units));
                 self.push(ir::Instr::New {
                     dst: p,
                     ty: record,
@@ -1185,10 +1212,7 @@ impl Body<'_, '_, '_> {
                 let element = self.element_of(self.referent(ty))?;
                 let p = self.temp(ty);
                 let site = self.site(e.span);
-                self.push(ir::Instr::ChargeDyn {
-                    kind: ir::DynCost::CopyPrice,
-                    operand: n,
-                });
+                self.charge_dyn(steps::Event::CopyPrice, n);
                 self.push(ir::Instr::NewArray {
                     dst: p,
                     element,
@@ -1318,11 +1342,11 @@ impl Body<'_, '_, '_> {
             // [8.4]: an add or subtract costs the larger operand's limb count, a
             // multiply or divide the product. Neither is known until it runs, because an
             // intermediate has no declared precision [7.4].
-            let kind = match dec {
-                ir::DecOp::Add | ir::DecOp::Sub => ir::DynCost::FixedAdd,
-                ir::DecOp::Mul | ir::DecOp::Div => ir::DynCost::FixedMul,
+            let event = match dec {
+                ir::DecOp::Add | ir::DecOp::Sub => steps::Event::FixedAddSub,
+                ir::DecOp::Mul | ir::DecOp::Div => steps::Event::FixedMulDiv,
             };
-            self.push(ir::Instr::ChargeDyn { kind, operand: l });
+            self.charge_dyn(event, l);
             self.push(ir::Instr::Dec {
                 op: dec,
                 dst: out,
@@ -1459,7 +1483,7 @@ impl Body<'_, '_, '_> {
                     // the callee dereferences a borrow for free (A-010). [8.4] charges
                     // the conversion 1 step, which is the step the callee then does not
                     // pay per dereference.
-                    self.push(ir::Instr::Charge { steps: 1 });
+                    self.charge(steps::Event::TapConvert);
                     self.push(ir::Instr::Borrow {
                         dst: tmp,
                         src: place,
@@ -1563,9 +1587,7 @@ impl Body<'_, '_, '_> {
 
     /// `raise Name`, or a bare `raise` inside a handler [5.1].
     fn raise_stmt(&mut self, s: &Stmt, name: Option<&crate::ast::QIdent>) {
-        self.push(ir::Instr::Charge {
-            steps: steps::cost::SIMPLE_STATEMENT,
-        });
+        self.charge(steps::Event::Statement);
         let after = self.fresh_label();
         match name {
             None => {
@@ -1594,9 +1616,7 @@ impl Body<'_, '_, '_> {
     /// already does, so a record is the ordinary argument list plus a name. It is a
     /// closed list of places, not a closure [1].
     fn defer_stmt(&mut self, s: &Stmt, call: &Call) {
-        self.push(ir::Instr::Charge {
-            steps: steps::cost::SIMPLE_STATEMENT,
-        });
+        self.charge(steps::Event::Statement);
         let Some((module, name, args)) = self.callee_and_args(call) else {
             return;
         };

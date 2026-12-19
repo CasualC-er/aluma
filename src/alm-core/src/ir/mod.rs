@@ -439,20 +439,28 @@ pub struct Site(pub u32);
 /// What a run-time charge depends on, when the constant is not known at compile time
 /// (ADR-005).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum DynCost {
-    /// The copy price of a graph: `new`, `send`, `answer`, and the variable part of
-    /// `spawn` and `publish` [8.4].
-    CopyPrice,
-    /// A `fixed` add or subtract: the limb count of the larger operand [8.4].
-    FixedAdd,
-    /// A `fixed` multiply or divide: the product of the limb counts [8.4].
-    FixedMul,
-    /// "releasing one object | 1" [8.4], counted over the graph a place owns.
-    ///
-    /// Release walks what the place owns, depth first in field and index order [7.6], so
-    /// the number of objects is not known until it runs — even though the *shape* is
-    /// fixed by the program text, since an array's length and a `nil` field are not.
-    ReleaseCount,
+pub enum DynCost {}
+
+/// The short name a charge prints its step-table row under.
+///
+/// Short, because every charged statement prints one: the textual form is for reading a
+/// procedure, and `charge 1 stmt` beside `charge 1 tap` is the distinction worth seeing.
+fn event_text(e: steps::Event) -> &'static str {
+    match e {
+        steps::Event::Statement => "stmt",
+        steps::Event::Condition => "cond",
+        steps::Event::ProcedureEntry => "entry",
+        steps::Event::FrameUnwind => "unwind",
+        steps::Event::FixedAddSub => "fixedadd",
+        steps::Event::FixedMulDiv => "fixedmul",
+        steps::Event::CopyPrice => "copy",
+        steps::Event::Spawn => "spawn",
+        steps::Event::Publish => "publish",
+        steps::Event::TaskOperation => "task",
+        steps::Event::Release => "release",
+        steps::Event::TapReach => "tap",
+        steps::Event::TapConvert => "borrow",
+    }
 }
 
 /// One IR instruction (`ir.md` §3).
@@ -681,13 +689,19 @@ pub enum Instr {
     },
 
     // §3.8 Accounting ------------------------------------------------------
-    /// A constant number of steps. One site per event, never coalesced (ADR-005).
+    /// A constant number of steps, for the row of [8.4] named by `event`.
+    ///
+    /// One site per event, never coalesced (ADR-005). The event is carried because the
+    /// step *total* is not what determinism rests on: it rests on where the total crosses
+    /// zero, and a charge attributed to the wrong row has the right total and the wrong
+    /// yield point.
     Charge {
         steps: u64,
+        event: steps::Event,
     },
-    /// A cost known only at run time.
+    /// A cost the step table prices at run time, over the graph `operand` reaches.
     ChargeDyn {
-        kind: DynCost,
+        event: steps::Event,
         operand: Place,
     },
     /// A yield point: the budget is tested here.
@@ -1214,17 +1228,10 @@ fn instr_text(i: &Instr) -> String {
             places_text(args),
             site.0
         ),
-        Instr::Charge { steps } => format!("charge {steps}"),
-        Instr::ChargeDyn { kind, operand } => format!(
-            "chargedyn {} {}",
-            match kind {
-                DynCost::CopyPrice => "copy",
-                DynCost::FixedAdd => "fixedadd",
-                DynCost::FixedMul => "fixedmul",
-                DynCost::ReleaseCount => "release",
-            },
-            place_text(*operand)
-        ),
+        Instr::Charge { steps, event } => format!("charge {steps} {}", event_text(*event)),
+        Instr::ChargeDyn { event, operand } => {
+            format!("chargedyn {} {}", event_text(*event), place_text(*operand))
+        }
         Instr::Safepoint => "safepoint".to_owned(),
     }
 }
@@ -1576,7 +1583,10 @@ mod tests {
             blocks: vec![Block {
                 label: Label(0),
                 instrs: vec![
-                    Instr::Charge { steps: 1 },
+                    Instr::Charge {
+                        steps: 1,
+                        event: steps::Event::ProcedureEntry,
+                    },
                     Instr::Compare {
                         op: CmpOp::Lt,
                         dst: Place::Slot(1),

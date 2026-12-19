@@ -279,13 +279,44 @@ run: "objects the recorded call refers to stay reachable until it has run".
 
 | Instruction | Meaning |
 |---|---|
-| `charge n` | a constant number of steps, one site per event (ADR-005) |
-| `chargedyn k p` | a cost known only at run time: a copy price, or a limb count |
+| `charge n e` | `n` steps for row `e` of [8.4]'s step table, one site per event (ADR-005) |
+| `chargedyn e p` | row `e`, priced at run time over the graph `p` reaches |
 | `safepoint` | a yield point: the budget is tested here |
 
 Never coalesced. Folding a block's charges into one subtraction moves the yield point,
 which moves the round a following `send` lands in — so the charges are part of the
 program's observable behaviour and not an implementation detail.
+
+**A charge names the row it pays.** Determinism does not rest on the step *total*; it
+rests on where the total crosses zero. A charge attributed to the wrong event has the
+right total and the wrong yield point, and nothing about the numbers alone can tell the
+two apart. Carrying the row makes the attribution part of the artifact, so the fixpoint
+comparison checks that the two compilers agree about *why* each step is charged and not
+merely how many. The thirteen charged rows are tagged in the order [8.4] lists them; the
+fourteenth, "`int` and `byte` arithmetic, comparison, indexing | free", is the absence of
+a charge.
+
+A row is priced in one of three ways, and the verifier holds each to its own form:
+
+- **Flat.** Every flat row of [8.4] costs exactly 1. Anything else means a cost was
+  computed where it should have been looked up.
+- **Run-time only.** A `fixed` limb count and a release walk: the count is a property of
+  the value, not of the text ([7.4]'s intermediates have no declared precision, and an
+  array's length and a `nil` field are not in the source). A constant here would be a
+  guess, and the two compilers would have to guess alike.
+- **Either way.** A copy price. `new(R)` creates one object whose size the type table
+  fixes, and a string literal a known length, so those sites charge a constant;
+  `new(array of T, n)`, `send` and `publish` copy a shape the run decides. Folding is
+  safe because the copy price of a statically known graph is a function of the IR, so
+  both compilers fold exactly the same sites — and it is not coalescing, which is about
+  merging two *events* into one charge.
+
+**Three rows no instruction carries.** A simple statement, a condition and entering a
+procedure are placed by the shape of the program rather than by an instruction, so the
+verifier cannot check them: it does not know how many statements there were. They are
+audited against the parse tree instead, by `almc0/tests/charges.rs`, over every corpus
+program that lowers. The fourth, unwinding a frame, has no emitted charge at all — the
+unwinder counts it (ADR-006).
 
 ### 3.9 Tasks, links, replies and views *(Phase 6)*
 
@@ -457,11 +488,16 @@ what [3.5] asks for, since two declared types with one layout stay distinct.
 - A `charge` of zero steps is a lowering bug, not a free instruction: the events of
   [8.4] all cost at least one step, so a zero means a charge was computed rather than
   looked up.
-- An instruction whose cost is not constant is **immediately preceded by the
-  `charge.dyn` that prices it**, with the matching cost kind: a `fixed` add or subtract
-  by `fixedadd`, a multiply or divide by `fixedmul`, a `newarray` by `copyprice`. Before,
-  not after, because a task whose budget runs out must park at the charge rather than
-  after doing the work.
+- **Every instruction is classified as charged or free, exhaustively.** A charged one is
+  immediately preceded by the charge naming its row, and — the converse, which matters as
+  much — a charge for a row an instruction realizes is immediately followed by that
+  instruction. A spurious charge moves the yield point exactly as a missing one does.
+  Before the instruction, not after, because a task whose budget runs out must park at
+  the charge rather than after doing the work. The classification is an exhaustive match
+  in the verifier, so an instruction added later cannot skip the decision.
+- A charge's number agrees with its row's pricing: flat rows cost 1, run-time rows may
+  not be charged as constants, and a folded copy price is at least one step, since the
+  table charges one per object and every site creates one.
 
 ### 8.5 Control flow and `try` regions
 

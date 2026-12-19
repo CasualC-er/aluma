@@ -72,6 +72,10 @@ jobs:
       # hand: this fails the job if a row names a test that does not exist, or claims to
       # be tested while naming none.
       - run: cargo test -p almc0 --test matrix
+      # The three rows of [8.4] no instruction carries — a statement, a condition,
+      # entering a procedure — counted in the parse tree and compared with the charges
+      # in the emitted IR. `--nocapture` so the audited count is in the log.
+      - run: cargo test -p almc0 --test charges -- --nocapture
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —

@@ -37,11 +37,12 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Block, CmpOp, ConstId, Constant, Constants, DecOp, DynCost, Field, Handler, Instr, IntOp,
-    IrType, Label, Module, Place, Procedure, Program, Region, RoundMode, Share, Site, Slot,
-    Through, TypeId, Types,
+    Block, CmpOp, ConstId, Constant, Constants, DecOp, Field, Handler, Instr, IntOp, IrType, Label,
+    Module, Place, Procedure, Program, Region, RoundMode, Share, Site, Slot, Through, TypeId,
+    Types,
 };
 use crate::options::Options;
+use crate::steps;
 
 /// Identifies the format. ASCII, so a `file(1)`-style peek shows what it is.
 pub const MAGIC: &[u8; 8] = b"ALUMAIR\0";
@@ -107,6 +108,66 @@ mod op {
 }
 
 /// Constant-pool tags, in the order of `ir.md` §2.3.
+/// Step-table event tags, hand-numbered in the order of [8.4]'s rows.
+///
+/// Numbered by hand for the same reason the opcodes are (§7): a row inserted into the
+/// table must not renumber the rows after it and change every artifact's bytes without
+/// changing any source.
+mod ev {
+    pub const STATEMENT: u8 = 0x01;
+    pub const CONDITION: u8 = 0x02;
+    pub const PROCEDURE_ENTRY: u8 = 0x03;
+    pub const FRAME_UNWIND: u8 = 0x04;
+    pub const FIXED_ADD_SUB: u8 = 0x05;
+    pub const FIXED_MUL_DIV: u8 = 0x06;
+    pub const COPY_PRICE: u8 = 0x07;
+    pub const SPAWN: u8 = 0x08;
+    pub const PUBLISH: u8 = 0x09;
+    pub const TASK_OPERATION: u8 = 0x0a;
+    pub const RELEASE: u8 = 0x0b;
+    pub const TAP_REACH: u8 = 0x0c;
+    pub const TAP_CONVERT: u8 = 0x0d;
+}
+
+/// The tag for a step-table event.
+const fn event_tag(e: steps::Event) -> u8 {
+    match e {
+        steps::Event::Statement => ev::STATEMENT,
+        steps::Event::Condition => ev::CONDITION,
+        steps::Event::ProcedureEntry => ev::PROCEDURE_ENTRY,
+        steps::Event::FrameUnwind => ev::FRAME_UNWIND,
+        steps::Event::FixedAddSub => ev::FIXED_ADD_SUB,
+        steps::Event::FixedMulDiv => ev::FIXED_MUL_DIV,
+        steps::Event::CopyPrice => ev::COPY_PRICE,
+        steps::Event::Spawn => ev::SPAWN,
+        steps::Event::Publish => ev::PUBLISH,
+        steps::Event::TaskOperation => ev::TASK_OPERATION,
+        steps::Event::Release => ev::RELEASE,
+        steps::Event::TapReach => ev::TAP_REACH,
+        steps::Event::TapConvert => ev::TAP_CONVERT,
+    }
+}
+
+/// The event a tag names, or `None` for a tag this reader does not know.
+const fn tag_event(t: u8) -> Option<steps::Event> {
+    Some(match t {
+        ev::STATEMENT => steps::Event::Statement,
+        ev::CONDITION => steps::Event::Condition,
+        ev::PROCEDURE_ENTRY => steps::Event::ProcedureEntry,
+        ev::FRAME_UNWIND => steps::Event::FrameUnwind,
+        ev::FIXED_ADD_SUB => steps::Event::FixedAddSub,
+        ev::FIXED_MUL_DIV => steps::Event::FixedMulDiv,
+        ev::COPY_PRICE => steps::Event::CopyPrice,
+        ev::SPAWN => steps::Event::Spawn,
+        ev::PUBLISH => steps::Event::Publish,
+        ev::TASK_OPERATION => steps::Event::TaskOperation,
+        ev::RELEASE => steps::Event::Release,
+        ev::TAP_REACH => steps::Event::TapReach,
+        ev::TAP_CONVERT => steps::Event::TapConvert,
+        _ => return None,
+    })
+}
+
 mod kon {
     pub const INT: u8 = 0x01;
     pub const FIXED: u8 = 0x02;
@@ -729,18 +790,14 @@ impl Writer {
                 self.places(args);
                 self.site(*site);
             }
-            Instr::Charge { steps } => {
+            Instr::Charge { steps, event } => {
                 self.byte(op::CHARGE);
                 self.uint(*steps);
+                self.byte(event_tag(*event));
             }
-            Instr::ChargeDyn { kind, operand } => {
+            Instr::ChargeDyn { event, operand } => {
                 self.byte(op::CHARGE_DYN);
-                self.byte(match kind {
-                    DynCost::CopyPrice => 0,
-                    DynCost::FixedAdd => 1,
-                    DynCost::FixedMul => 2,
-                    DynCost::ReleaseCount => 3,
-                });
+                self.byte(event_tag(*event));
                 self.place(*operand);
             }
             Instr::Safepoint => self.byte(op::SAFEPOINT),
@@ -1383,22 +1440,33 @@ impl Reader<'_> {
                 args: self.places()?,
                 site: self.site()?,
             },
-            op::CHARGE => Instr::Charge {
-                steps: self.uint("a step count")?,
-            },
-            op::CHARGE_DYN => {
-                let k = self.byte("a dynamic cost")?;
-                Instr::ChargeDyn {
-                    kind: match k {
-                        0 => DynCost::CopyPrice,
-                        1 => DynCost::FixedAdd,
-                        2 => DynCost::FixedMul,
-                        3 => DynCost::ReleaseCount,
-                        other => {
+            op::CHARGE => {
+                let count = self.uint("a step count")?;
+                let t = self.byte("a step-table event")?;
+                Instr::Charge {
+                    steps: count,
+                    event: match tag_event(t) {
+                        Some(e) => e,
+                        None => {
                             return Err(ReadError::Unknown {
                                 at,
-                                what: "dynamic cost",
-                                tag: u64::from(other),
+                                what: "step-table event",
+                                tag: u64::from(t),
+                            });
+                        }
+                    },
+                }
+            }
+            op::CHARGE_DYN => {
+                let k = self.byte("a step-table event")?;
+                Instr::ChargeDyn {
+                    event: match tag_event(k) {
+                        Some(e) => e,
+                        None => {
+                            return Err(ReadError::Unknown {
+                                at,
+                                what: "step-table event",
+                                tag: u64::from(k),
                             });
                         }
                     },
@@ -1722,8 +1790,6 @@ mod tests {
                 args: vec![s1],
                 site: Site(0),
             },
-            Instr::Charge { steps: 1 },
-            Instr::Charge { steps: u64::MAX },
             Instr::Safepoint,
         ];
         for op in [IntOp::Add, IntOp::Sub, IntOp::Mul, IntOp::Div, IntOp::Mod] {
@@ -1770,13 +1836,14 @@ mod tests {
                 site: Site(0),
             });
         }
-        for kind in [
-            DynCost::CopyPrice,
-            DynCost::FixedAdd,
-            DynCost::FixedMul,
-            DynCost::ReleaseCount,
-        ] {
-            instrs.push(Instr::ChargeDyn { kind, operand: s0 });
+        // Every row of the step table, so that a row added without a tag fails here
+        // rather than at the first artifact that happens to charge it.
+        for (_, event) in steps::Event::TABLE {
+            let Some(event) = event else { continue };
+            match event.constant_steps() {
+                Some(steps) => instrs.push(Instr::Charge { steps, event }),
+                None => instrs.push(Instr::ChargeDyn { event, operand: s0 }),
+            }
         }
 
         let proc = Procedure {

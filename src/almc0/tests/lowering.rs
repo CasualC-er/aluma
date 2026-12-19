@@ -279,7 +279,7 @@ fn byte_narrowing_is_checked_and_a_call_result_takes_selectors() {
     // `n := b` and `n := valued().age` need nothing. This is the half a verifier that
     // demanded the check unconditionally would get wrong.
     assert!(
-        start.contains("charge 1\n      copy s1 s0\n"),
+        start.contains("charge 1 stmt\n      copy s1 s0\n"),
         "`n := b` must be a bare copy:\n{start}"
     );
 

@@ -17,10 +17,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Block, Constant, DecOp, DynCost, Instr, IrType, Label, Place, Procedure, Program, Through,
-    TypeId, Types,
+    Block, Constant, DecOp, Instr, IrType, Label, Place, Procedure, Program, Through, TypeId, Types,
 };
 use crate::exception::Predefined;
+use crate::steps;
 
 /// One reason an IR was rejected.
 ///
@@ -856,42 +856,78 @@ impl<'a> Verifier<'a> {
                         ));
                     }
                 }
-                Instr::Charge { steps: 0 } => {
-                    bad(
-                        "charges zero steps; every event of [8.4] costs at least one (ir.md §8.4)"
-                            .to_owned(),
-                    );
+                Instr::Charge { steps, event } => match event.pricing() {
+                    steps::Pricing::Flat(want) if want == *steps => {}
+                    steps::Pricing::Flat(want) => bad(format!(
+                        "charges {steps} steps for \"{}\", which [8.4] prices at {want}",
+                        event.describe()
+                    )),
+                    // A limb count or a release walk cannot be charged as a constant: the
+                    // constant would be a guess, and the two compilers would have to guess
+                    // alike.
+                    steps::Pricing::Runtime => bad(format!(
+                        "charges a constant {steps} for \"{}\", which [8.4] prices at run \
+                         time: it needs a `chargedyn`",
+                        event.describe()
+                    )),
+                    // A copy price may be folded where the graph is fixed by the text,
+                    // but never to nothing: the table charges one step per object, and
+                    // every site creates at least one.
+                    steps::Pricing::EitherWay if *steps >= 1 => {}
+                    steps::Pricing::EitherWay => bad(format!(
+                        "charges nothing for \"{}\"; a copy price is at least one step per \
+                         object [8.4]",
+                        event.describe()
+                    )),
+                },
+                Instr::ChargeDyn { event, .. } => {
+                    if let steps::Pricing::Flat(want) = event.pricing() {
+                        bad(format!(
+                            "prices \"{}\" at run time, but [8.4] gives it the constant {want}",
+                            event.describe()
+                        ));
+                    }
                 }
                 _ => {}
             }
 
-            // §8.4: a dynamically-priced event is immediately preceded by its charge.
-            let before = || ii.checked_sub(1).and_then(|j| b.instrs.get(j));
-            if let Some(wanted) = dynamic_cost(instr) {
-                match before() {
-                    Some(Instr::ChargeDyn { kind, .. }) if *kind == wanted => {}
-                    _ => pending.push((
+            // §8.4, both directions. A charged event is immediately preceded by its
+            // charge, *and* a placed charge is immediately followed by the event it
+            // prices. The converse matters as much as the rule: a spurious charge moves
+            // the yield point exactly as a missing one does.
+            let before = ii.checked_sub(1).and_then(|j| b.instrs.get(j));
+            let after = b.instrs.get(ii + 1);
+            if let Some(wanted) = charged_event(instr) {
+                let paid = match before {
+                    Some(Instr::Charge { event, .. }) | Some(Instr::ChargeDyn { event, .. }) => {
+                        *event == wanted
+                    }
+                    _ => false,
+                };
+                if !paid {
+                    pending.push((
                         ii,
                         format!(
-                            "needs a `charge.dyn {wanted:?}` immediately before it, so that a task \
-                             out of budget parks before the work (ir.md §8.4)"
+                            "is \"{}\", which [8.4] charges: it needs that charge immediately \
+                             before it, so that a task out of budget parks before the work \
+                             (ir.md §8.4)",
+                            wanted.describe()
                         ),
-                    )),
+                    ));
                 }
             }
-            // And so is an event the step table prices at one step for the type of its
-            // operand rather than for the shape of the statement.
-            if let Some(event) = unit_cost(instr) {
-                match before() {
-                    Some(Instr::Charge { steps: 1 }) => {}
-                    _ => pending.push((
-                        ii,
-                        format!(
-                            "is {event}, which [8.4] charges 1 step: it needs a `charge 1` \
-                             immediately before it (ir.md §8.4)"
-                        ),
-                    )),
-                }
+            if let Instr::Charge { event, .. } | Instr::ChargeDyn { event, .. } = instr
+                && placed_by_its_instruction(*event)
+                && charged_event(after.unwrap_or(&Instr::Safepoint)) != Some(*event)
+            {
+                pending.push((
+                    ii,
+                    format!(
+                        "charges \"{}\" but the instruction after it is not that event; a \
+                         charge nobody pays for moves the yield point (ir.md §8.4)",
+                        event.describe()
+                    ),
+                ));
             }
         }
         for (ii, what) in pending {
@@ -1077,17 +1113,23 @@ fn site_of(i: &Instr) -> Option<super::Site> {
     }
 }
 
-/// The events of [8.4] that cost exactly one step and are not statements.
+/// The row of [8.4] an instruction is charged under, when the charge sits immediately
+/// before it.
 ///
-/// The statement, condition and procedure-entry charges are placed by the shape of the
-/// program, so a missing one shows up as a wrong total. These three are placed by the
-/// *type* of an operand, which no later pass can recover: whether a dereference went
-/// through a tap decides whether a step was due, and a task that should have yielded one
-/// step earlier lands its next `send` in a different round [8.7]. So the verifier
-/// requires the charge the way §8.4 requires a dynamic one — immediately before, so a
-/// task out of budget parks rather than doing the work first.
-fn unit_cost(i: &Instr) -> Option<&'static str> {
+/// **Exhaustive on purpose.** Every instruction either names a row or is explicitly
+/// free, so a new instruction cannot be added without someone deciding which it is —
+/// which is the failure mode the step table has no other defence against. An
+/// unclassified instruction that should have been charged is invisible: the IR verifies,
+/// the program runs, and a task yields one step late, which moves the round its next
+/// `send` lands in [8.7].
+///
+/// The three rows this cannot see are the ones placed by the *shape* of the program
+/// rather than by an instruction — a simple statement, a condition, and entering a
+/// procedure. Those are audited against the source instead, by
+/// `almc0/tests/charges.rs`, because only the AST knows how many statements there were.
+fn charged_event(i: &Instr) -> Option<steps::Event> {
     match i {
+        // Priced by the type of an operand.
         Instr::Field {
             through: Through::Tap,
             ..
@@ -1095,22 +1137,86 @@ fn unit_cost(i: &Instr) -> Option<&'static str> {
         | Instr::Elem {
             through: Through::Tap,
             ..
-        } => Some("reaching a field or element through a `tap`"),
-        Instr::Borrow { .. } => Some("converting a `tap` argument to a `ref` parameter [7.2]"),
-        _ => None,
+        } => Some(steps::Event::TapReach),
+        Instr::Borrow { .. } => Some(steps::Event::TapConvert),
+
+        // Priced at run time.
+        Instr::Dec { op, .. } => Some(match op {
+            DecOp::Add | DecOp::Sub => steps::Event::FixedAddSub,
+            DecOp::Mul | DecOp::Div => steps::Event::FixedMulDiv,
+        }),
+        Instr::New { .. } | Instr::NewArray { .. } | Instr::NewText { .. } => {
+            Some(steps::Event::CopyPrice)
+        }
+        Instr::Release { .. } => Some(steps::Event::Release),
+
+        // Free: "`int` and `byte` arithmetic, comparison, indexing | free" [8.4], and
+        // expressions in general, "because their size is fixed by the program text".
+        Instr::Field {
+            through: Through::Ref,
+            ..
+        }
+        | Instr::Elem {
+            through: Through::Ref,
+            ..
+        }
+        | Instr::Shared { .. }
+        | Instr::Load { .. }
+        | Instr::Copy { .. }
+        | Instr::Move { .. }
+        | Instr::Taken { .. }
+        | Instr::Nil { .. }
+        | Instr::Int { .. }
+        | Instr::IntNeg { .. }
+        | Instr::DecNeg { .. }
+        | Instr::Rescale { .. }
+        | Instr::Compare { .. }
+        | Instr::Same { .. }
+        | Instr::Not { .. }
+        | Instr::ByteCheck { .. } => None,
+
+        // Charged elsewhere, not here. A `call` is charged *inside* the callee, by its
+        // procedure-entry charge, which is why a call is not a charged event at the call
+        // site; the statement charge covers the statement it is part of. `ret`, `raise`
+        // and `reraise` are charged by the unwinder, one step per frame (ADR-006), which
+        // no emitted instruction can count.
+        Instr::Call { .. }
+        | Instr::CallP { .. }
+        | Instr::Br { .. }
+        | Instr::BrIf { .. }
+        | Instr::Ret { .. }
+        | Instr::TryEnter { .. }
+        | Instr::TryLeave { .. }
+        | Instr::Raise { .. }
+        | Instr::Reraise
+        | Instr::Status { .. }
+        | Instr::DeferRec { .. }
+        | Instr::Charge { .. }
+        | Instr::ChargeDyn { .. }
+        | Instr::Safepoint => None,
     }
 }
 
-/// The cost kind an instruction must be priced with, when its cost is not constant.
-fn dynamic_cost(i: &Instr) -> Option<DynCost> {
-    match i {
-        Instr::Dec { op, .. } => Some(match op {
-            DecOp::Add | DecOp::Sub => DynCost::FixedAdd,
-            DecOp::Mul | DecOp::Div => DynCost::FixedMul,
-        }),
-        Instr::NewArray { .. } => Some(DynCost::CopyPrice),
-        Instr::Release { .. } => Some(DynCost::ReleaseCount),
-        _ => None,
+/// Is this row charged immediately before the instruction that realizes it?
+///
+/// True for every row an instruction can be recognised by, and false for the three that
+/// are placed by the shape of the program — a statement, a condition, entering a
+/// procedure — plus the frame unwind, which no instruction carries at all.
+const fn placed_by_its_instruction(e: steps::Event) -> bool {
+    match e {
+        steps::Event::TapReach
+        | steps::Event::TapConvert
+        | steps::Event::FixedAddSub
+        | steps::Event::FixedMulDiv
+        | steps::Event::CopyPrice
+        | steps::Event::Release
+        | steps::Event::Spawn
+        | steps::Event::Publish
+        | steps::Event::TaskOperation => true,
+        steps::Event::Statement
+        | steps::Event::Condition
+        | steps::Event::ProcedureEntry
+        | steps::Event::FrameUnwind => false,
     }
 }
 
@@ -1253,7 +1359,10 @@ mod tests {
                 Block {
                     label: Label(0),
                     instrs: vec![
-                        Instr::Charge { steps: 1 },
+                        Instr::Charge {
+                            steps: 1,
+                            event: steps::Event::ProcedureEntry,
+                        },
                         Instr::Load {
                             dst: Place::Slot(1),
                             constant: zero,
@@ -1290,7 +1399,10 @@ mod tests {
                 Block {
                     label: Label(2),
                     instrs: vec![
-                        Instr::Charge { steps: 1 },
+                        Instr::Charge {
+                            steps: 1,
+                            event: steps::Event::TapReach,
+                        },
                         Instr::Field {
                             dst: 0,
                             base: Place::Slot(2),
@@ -1305,7 +1417,10 @@ mod tests {
                             right: Place::Computed(0),
                             site: Site(1),
                         },
-                        Instr::Charge { steps: 1 },
+                        Instr::Charge {
+                            steps: 1,
+                            event: steps::Event::TapReach,
+                        },
                         Instr::Field {
                             dst: 1,
                             base: Place::Slot(2),
@@ -1667,7 +1782,13 @@ mod tests {
                 .iter()
                 .position(|i| matches!(i, Instr::Borrow { .. }))
                 .expect("the borrow");
-            instrs.insert(at, Instr::Charge { steps: 1 });
+            instrs.insert(
+                at,
+                Instr::Charge {
+                    steps: 1,
+                    event: steps::Event::TapConvert,
+                },
+            );
         }
         assert_eq!(verify(&p), vec![], "two `ref` dereferences cost nothing");
 
@@ -1690,10 +1811,68 @@ mod tests {
     }
 
     #[test]
-    fn a_charge_of_zero_steps_is_rejected() {
+    fn a_charge_must_agree_with_the_row_it_names() {
+        // Every constant row of [8.4] costs exactly 1, so any other number means a cost
+        // was computed where it should have been looked up.
         let mut p = sum();
-        body(&mut p, 0)[0] = Instr::Charge { steps: 0 };
-        rejects(&p, "charges zero steps");
+        body(&mut p, 0)[0] = Instr::Charge {
+            steps: 0,
+            event: steps::Event::ProcedureEntry,
+        };
+        rejects(&p, "which [8.4] prices at 1");
+
+        // A limb count cannot be charged as a constant: the constant would be a guess,
+        // and the two compilers would have to guess alike.
+        let mut p = sum();
+        body(&mut p, 0)[0] = Instr::Charge {
+            steps: 1,
+            event: steps::Event::FixedAddSub,
+        };
+        rejects(&p, "prices at run time");
+
+        // A copy price *may* be a constant, where the graph is fixed by the text — but
+        // never zero, since the table charges a step per object and every site makes one.
+        let mut p = sum();
+        body(&mut p, 0)[0] = Instr::Charge {
+            steps: 0,
+            event: steps::Event::CopyPrice,
+        };
+        rejects(&p, "charges nothing");
+
+        // And the reverse: a constant row priced at run time.
+        let mut p = sum();
+        body(&mut p, 0)[0] = Instr::ChargeDyn {
+            event: steps::Event::ProcedureEntry,
+            operand: Place::Slot(0),
+        };
+        rejects(&p, "gives it the constant 1");
+    }
+
+    #[test]
+    fn a_charge_nobody_pays_for_is_rejected() {
+        // The converse of requiring the charge: a charge for a placed event that is not
+        // followed by that event moves the yield point exactly as a missing one does.
+        let mut p = sum();
+        body(&mut p, 2).insert(
+            0,
+            Instr::Charge {
+                steps: 1,
+                event: steps::Event::TapReach,
+            },
+        );
+        rejects(&p, "the instruction after it is not that event");
+
+        // A statement charge is *not* placed that way — it sits at the head of a
+        // statement, which is many instructions — so the same insertion is legal.
+        let mut p = sum();
+        body(&mut p, 2).insert(
+            0,
+            Instr::Charge {
+                steps: 1,
+                event: steps::Event::Statement,
+            },
+        );
+        assert_eq!(verify(&p), vec![]);
     }
 
     #[test]
@@ -1712,14 +1891,14 @@ mod tests {
             right: Place::Slot(1),
             site: Site(1),
         };
-        rejects(&p, "charge.dyn FixedMul");
+        rejects(&p, "`fixed` multiply or divide");
 
         // With the charge in front of it, it passes.
         let instrs = body(&mut p, 2);
         instrs.insert(
             2,
             Instr::ChargeDyn {
-                kind: DynCost::FixedMul,
+                event: steps::Event::FixedMulDiv,
                 operand: Place::Slot(1),
             },
         );
@@ -1739,11 +1918,11 @@ mod tests {
         instrs.insert(
             2,
             Instr::ChargeDyn {
-                kind: DynCost::FixedAdd,
+                event: steps::Event::FixedAddSub,
                 operand: Place::Slot(1),
             },
         );
-        rejects(&p, "charge.dyn CopyPrice");
+        rejects(&p, "which [8.4] charges: it needs that charge");
     }
 
     // -- §8.5 ------------------------------------------------------------
