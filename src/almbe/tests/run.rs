@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -17,13 +18,66 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
-/// The directory cargo put this profile's binaries in — `almbe` is in it, and so is the
-/// `almrt` archive, which is a dev-dependency of this crate precisely so that it is.
+/// The directory cargo put this profile's binaries in — `almbe` and `almc0` are in it.
 fn build_dir() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_almbe"))
         .parent()
         .expect("a build directory")
         .to_path_buf()
+}
+
+/// The `almrt` archive the generated binary links against, built here.
+///
+/// A dev-dependency on `almrt` is **not** enough, which cost a mutation test: `almrt` is
+/// `crate-type = ["staticlib", "rlib"]`, and a dependency builds the rlib. The `.a` is
+/// produced only by building the package, so between one `cargo build -p almrt` and the
+/// next every change to the runtime is invisible here — the gate reports 0 wrong while
+/// running a binary from before the change. Existence was all this used to check.
+///
+/// Built once per process. Cargo's own lock is not held while tests run, so a nested
+/// build is safe; a failure to build is a failure of the gate, not a pending case.
+fn runtime_archive() -> PathBuf {
+    static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+        let profile = if cfg!(debug_assertions) {
+            "dev"
+        } else {
+            "release"
+        };
+        let out = Command::new(cargo)
+            .arg("build")
+            .arg("--profile")
+            .arg(profile)
+            .arg("-p")
+            .arg("almrt")
+            .current_dir(repo_root())
+            .output()
+            .expect("cargo, to build the runtime archive");
+        assert!(
+            out.status.success(),
+            "`cargo build -p almrt` failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let archive = build_dir().join("libalmrt.a");
+        assert!(
+            archive.exists(),
+            "no {} after building `almrt`",
+            archive.display()
+        );
+        archive
+    })
+    .clone()
+}
+
+/// Why a case produced no answer.
+///
+/// The two are not the same thing and must not land in the same bucket: a `Pending` is
+/// the schedule speaking — a feature this compiler does not have yet — while a `Failed`
+/// is a defect. A timeout reported as pending is a hang that looks like progress.
+enum Trouble {
+    Pending(String),
+    Failed(String),
 }
 
 struct Outcome {
@@ -33,7 +87,7 @@ struct Outcome {
 }
 
 /// Compile, link and run one case. `Err` is "not buildable yet", not a failure.
-fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, String> {
+fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, Trouble> {
     let artifact = work.join("program.almir");
     // `CARGO_BIN_EXE_*` exists only for the crate that declares the binary, so `almc0`
     // is found beside `almbe` instead. Same directory, same profile.
@@ -43,21 +97,16 @@ fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, String> 
         .arg(&artifact)
         .arg(m.main_path())
         .output()
-        .map_err(|e| format!("almc0: {e}"))?;
+        .map_err(|e| Trouble::Failed(format!("almc0: {e}")))?;
     if !out.status.success() {
-        return Err(format!(
+        return Err(Trouble::Pending(format!(
             "almc0: {}",
             String::from_utf8_lossy(&out.stderr).trim().to_owned()
-        ));
+        )));
     }
 
     let binary = work.join("program");
-    let runtime = build_dir().join("libalmrt.a");
-    assert!(
-        runtime.exists(),
-        "no {} — `almrt` must be built for this test",
-        runtime.display()
-    );
+    let runtime = runtime_archive();
     let out = Command::new(env!("CARGO_BIN_EXE_almbe"))
         .arg(&artifact)
         .arg("-o")
@@ -65,9 +114,11 @@ fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, String> 
         .arg("--runtime")
         .arg(&runtime)
         .output()
-        .map_err(|e| format!("almbe: {e}"))?;
+        .map_err(|e| Trouble::Failed(format!("almbe: {e}")))?;
     if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+        return Err(Trouble::Pending(
+            String::from_utf8_lossy(&out.stderr).trim().to_owned(),
+        ));
     }
 
     let mut child = Command::new(&binary)
@@ -76,21 +127,51 @@ fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, String> 
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("running it: {e}"))?;
+        .map_err(|e| Trouble::Failed(format!("running it: {e}")))?;
     {
         use std::io::Write;
         let stdin = child.stdin.as_mut().expect("a pipe");
         let _ = stdin.write_all(m.stdin.as_bytes());
     }
+    // A corpus program is meant to finish. One that does not is a failure of the thing
+    // under test, and without a deadline it is a failure of the *gate*: a mutation of
+    // the budget refresh turned `run-out-of-steps-caught` into an endless loop and the
+    // whole suite simply stopped, with no output and nothing naming the case.
+    wait_or_kill(&mut child, Duration::from_secs(20))?;
     let finished = child
         .wait_with_output()
-        .map_err(|e| format!("waiting: {e}"))?;
+        .map_err(|e| Trouble::Failed(format!("waiting: {e}")))?;
     Ok(Outcome {
         // A signal has no exit code; report it as something no manifest can expect.
         status: finished.status.code().unwrap_or(-1),
         stdout: String::from_utf8_lossy(&finished.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&finished.stderr).into_owned(),
     })
+}
+
+/// Wait for a child, killing it if it outlives the deadline.
+///
+/// Polled rather than blocked on, because `std` has no timed wait. The interval is short
+/// enough that a program which finishes normally is not measurably delayed and long
+/// enough that the poll costs nothing against a 20-second deadline.
+fn wait_or_kill(child: &mut std::process::Child, limit: Duration) -> Result<(), Trouble> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => return Ok(()),
+            Ok(None) => {}
+            Err(e) => return Err(Trouble::Failed(format!("waiting: {e}"))),
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Trouble::Failed(format!(
+                "did not finish within {}s",
+                limit.as_secs()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Every corpus directory whose manifest says `mode = run`, in path order.
@@ -149,7 +230,10 @@ fn every_program_that_builds_gives_the_answer_its_manifest_states() {
         let case = work.join(shown.replace(['/', '\\'], "__"));
         std::fs::create_dir_all(&case).expect("a case directory");
         match build_and_run(&m, &case) {
-            Err(why) => pending.push(format!("{shown}: {}", why.lines().next().unwrap_or(""))),
+            Err(Trouble::Pending(why)) => {
+                pending.push(format!("{shown}: {}", why.lines().next().unwrap_or("")));
+            }
+            Err(Trouble::Failed(why)) => wrong.push(format!("{shown}: {why}")),
             Ok(got) => {
                 ran += 1;
                 if got.status != m.exit {

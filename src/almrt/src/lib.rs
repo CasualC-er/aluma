@@ -315,34 +315,75 @@ pub unsafe extern "C" fn alm_leave(frame: *mut Frame) {
     t.live -= words;
 }
 
-/// `(i64 steps) -> i32` — subtract, then test [8.4].
+/// `(i64 steps) -> i32` — subtract, then test [8.4]. A **status**, not a park flag.
 ///
 /// Subtract *unconditionally* and test afterwards: "an operation cannot be interrupted:
 /// if it costs more than the budget left, it completes and the balance goes negative".
 /// The balance is signed for the same reason — an unsigned one would wrap into an
 /// enormous positive budget at exactly the moment the task should stop.
+///
+/// A spent budget is handled here and not by the caller. Parking is "not an interruption
+/// point" [8.4]: the task simply does not run until a refresh, which is nothing generated
+/// code can observe or needs to branch on. `--strict-steps` is the case that *is*
+/// observable — "a task whose balance has reached zero or below raises `OutOfSteps` at
+/// the next step it is charged" — and that is what the status carries.
 #[unsafe(no_mangle)]
 pub extern "C" fn alm_charge(steps: i64) -> i32 {
     let t = task();
     t.steps -= steps;
-    i32::from(t.steps <= 0)
+    if t.steps > 0 {
+        return abi::status::OK;
+    }
+    if t.flags & abi::task::FLAG_STRICT_STEPS as i64 != 0 {
+        raise(alm_core::Predefined::OutOfSteps);
+        // "its balance is then set to `N` so that handlers and deferred calls can run"
+        // [8.4] — without which the handler's own first charge would raise again, and a
+        // program could never catch `OutOfSteps` at all.
+        t.steps = option("steps");
+        return abi::status::RAISED;
+    }
+    park();
+    abi::status::OK
 }
 
 /// `() -> void` — park until a round refreshes the budget [8.4].
 ///
-/// With one task and no scheduler there is nobody to park for, so the round simply
-/// advances. `--strict-steps` is the case that is *not* a yield: [8.4] makes a spent
-/// budget raise `OutOfSteps` instead, and the task does not continue.
+/// Generated code no longer calls this: a charge parks itself, since parking is not
+/// something the caller can see. It stays an entry point because `sync()` and the
+/// blocking calls of [8.3] are explicit yields in the program text, and they are Phase
+/// 6's to emit.
 #[unsafe(no_mangle)]
 pub extern "C" fn alm_yield() {
+    park();
+}
+
+/// Advance the round and refresh the budget [8.4].
+///
+/// With one task and no scheduler there is nobody to park for, so the round simply
+/// advances — but it may have to advance more than once. [8.4]: "At the start of every
+/// round each live task's budget is increased by `N`, capped at `N` ... with a full
+/// budget `N`, an operation costing 2.5 `N` leaves -1.5 `N`; the next round's refresh
+/// gives -0.5 `N` and the task stays idle; the round after that it runs with 0.5 `N`."
+///
+/// So the refresh **adds** `N` and caps, and a still-negative balance means another
+/// round. Assigning `N` outright would hand a task that overspent by ten budgets a full
+/// one at the next boundary, and the debt [8.4] says "is kept without a bound" would
+/// never be paid.
+fn park() {
     let t = task();
-    if t.flags & abi::task::FLAG_STRICT_STEPS as i64 != 0 {
-        raise(alm_core::Predefined::OutOfSteps);
-        return;
-    }
+    // `--steps` is at least 1 [8.9], but a runtime that divides by what an option says
+    // is a runtime that hangs if the option ever changes, so the floor is taken here.
+    let n = option("steps").max(1);
     // A round boundary is where buffered output reaches the file [8.3].
     text::flush();
-    t.steps = option("steps");
+    // How many rounds the debt needs, computed rather than looped: the cap cannot bind
+    // while the balance is negative, so after `k` refreshes it is `steps + k * n`.
+    let rounds = if t.steps <= 0 {
+        t.steps.saturating_neg() / n + 1
+    } else {
+        0
+    };
+    t.steps = t.steps.saturating_add(rounds.saturating_mul(n)).min(n);
 }
 
 /// `(ptr type, i64 n) -> ptr` — allocate, counting it into the live size [8.5.1].

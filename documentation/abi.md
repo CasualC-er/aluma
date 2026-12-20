@@ -247,7 +247,7 @@ the amendment exists to preserve.
 | `alm_task` | `() -> ptr` | the current task block |
 | `alm_enter` | `(ptr frame) -> i32` | push a frame; `StackOverflow` past `--depth` |
 | `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
-| `alm_charge` | `(i64 steps) -> i32` | subtract and test; non-zero means yield |
+| `alm_charge` | `(i64 steps) -> i32` | subtract and test; a **status** [8.4] |
 | `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
 | `alm_new` | `(ptr type, i64 n) -> ptr` | allocate; `n` is the length, 0 for a record |
 | `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
@@ -266,10 +266,28 @@ the amendment exists to preserve.
 | `alm_dec_fits` | `(ptr a, i64 precision, i64 scale) -> i32` | the range check at an assignment |
 | `alm_dec_scale` | `(ptr a) -> i64` | the scale of a stored decimal |
 
-**`alm_charge` returns rather than yielding itself.** The yield has to happen with the
-frame consistent — ir §3.8 puts the charge immediately before the event it prices, so at
-the charge the event has not happened yet — and a call that may or may not park is harder
-to constrain in LLVM than a call that only arithmetics. The caller branches.
+**`alm_charge` returns a status, and parks by itself.** The two things a spent budget can
+mean are not alike. Parking is "not an interruption point" [8.4] — the task simply does
+not run until a refresh — so there is nothing for generated code to observe and nothing
+for it to branch on, and the runtime does it inside the charge. `--strict-steps` *is*
+observable: "a task whose balance has reached zero or below raises `OutOfSteps` at the
+next step it is charged, instead of being stopped", so the charge raises and the caller
+takes the failure edge like it does after any other call.
+
+It returned a park flag until this was tested: generated code called `alm_yield`, which
+raised under `--strict-steps` and returned `void`, so the exception was recorded and
+control carried on as though nothing had happened. A `--strict-steps` program with a
+budget of sixty steps ran for two minutes. Either the charge carries the status or the
+option does nothing.
+
+Either way the balance goes negative and stays negative: "an operation cannot be
+interrupted: if it costs more than the budget left, it completes and the balance goes
+negative". A refresh therefore **adds** `N` and caps at `N`, and a balance still below
+zero means another round — [8.4] works the arithmetic through ("an operation costing 2.5
+`N` leaves -1.5 `N`; the next round's refresh gives -0.5 `N` and the task stays idle").
+Assigning `N` outright would forgive a debt the reference says "is kept without a bound".
+
+One place does **not** test the status: the per-frame charge on the unwind path (§12.2).
 
 **`alm_tap` and `alm_deref` are a pair, and both are calls rather than inline code.**
 §11 makes a tap one word rather than a pointer, so taking one reads the handle out of the
@@ -515,6 +533,20 @@ result, and [8.4] charges a `fixed` multiply by limb count, so the compiler unro
 into that many `dmul` instructions; a runtime loop would do the arithmetic uncharged and
 `power(b, 1000)` would cost one step. On an `int` base the exponent need not be constant
 and [8.4] prices `int` arithmetic as free, so there the loop belongs in the runtime.
+
+### 12.2 Unwinding a frame
+
+[8.4] charges "unwinding one procedure frame | 1". `almbe` emits it at the top of the
+`unwind` block, not lowering: the failure edge is not in the block graph (`ir.md` §3.6),
+so there is no instruction on it to carry a charge. Two compilers that both leave it to
+the backend produce the same artifact, so the fixpoint is unaffected, and
+`steps::Event::FrameUnwind` has said from the start that this row is the unwinder's.
+
+Its status is **not** tested. "An operation cannot be interrupted" covers the unwind,
+which is part of completing the raise; branching on it would park a task with an exception
+half propagated, and under `--strict-steps` would raise `OutOfSteps` over the exception
+already in flight. The balance still goes negative, so the task stops at its next charge —
+in the handler, or in whatever runs after it.
 
 ## 13. Type descriptors
 

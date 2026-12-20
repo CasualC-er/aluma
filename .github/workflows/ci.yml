@@ -87,6 +87,11 @@ jobs:
       # LLVM, so a skip here (no `llvm-as`) would mean the pinning broke, not that the
       # check is optional.
       - run: cargo test -p almbe --test emit -- --nocapture
+      # The end-to-end gate: every corpus program that builds, compiled to a binary, run,
+      # and its answer compared with the manifest. ADR-013 makes this the primary signal —
+      # with no interpreter to differ from, a wrong answer is what there is — and it was
+      # missing from this job while the other six were in it.
+      - run: cargo test -p almbe --test run -- --nocapture
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —

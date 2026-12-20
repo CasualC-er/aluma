@@ -261,7 +261,7 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the step table in the code is the step table in [8.4], row for row and cost for cost | `steps::tests::the_event_table_is_the_table_of_section_eight_four`, `steps::tests::every_event_is_a_row_and_every_row_but_one_is_an_event` | tested |
 | every instruction is classified as charged or free, exhaustively, so a new one cannot skip the decision | `ir::verify::charged_event` (an exhaustive `match`; the compiler is the test) | tested |
 | the statement, condition and procedure-entry charges match the source, statement for statement [8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
-| "unwinding one procedure frame | 1" [8.4] | — | todo (`almrt`) |
+| "unwinding one procedure frame | 1" [8.4] | `tests/conformance/run-strict-steps` | tested (emitted by `almbe`, not lowered — abi §12.2; mutation-tested: 8 iterations instead of 7) |
 | the artifact's bytes are a function of the source: same twice, and the same from a different directory (ADR-008) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
 | a corpus artifact reads back, verifies, and re-serializes to the same bytes (§7, §8) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
 | the option values are part of the program's identity, so a different `--steps` is a different artifact [8.4] | `tests/artifact.rs::the_artifact_carries_the_options_that_shaped_it` | tested |
@@ -358,7 +358,6 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a record result is returned by value through `%out`, so a whole record has a slot type (§5, [4.2]) | `almbe emit::every_program_almbe_emits_assembles` | partial |
 | the call site is recorded before the call, because the callee cannot know the caller's (§3, [7.5]) | — | todo |
 | one step per frame unwound, charged on the exit path (§6, [8.4]) | — | todo |
-| `--depth` is enforced at `alm_enter`, which raises `StackOverflow` [8.9] | — | todo |
 | a `try` region is not a run-time object: `tryenter` and `tryleave` emit nothing (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | a failure inside a `try` goes to that region's dispatch, not out of the frame [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | an unmatched exception chains to the enclosing region, then out of the frame (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
@@ -394,7 +393,6 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the options of [8.9] are read from the section `almbe` baked in, not from a switch | `abi::tests::the_options_section_matches_the_document` | partial |
 | the task block's offsets are the ones compiled code uses (abi §2) | `almrt` compile-time assertions | tested |
 | a frame's storage joins the live size at entry and leaves it at exit [8.5.1] | — | todo |
-| `--depth` is enforced at `alm_enter`, raising `StackOverflow` [8.9] | — | todo |
 | an allocation past the limit raises `OutOfMemory` and answers null [8.5] | `tests/conformance/run-out-of-memory` | tested |
 | the report of a failed allocation names the allocation itself, not the statement around it [7.5] | `tests/conformance/run-out-of-memory` | tested |
 | a frame refused for want of memory is not on the frame list, so its report has no chain [8.5.1], (§3) | `tests/conformance/run-out-of-memory` | partial |
@@ -436,6 +434,12 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an `int` argument of a `fixed` built-in is scale 0, through one conversion and not a second procedure [7.4] | `tests/conformance/run-fixed` | tested |
 | a compiler-emitted runtime helper is not a library name, so a program cannot call one (abi §12.1) | `library::tests::an_emitted_helper_is_not_callable_from_source`, `library::tests::the_emitted_helpers_match_the_document` | tested |
 | a corpus case whose manifest will not load is reported, not dropped from the gate | `almbe run` (mutation-tested) | tested |
+| `--depth` is enforced at `alm_enter`, raising `StackOverflow` [8.9] | `tests/conformance/run-stack-overflow` | tested |
+| `--strict-steps` raises `OutOfSteps` at the next charge once the balance is spent [8.4] | `tests/conformance/run-strict-steps` | tested |
+| the balance is set to `N` at the raise, so handlers and deferred calls can run [8.4] | `tests/conformance/run-out-of-steps-caught` (mutation-tested: the program never terminates) | tested |
+| a refresh **adds** `N` and caps at `N`, so an overspent task idles for as many rounds as it owes [8.4] | `tests/conformance/run-strict-steps` | partial (the strict path; the parking path needs a second task) |
+| a corpus program that does not terminate is a failure of the gate, named, not a hang | `almbe run::wait_or_kill` (mutation-tested) | tested |
+| the archive the gate links against is the one just built, not whatever was there | `almbe run::runtime_archive` | tested |
 | a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward

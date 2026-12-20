@@ -1,0 +1,14 @@
+# name: a handler for OutOfSteps runs, because the balance is refreshed at the raise
+# source: documentation/language_reference.md:8.4
+mode = run
+main = Budget.alm
+# "its balance is then set to `N` so that handlers and deferred calls can run" [8.4]. The
+# handler writes a line and returns, both of which are charged: without the refresh its
+# first charge would raise again and no program could ever catch `OutOfSteps`.
+options = --strict-steps --steps 50
+exit = 7
+
+[stdout]
+caught, and still running
+
+[stderr] exact

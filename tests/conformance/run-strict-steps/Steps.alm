@@ -1,0 +1,18 @@
+proc blowUp()
+begin
+  raise Overflow;
+end;
+
+proc start()
+  var n: int;
+begin
+  n := 0;
+  while true do
+    try
+      blowUp();
+    catch Overflow do
+      n := n + 1;
+    end;
+    writeLine(intStr(n));
+  end;
+end;

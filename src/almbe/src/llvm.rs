@@ -819,6 +819,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         self.dispatches()?;
         if self.unwinds {
             self.e.m.flush_left("unwind:");
+            self.unwind_charge();
             self.run_defers(abi::status::RAISED)?;
             self.release_owners(None)?;
             self.leave(abi::status::RAISED)?;
@@ -1550,29 +1551,24 @@ impl Function<'_, '_, '_> {
     /// `charge n e`: subtract, then test (abi §7).
     ///
     /// The charge is emitted where ir §3.8 puts it — immediately before the event it
-    /// prices — and the yield happens *here*, before the work, so that a task out of
-    /// budget parks before the operation rather than after it. [8.4] stops a task "as if
-    /// it had called `sync()`", which is not an interruption point, so there is nothing
-    /// to unwind and no status to test.
+    /// prices — so a task out of budget stops *before* the operation rather than after
+    /// it.
+    ///
+    /// The status is tested like any other call's. Parking is not an interruption point
+    /// [8.4] and the runtime does it inside the charge, with nothing for generated code
+    /// to do; `--strict-steps` is the case that is not a park — "a task whose balance
+    /// has reached zero or below raises `OutOfSteps` at the next step it is charged" —
+    /// and a raise generated code did not test for is a raise that does not happen. It
+    /// did not test for it until this was emitted against a `--strict-steps` program
+    /// that ran for two minutes on a budget of sixty steps.
     fn charge(&mut self, steps: &str, event: steps::Event) -> Result<(), NotYet> {
         let _ = event;
-        let spent = self.e.m.reg();
+        let got = self.e.m.reg();
         self.e.m.line(format!(
-            "{spent} = call i32 @{}(i64 {steps})",
+            "{got} = call i32 @{}(i64 {steps})",
             abi::sym::CHARGE
         ));
-        let park = self.e.m.reg();
-        self.e.m.line(format!("{park} = icmp ne i32 {spent}, 0"));
-        let yes = self.e.m.reg();
-        let no = self.e.m.reg();
-        self.e
-            .m
-            .line(format!("br i1 {park}, label %c{}, label %c{}", yes.0, no.0));
-        self.e.m.flush_left(format!("c{}:", yes.0));
-        self.e.m.line(format!("call void @{}()", abi::sym::YIELD));
-        self.e.m.line(format!("br label %c{}", no.0));
-        self.e.m.flush_left(format!("c{}:", no.0));
-        Ok(())
+        self.after_status(got)
     }
 
     fn int_op(
@@ -2332,6 +2328,34 @@ impl Function<'_, '_, '_> {
     /// The frame's owners are released by `ret` in the IR (ir §3.5), after the deferred
     /// calls have run — so `alm_leave` only pops and uncounts. Doing the release here
     /// instead would free the objects a recorded deferred call still refers to [5.1].
+    /// [8.4]'s "unwinding one procedure frame | 1".
+    ///
+    /// Emitted here rather than lowered, because the failure edge is not in the block
+    /// graph (`ir.md` §3.6): there is no instruction on it for lowering to charge. The
+    /// artifact is the same for two compilers that both leave it to the backend, so the
+    /// fixpoint is unaffected, and `steps::Event::FrameUnwind` has said from the start
+    /// that this row is the unwinder's to count (ADR-006).
+    ///
+    /// The park test is **not** emitted. [8.4]'s "an operation cannot be interrupted"
+    /// covers the unwind, which is part of completing the raise; parking here would
+    /// leave a task idle with an exception half propagated, and under `--strict-steps`
+    /// `alm_yield` raises `OutOfSteps` — a second exception over the one in flight. The
+    /// balance still goes negative, so the task stops at its next charge, which is in
+    /// the handler or in whatever runs after it.
+    fn unwind_charge(&mut self) {
+        let steps = steps::Event::FrameUnwind
+            .constant_steps()
+            .expect("a constant row of the step table");
+        let spent = self.e.m.reg();
+        self.e.m.line(format!(
+            "{spent} = call i32 @{}(i64 {steps})",
+            abi::sym::CHARGE
+        ));
+        self.e
+            .m
+            .line(format!("; {spent} is not tested: see `unwind_charge`"));
+    }
+
     fn leave(&mut self, status: i32) -> Result<(), NotYet> {
         self.e.m.line(format!(
             "call void @{}(ptr {})",
