@@ -144,7 +144,7 @@ is what makes "alongside" checkable.
 
 ## Phase 3b — `almbe`: IR → LLVM → binary
 
-- [ ] `almrt` ABI definition in `alm-core`: frame objects, places, exception status, step counter, allocation and charge entry points
+- [x] `almrt` ABI definition in `alm-core`: frame objects, places, exception status, step counter, allocation and charge entry points — *`documentation/abi.md` is normative, `alm-core::abi` is the machine-readable half, and the tests read the document so the two cannot drift. Word count is kept distinct from [8.4]'s unit: the unit prices the program and is observable through `OutOfMemory`, the word describes the machine, and they differ for `byte`*
 - [ ] Textual `.ll` emission for the whole IR (D1)
 - [ ] Exceptions as status-and-branch; no `invoke`, no landing pads, no personality (D6)
 - [ ] Frame linking and slot-map emission as data sections (D4)

@@ -1,0 +1,298 @@
+//! The runtime ABI: what `almbe` emits against and `almrt` implements.
+//!
+//! `documentation/abi.md` is normative; this module is the machine-readable half, and
+//! the tests at the bottom read that document so the two cannot drift apart.
+//!
+//! It lives in `alm-core` for the same reason the IR and the step table do: the backend
+//! and the runtime must not be able to disagree. A duplicated offset here is a wild
+//! store, and a duplicated slot *kind* is a released borrow — the caller's object freed
+//! while the caller still holds it, which is the worst single mistake available in this
+//! design.
+//!
+//! Bracketed section numbers point into `documentation/language_reference.md`;
+//! `ir §4` and the like point into `documentation/ir.md`.
+
+/// A machine word on the one target ADR-001 fixes: x86-64 Linux, System V.
+///
+/// Not the same thing as [8.4]'s *unit*, which happens also to be 64 bits (A-002). The
+/// unit prices the program and is observable through `OutOfMemory`; the word describes
+/// the machine. They are equal for the one-word types and differ for `byte`, which [8.4]
+/// counts as an eighth of a unit inside an array and which gets a whole word as a frame
+/// slot. Keeping the two names apart is what stops a layout choice from being observable.
+pub const WORD: u64 = 8;
+
+/// The task block of `abi.md` §2. One per task, including pseudo-task 0 [4.2].
+pub mod task {
+    /// The step balance [8.4]. **Signed**, and first because it is touched at every
+    /// charge site, which is more often than every other field together.
+    pub const STEPS: u64 = 0;
+    /// The innermost live frame, or null (ir §6.3).
+    pub const FRAMES: u64 = 8;
+    /// Live size in units [8.5.1].
+    pub const LIVE: u64 = 16;
+    /// The memory limit in units, from `--memory` [8.9].
+    pub const LIMIT: u64 = 24;
+    /// Frames entered, against `--depth` [8.9].
+    pub const DEPTH: u64 = 32;
+    /// The task number [8.6]; 0 for an initializer [4.2].
+    pub const NUMBER: u64 = 40;
+    /// Bit 0: the task is closing [8.11]. Bit 1: `--strict-steps` [8.4].
+    pub const FLAGS: u64 = 48;
+    /// The size of the block.
+    pub const SIZE: u64 = 56;
+
+    /// `flags` bit 0 — the task is closing [8.11].
+    pub const FLAG_CLOSING: u64 = 1;
+    /// `flags` bit 1 — `--strict-steps` is on, so a spent budget raises `OutOfSteps`
+    /// instead of parking [8.4].
+    pub const FLAG_STRICT_STEPS: u64 = 2;
+}
+
+/// The frame header of `abi.md` §3. The slots follow it.
+pub mod frame {
+    /// The caller's frame, so the report chain is a list walk (ir §6.3).
+    pub const PREV: u64 = 0;
+    /// The static descriptor, [`super::desc`].
+    pub const DESC: u64 = 8;
+    /// The site being evaluated, updated before anything that can raise. This is what
+    /// makes a report name the failing *expression* [7.5] and not the procedure.
+    pub const SITE: u64 = 16;
+    /// Four bytes of padding follow `site`, so the slots stay word-aligned.
+    pub const WORDS: u64 = 24;
+}
+
+/// The static per-procedure descriptor of `abi.md` §4.
+pub mod desc {
+    pub const MODULE: u64 = 0;
+    pub const NAME: u64 = 8;
+    /// Words of slot storage, which is what the frame's own live size counts.
+    pub const WORDS: u64 = 16;
+    pub const SLOTS: u64 = 20;
+    /// `{ i32 word, i32 kind }` per slot — see [`super::SlotKind`].
+    pub const SLOT_MAP: u64 = 24;
+    /// `{ i32 line, i32 column, ptr text }` per site (ir §6).
+    pub const SITES: u64 = 32;
+    pub const SIZE: u64 = 40;
+}
+
+/// What the release walk does with a slot (`abi.md` §4).
+///
+/// The numbers are in the artifact's generated data, so they are as fixed as an opcode.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u32)]
+pub enum SlotKind {
+    /// Holds no references at all. Skipped.
+    Plain = 0,
+    /// An owning reference [7.6]: released, then the word zeroed so that the release is
+    /// idempotent (ir §3.2).
+    Owns = 1,
+    /// A borrow [7.2] or a `tap` [7.6]. **Never released.** Releasing one frees the
+    /// caller's object, or an object someone else owns, while they still hold it.
+    Borrows = 2,
+    /// A record or fixed-length array that contains references. Walked by its own type
+    /// descriptor rather than by this table, because the shape is recursive.
+    Aggregate = 3,
+}
+
+impl SlotKind {
+    /// The kind for a slot of the IR's slot map.
+    ///
+    /// `owns` and `borrows` are the IR's two flags (ir §4), and the verifier already
+    /// holds them to "a parameter never owns" and "borrows implies it holds references".
+    pub const fn of(owns: bool, borrows: bool, aggregate: bool) -> SlotKind {
+        match (owns, borrows, aggregate) {
+            (true, _, true) => SlotKind::Aggregate,
+            (true, _, false) => SlotKind::Owns,
+            (false, true, _) => SlotKind::Borrows,
+            (false, false, _) => SlotKind::Plain,
+        }
+    }
+}
+
+/// The status an Alúma procedure returns (`abi.md` §6, ADR-006).
+///
+/// Two values and no more: the exception's identity lives in the task's in-flight
+/// record, which ADR-006 needs anyway so that the report chain can be captured at the
+/// raise. A status wide enough to name the exception would be a second place to read the
+/// identity from, and the two could disagree.
+pub mod status {
+    /// Returned normally.
+    pub const OK: i32 = 0;
+    /// An exception is in flight; the caller branches to its handler or its exit path.
+    pub const RAISED: i32 = 1;
+}
+
+/// The symbols generated code may call (`abi.md` §7). Nothing else.
+pub mod sym {
+    /// `() -> ptr` — the current task block.
+    pub const TASK: &str = "alm_task";
+    /// `(ptr frame) -> i32` — push a frame; `StackOverflow` past `--depth` [8.9].
+    pub const ENTER: &str = "alm_enter";
+    /// `(ptr frame) -> void` — pop a frame and uncount its storage.
+    pub const LEAVE: &str = "alm_leave";
+    /// `(i64 steps) -> i32` — subtract and test; non-zero means the caller must yield.
+    pub const CHARGE: &str = "alm_charge";
+    /// `() -> void` — park until a round refreshes the budget [8.4].
+    pub const YIELD: &str = "alm_yield";
+    /// `(ptr type, i64 n) -> ptr` — allocate; `n` is a length, 0 for a record.
+    pub const NEW: &str = "alm_new";
+    /// `(ptr place, ptr type) -> i64` — release a graph, returning the objects freed,
+    /// which is what [8.4] prices the release by.
+    pub const RELEASE: &str = "alm_release";
+    /// `(i32 exception, ptr module, ptr name) -> void` — capture the report record
+    /// (ir §6.3) and set the exception in flight.
+    pub const RAISE: &str = "alm_raise";
+    /// `() -> void` — write the [7.5] report for the in-flight exception.
+    pub const REPORT: &str = "alm_report";
+
+    /// Every symbol, for the tests and for `almbe`'s declaration preamble.
+    pub const ALL: [&str; 9] = [
+        TASK, ENTER, LEAVE, CHARGE, YIELD, NEW, RELEASE, RAISE, REPORT,
+    ];
+}
+
+/// The mangled name of an Alúma procedure (`abi.md` §5).
+///
+/// No type encoding: [4.1] gives one declaration per name per module and the language has
+/// no overloading, so the name is already unique. A mangling scheme would be one more
+/// thing `almc0` and `almc` have to agree on byte for byte, for nothing.
+pub fn mangle(module: &str, name: &str) -> String {
+    format!("alm.{module}.{name}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The document is normative, so the offsets are read from it rather than restated.
+    fn abi_md() -> String {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../documentation/abi.md");
+        std::fs::read_to_string(&path).expect("documentation/abi.md")
+    }
+
+    /// Rows of the first markdown table under a heading containing `heading`, as
+    /// `(first cell, second cell)` with the backticks stripped.
+    fn table(doc: &str, heading: &str) -> Vec<(String, String)> {
+        let from = doc
+            .find(heading)
+            .unwrap_or_else(|| panic!("no heading containing {heading:?}"));
+        let mut rows = Vec::new();
+        let mut started = false;
+        for line in doc[from..].lines().skip(1) {
+            if !line.starts_with('|') {
+                if started {
+                    break;
+                }
+                continue;
+            }
+            let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
+            if cells.iter().all(|c| c.bytes().all(|b| b == b'-')) {
+                started = true;
+                continue;
+            }
+            if !started {
+                continue; // the header row
+            }
+            rows.push((
+                cells[0].trim_matches('`').to_owned(),
+                cells.get(1).unwrap_or(&"").trim_matches('`').to_owned(),
+            ));
+        }
+        rows
+    }
+
+    #[test]
+    fn the_task_block_matches_the_document() {
+        let doc = abi_md();
+        let rows = table(&doc, "## 2. The task block");
+        let want: Vec<(u64, &str)> = vec![
+            (task::STEPS, "steps"),
+            (task::FRAMES, "frames"),
+            (task::LIVE, "live"),
+            (task::LIMIT, "limit"),
+            (task::DEPTH, "depth"),
+            (task::NUMBER, "number"),
+            (task::FLAGS, "flags"),
+        ];
+        assert_eq!(rows.len(), want.len(), "fields in {rows:?}");
+        for (row, (offset, name)) in rows.iter().zip(&want) {
+            assert_eq!(row.0, offset.to_string(), "offset of `{name}`");
+            assert_eq!(&row.1, name, "name at offset {offset}");
+        }
+        // Every field is a word, so the block is exactly as long as its field count.
+        assert_eq!(task::SIZE, want.len() as u64 * WORD);
+    }
+
+    #[test]
+    fn the_frame_header_is_three_words_and_the_slots_follow() {
+        // `site` is an `i32` with four bytes of padding after it, so the slots stay
+        // word-aligned: a slot holds an `i64` or a pointer and a misaligned one would
+        // cost a split load on every access to every local.
+        assert_eq!(frame::PREV, 0);
+        assert_eq!(frame::DESC, WORD);
+        assert_eq!(frame::SITE, 2 * WORD);
+        assert_eq!(frame::WORDS, 3 * WORD);
+    }
+
+    #[test]
+    fn every_entry_point_is_in_the_document_and_nothing_else_is() {
+        let doc = abi_md();
+        let rows = table(&doc, "## 7. Entry points");
+        let documented: Vec<&str> = rows.iter().map(|(s, _)| s.as_str()).collect();
+        assert_eq!(
+            documented,
+            sym::ALL.to_vec(),
+            "the entry points and their order"
+        );
+    }
+
+    #[test]
+    fn the_slot_kinds_are_the_documented_numbers() {
+        // These are in generated data, so they are as fixed as an opcode.
+        assert_eq!(SlotKind::Plain as u32, 0);
+        assert_eq!(SlotKind::Owns as u32, 1);
+        assert_eq!(SlotKind::Borrows as u32, 2);
+        assert_eq!(SlotKind::Aggregate as u32, 3);
+
+        let doc = abi_md();
+        let rows = table(&doc, "## 4. Procedure descriptors");
+        let kinds: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(kinds, vec!["0", "1", "2", "3"], "the documented kinds");
+    }
+
+    #[test]
+    fn an_owning_slot_and_a_borrow_never_collapse() {
+        // The distinction this ABI most needs to keep: releasing a borrow frees the
+        // caller's object while the caller still holds it. The IR's verifier holds a
+        // parameter to never owning; this is the other end of the same rule.
+        assert_eq!(SlotKind::of(true, false, false), SlotKind::Owns);
+        assert_eq!(SlotKind::of(false, true, false), SlotKind::Borrows);
+        assert_ne!(SlotKind::Owns, SlotKind::Borrows);
+        // An owning aggregate is walked by its type, not by the slot table.
+        assert_eq!(SlotKind::of(true, false, true), SlotKind::Aggregate);
+        // A plain slot holds nothing to release.
+        assert_eq!(SlotKind::of(false, false, false), SlotKind::Plain);
+    }
+
+    #[test]
+    fn a_mangled_name_is_the_qualified_name_and_nothing_more() {
+        assert_eq!(mangle("Main", "start"), "alm.Main.start");
+        // A generic instance is already a module of its own [4.4], so it needs no
+        // further decoration either.
+        assert_eq!(mangle("Good", "size"), "alm.Good.size");
+    }
+
+    #[test]
+    fn a_status_is_two_values() {
+        assert_eq!(status::OK, 0);
+        assert_eq!(status::RAISED, 1);
+        let doc = abi_md();
+        let rows = table(&doc, "## 6. Status, and exceptions by branch");
+        assert_eq!(
+            rows.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(),
+            vec!["0", "1"],
+            "the documented statuses"
+        );
+    }
+}

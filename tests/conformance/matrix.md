@@ -331,6 +331,18 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `release` empties its place, so releasing twice frees once (§3.2, A-011) | — | todo (`almbe`) |
 | `IndexRange`, `NilReference` and `StaleTap` are carried by `field` and `elem`, each with a site, so [7.5] can print the expression that failed | `tests/lowering.rs` (every `field` and `elem` carries `@n`) | tested |
 
+## The runtime ABI (`documentation/abi.md`) — Phase 3b
+
+| Rule | Test | Status |
+|---|---|---|
+| the task block's fields and offsets are the ones the document gives (§2) | `abi::tests::the_task_block_matches_the_document` | tested |
+| the frame header is three words, so the slots stay word-aligned (§3) | `abi::tests::the_frame_header_is_three_words_and_the_slots_follow` | tested |
+| generated code calls these entry points and no others (§7) | `abi::tests::every_entry_point_is_in_the_document_and_nothing_else_is` | tested |
+| the slot kinds are the numbers the generated data carries (§4) | `abi::tests::the_slot_kinds_are_the_documented_numbers` | tested |
+| an owning slot and a borrow never collapse: releasing a borrow frees the caller's object [7.2, 7.6] | `abi::tests::an_owning_slot_and_a_borrow_never_collapse` | tested |
+| a status is two values; the exception's identity is in the in-flight record (§6, ADR-006) | `abi::tests::a_status_is_two_values` | tested |
+| a name is mangled as `alm.<module>.<name>`, with no type encoding [4.1] | `abi::tests::a_mangled_name_is_the_qualified_name_and_nothing_more` | tested |
+
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 
 | Rule | Test | Status |

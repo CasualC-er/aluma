@@ -1,0 +1,212 @@
+# The Alúma runtime ABI
+
+Normative for `almbe` (which emits code against it) and `almrt` (which implements it).
+`alm-core::abi` holds the constants both read, so neither can drift from this document
+without a test failing.
+
+Target: x86-64 Linux, System V, as ADR-001 fixes. Section numbers in brackets are
+`language_reference.md`; `ir.md` sections are written `ir §4`.
+
+## 1. What the ABI has to carry, and why
+
+Four requirements from the specification shape all of it. Nothing here is a performance
+choice; each piece exists because something in [7]–[8] is observable.
+
+1. **Release is compiler-emitted, and exact.** ADR-004 removed the collector, so the
+   frame's owners are released on every exit path in slot order (ir §4). Nothing walks
+   the stack conservatively, and nothing may be released twice.
+2. **Live size is observable.** [8.5.1] raises `OutOfMemory` "exactly when, immediately
+   after an allocation, the live size would exceed the limit", so the runtime keeps a
+   running count and the frame's own storage is part of it.
+3. **The step budget decides scheduling.** [8.4] charges by the table and stops a task
+   "when the budget reaches zero", so the counter is read and written at every charge
+   site and a yield can follow any of them.
+4. **A report names source.** [7.5] prints the failing expression's text and the call
+   chain, and ADR-006 requires the chain to be captured *at the raise*, before any frame
+   is popped — so a live frame must be able to say which procedure it is and which site
+   it is at.
+
+## 2. The task block
+
+One per task, including pseudo-task 0 [4.2]. `almrt` allocates it; generated code
+reaches it through a thread-local, loaded once per procedure and kept in a register.
+
+| Offset | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | `steps` | `i64` | the step balance, signed: [8.4] lets it go negative |
+| 8 | `frames` | `ptr` | the innermost live frame, or null |
+| 16 | `live` | `i64` | live size in units [8.5.1] |
+| 24 | `limit` | `i64` | the memory limit in units, from `--memory` |
+| 32 | `depth` | `i64` | frames entered, against `--depth` [8.9] |
+| 40 | `number` | `i64` | the task number [8.6], 0 for an initializer |
+| 48 | `flags` | `i64` | bit 0 closing [8.11], bit 1 strict steps [8.4] |
+
+`steps` is first because it is touched most: once per charge site, which is more often
+than everything else combined.
+
+**The balance is signed and the test is `<= 0`.** [8.4]: "an operation cannot be
+interrupted: if it costs more than the budget left, it completes and the balance goes
+negative". So a charge subtracts unconditionally and *then* tests, and an unsigned
+counter would wrap into an enormous positive balance at exactly the moment the task
+should stop.
+
+## 3. Frames
+
+A frame is an `alloca` in the procedure's entry block, pushed on `task.frames` at entry
+and popped on every exit path:
+
+```
+{ ptr prev, ptr desc, i32 site, i32 pad, [W x i64] words }
+```
+
+- `prev` — the caller's frame, so the chain of ir §6.3 is a linked list walk.
+- `desc` — a static descriptor, §4.
+- `site` — the index of the site currently being evaluated, updated before any operation
+  that can raise. This is what makes the report name the failing expression [7.5] rather
+  than the procedure as a whole.
+- `words` — the slots, laid out by the descriptor.
+
+**Why a struct on the stack and not just an `alloca` per slot.** The release walk and the
+report chain both need to find the slots of a frame they did not compile, from a pointer
+alone. Separate `alloca`s have no relationship a descriptor could describe.
+
+**Ordering.** A store to a slot must be ordered before any call that can release, raise
+or yield, because all three may read the frame. §7 states what that costs in attributes.
+
+### 3.1 Slots and words
+
+A slot occupies one or more words, given by the descriptor:
+
+| Slot type | Words |
+|---|---|
+| `int`, `byte`, `bool`, `char`, any `ref`, any `tap` | 1 |
+| `fixed(p, s)` | 1 (a pointer to the decimal, which is heap-allocated) |
+| a record | 1 per field, recursively |
+| `array [n] of T` | `n` × the words of `T` |
+
+This is deliberately *not* [8.4]'s unit table. The unit table prices the program and is
+normative for `OutOfMemory`; the word count describes the machine. They agree for the
+one-word types and diverge for `byte`, which [8.4] counts as ⅛ of a unit inside an array
+and which gets a whole word in a frame slot. Conflating them would make a *layout* choice
+observable through the memory limit.
+
+A `tap` is one word: a slot index and a generation, packed. The generation is in the
+object header, so a tap costs nothing extra in the frame ([8.4] gives it one unit).
+
+## 4. Procedure descriptors
+
+Static, emitted once per procedure, in a read-only section:
+
+```
+{ ptr module, ptr name, i32 words, i32 slots, ptr slot_map, ptr sites }
+```
+
+`slot_map` is an array of `{ i32 word, i32 kind }`, one per slot, and `kind` is:
+
+| Kind | Meaning for the release walk |
+|---|---|
+| 0 | holds no references — skipped |
+| 1 | an owning reference — released, then the word zeroed |
+| 2 | a borrow or a tap — never released (ir §4, [7.2], [7.6]) |
+| 3 | an aggregate containing references — walked by its own type descriptor |
+
+Kinds 1 and 2 are distinct and must stay distinct: releasing a borrow frees the caller's
+object, which is the single worst thing this ABI could get wrong. The IR's slot map
+already carries the distinction (`Slot::owns`, `Slot::borrows`), and the verifier checks
+that a parameter never owns.
+
+`sites` is the site table of ir §6: `{ i32 line, i32 column, ptr text }` per entry, with
+`text` the snippet [7.5] prints.
+
+## 5. Calling convention
+
+Every Alúma procedure compiles to:
+
+```llvm
+define i32 @alm.<module>.<name>(ptr %out, ptr %p0, ptr %p1, ...)
+```
+
+- **The return value is a status**, never the result. §6.
+- **`%out`** points to the caller's destination place, or is null when the procedure has
+  no result. The callee stores through it; `ret v` in the IR is a copy to `%out`
+  followed by the frame's release and a `ret`.
+- **Every parameter is a pointer to a place.** [7.2] makes a variable argument a true
+  alias whose writes are visible in program order, so passing a copy would be wrong for
+  every `var` parameter and passing a pointer is the only faithful encoding. A
+  non-variable argument points to the caller's temporary, which is what [7.2] says it is.
+
+**Names are mangled as `alm.<module>.<name>`** with no type encoding: Alúma has no
+overloading — [4.1] gives one declaration per name per module — so the name is already
+unique, and a mangling scheme would be a second thing the two compilers must agree on
+byte for byte.
+
+## 6. Status, and exceptions by branch
+
+The status an Alúma procedure returns:
+
+| Value | Meaning |
+|---|---|
+| 0 | returned normally |
+| 1 | an exception is in flight |
+
+Nothing richer, because the exception's *identity* is not in the status: it is in the
+task's in-flight record, which ADR-006 requires anyway for the report. A status wide
+enough to name the exception would duplicate that, and two places to read the identity
+from is one more than can be kept in step.
+
+Every call that can raise is followed by a test of the status and a branch — to the
+innermost open handler of ir §3.6, or, when there is none, to the frame's exit path,
+which runs the deferred calls in reverse [5.1] and releases the owners before returning
+status 1 to *its* caller. There is no `invoke`, no landing pad, no personality function
+(ADR-006).
+
+**One step per frame unwound.** [8.4] charges it, and the exit path is where it is
+charged: the explicit unwinder is the only thing that can count frames, which is the
+first reason ADR-006 gives for not using LLVM's.
+
+## 7. Entry points
+
+`almrt` exports these; nothing else is called by generated code.
+
+| Symbol | Signature | Purpose |
+|---|---|---|
+| `alm_task` | `() -> ptr` | the current task block |
+| `alm_enter` | `(ptr frame) -> i32` | push a frame; `StackOverflow` past `--depth` |
+| `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
+| `alm_charge` | `(i64 steps) -> i32` | subtract and test; non-zero means yield |
+| `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
+| `alm_new` | `(ptr type, i64 n) -> ptr` | allocate; `n` is the length, 0 for a record |
+| `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
+| `alm_raise` | `(i32 exception, ptr module, ptr name) -> void` | capture the record, set in flight |
+| `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
+
+**`alm_charge` returns rather than yielding itself.** The yield has to happen with the
+frame consistent — ir §3.8 puts the charge immediately before the event it prices, so at
+the charge the event has not happened yet — and a call that may or may not park is harder
+to constrain in LLVM than a call that only arithmetics. The caller branches.
+
+**`alm_release` returns a count** because [8.4] prices a release per object and the count
+is not known until the walk is done; the charge before it is a `chargedyn`, and this is
+what makes its cost concrete.
+
+## 8. LLVM attributes
+
+The subset of attribute rules that are *correctness*, not optimisation. Each of these was
+a way to make an observable behaviour disappear.
+
+- **Nothing that can raise, release or yield is `readnone`, `readonly` or
+  `willreturn`.** All three read or write the task block, and `willreturn` on a procedure
+  that can park is simply false.
+- **No `speculatable` on anything with a site update.** Hoisting the store to `frame.site`
+  past a check changes which expression a report names [7.5].
+- **The step counter is not hoisted out of a loop.** [8.4] charges "each time" a condition
+  is evaluated, and a hoisted counter charges once. The load and store are kept in place
+  by the task block being reachable through a pointer the optimiser cannot prove private.
+- **Frame stores are ordered before any call that can release.** The release walk reads
+  the slots, so a store sunk past the call releases the wrong graph.
+- **`alm_charge` and `alm_release` are not `nounwind`-plus-`readnone`.** They are
+  `nounwind` — nothing unwinds in this design — but they write the task block.
+
+The `-O0`-vs-`-O2` differential (ADR-013.2) is what checks this list, and the two
+pipelines are expected to produce *identical output* for every corpus program, since
+[8.7.2] makes the language deterministic given the same outside events.
