@@ -474,7 +474,10 @@ more; `verify` is what makes it meaningful.
   `units` and the release walk recurse, and it is not a verifier convenience — a record
   that contains itself by value is infinitely large, so [8.4] has no size to charge it.
   A record that holds a `ref` to itself is the ordinary case and must stay legal.
-- A `ref` or `tap` names a record or an array, never another reference.
+- A `ref` or `tap` names a record or a fixed-length array, never a scalar and never
+  another reference — not a `ref array of T` either, which is itself a reference.
+  The arm that let that one case through is the reason [3.2] now states the rule in
+  full (A-012): this is the half the acyclicity argument rests on.
 - `new` names a record.
 
 **A record is identified by `module::name`, not by its fields.** This is what makes a

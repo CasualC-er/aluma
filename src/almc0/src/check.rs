@@ -504,6 +504,37 @@ fn type_rules(
             );
         }
     }
+    // What a `ref` or a `tap` may name. [3.2]: "References never point to `int`,
+    // `bool`, `char`, `byte` or `fixed` values", and `ir.md` §8.1 adds the other half,
+    // that a reference never names another reference — the half the acyclicity argument
+    // rests on, since a `ref` costs one unit and never reaches its referent's layout.
+    //
+    // Unenforced until now, because the grammar wants a *name* after `ref` and so hides
+    // it: `ref int` is a syntax error, while `type N is int; var p: ref N;` compiled, and
+    // so did `type Buf is ref array of int; var q: tap Buf;`. Nothing could ever make
+    // either non-`nil` — `new` takes a record or an `array of T` — so the types were
+    // inhabited by `nil` alone.
+    if let T::Ref(q) | T::Tap(q) = &ty.kind
+        && let Some(id) = lookup.named(q)
+    {
+        use crate::types::TypeKind as K;
+        let ok = matches!(
+            types.kind(types.underlying(id)),
+            // A type parameter is opaque inside a generic module [4.4], and is checked
+            // at the instance; `Error` has been reported already.
+            K::Record { .. } | K::Array { .. } | K::Parameter { .. } | K::Error
+        );
+        if !ok {
+            diags.error(
+                ty.span,
+                format!(
+                    "a `ref` or a `tap` names a record or a fixed-length array, and {} is {} [3.2]",
+                    types.describe(id),
+                    types.describe(types.underlying(id))
+                ),
+            );
+        }
+    }
     match &ty.kind {
         T::Array { element, .. } | T::RefArray(element) | T::TapArray(element) => {
             type_rules(element, lookup, types, diags);
@@ -2872,6 +2903,31 @@ mod tests {
              proc start()\nbegin\nend;\n",
             "`c` is a `ref` parameter",
         );
+    }
+
+    #[test]
+    fn a_reference_names_a_record_or_a_fixed_length_array() {
+        // [3.2]: "References never point to `int`, `bool`, `char`, `byte` or `fixed`
+        // values", plus `ir.md` §8.1's other half, that a reference never names another
+        // reference. The grammar wants a name after `ref`, so `ref int` is a syntax error
+        // and these two slipped through unchecked — and nothing could ever make either
+        // non-`nil`, since `new` takes a record or an `array of T`.
+        only(
+            "type N is int;\n             proc start()\n  var p: ref N;\nbegin\nend;\n",
+            "names a record or a fixed-length array, and Main::N is int",
+        );
+        only(
+            "type Buf is ref array of int;\n             proc start()\n  var q: tap Buf;\nbegin\nend;\n",
+            "Main::Buf is ref array of int",
+        );
+    }
+
+    #[test]
+    fn a_reference_to_a_record_or_a_fixed_length_array_is_accepted() {
+        let d = check_one(
+            "type Cell is record value: int; end;\n             type Row is array [4] of int;\n             proc start()\n  var c: ref Cell;\n  var t: tap Cell;\n  var r: ref Row;\n             begin\nend;\n",
+        );
+        assert!(d.is_empty(), "expected no diagnostics, got {d:#?}");
     }
 
     #[test]

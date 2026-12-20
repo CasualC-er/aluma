@@ -96,7 +96,7 @@ There is no not-equal or not-identical glyph. `not` binds looser than the compar
 | `task of R`, `task` | the handle `spawn` returns for a task with an inbox of `R`, or without an inbox (see 8.10) |
 | `publisher of R`, `view of R` | the owner's end and the shared read end of published state; `R` is a record type (see 8.12) |
 
-References never point to `int`, `bool`, `char`, `byte` or `fixed` values. Named types are introduced with `type T is ...`, and a `ref` or `tap` may name a record type still being declared, which allows recursive structures. An owning reference cannot form a cycle (7.6), so a structure that points back at itself uses a `tap`.
+A `ref` or a `tap` names a record or a fixed-length array. It never names a scalar (`int`, `bool`, `char`, `byte`, `fixed`), another reference, or a `mailbox`, `reply`, `view`, `publisher`, `task`, `File` or `Listener`; a type that names one of those is a compile error where it is written (A-012). Named types are introduced with `type T is ...`, and a `ref` or `tap` may name a record type still being declared, which allows recursive structures. An owning reference cannot form a cycle (7.6), so a structure that points back at itself uses a `tap`.
 
 ### 3.3 Zero values
 

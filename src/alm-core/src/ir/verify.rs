@@ -216,7 +216,11 @@ impl<'a> Verifier<'a> {
             };
             let kind = match types.get(types.underlying(target)) {
                 IrType::Record { .. } | IrType::Array { .. } => continue,
-                IrType::RefArray(_) | IrType::TapArray(_) => continue,
+                // No arm for `RefArray`/`TapArray`. There was one, and it defeated the
+                // rule this function exists to check: a `ref` whose target was itself a
+                // `ref array of T` verified cleanly. `almc0` could reach it — `type Buf
+                // is ref array of int; var p: ref Buf;` interned `Ref(RefArray(int))` —
+                // and the checker now refuses that, so nothing legitimate produces one.
                 other => format!("{other:?}"),
             };
             pending.push((
@@ -916,18 +920,31 @@ impl<'a> Verifier<'a> {
                     ));
                 }
             }
-            if let Instr::Charge { event, .. } | Instr::ChargeDyn { event, .. } = instr
-                && placed_by_its_instruction(*event)
-                && after.and_then(charged_event) != Some(*event)
-            {
-                pending.push((
-                    ii,
-                    format!(
-                        "charges \"{}\" but the instruction after it is not that event; a \
-                         charge nobody pays for moves the yield point (ir.md §8.4)",
-                        event.describe()
-                    ),
-                ));
+            if let Instr::Charge { event, .. } | Instr::ChargeDyn { event, .. } = instr {
+                match placement(*event) {
+                    Placement::ByInstruction if after.and_then(charged_event) != Some(*event) => {
+                        pending.push((
+                            ii,
+                            format!(
+                                "charges \"{}\" but the instruction after it is not that \
+                                 event; a charge nobody pays for moves the yield point \
+                                 (ir.md §8.4)",
+                                event.describe()
+                            ),
+                        ));
+                    }
+                    Placement::Reserved => {
+                        pending.push((
+                            ii,
+                            format!(
+                                "charges \"{}\", whose instruction is reserved for a later \
+                                 phase (ir.md §3.9), so nothing can realize it",
+                                event.describe()
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
             }
         }
         for (ii, what) in pending {
@@ -1199,25 +1216,45 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
 }
 
 /// Is this row charged immediately before the instruction that realizes it?
-///
-/// True for every row an instruction can be recognised by, and false for the three that
-/// are placed by the shape of the program — a statement, a condition, entering a
-/// procedure — plus the frame unwind, which no instruction carries at all.
-const fn placed_by_its_instruction(e: steps::Event) -> bool {
+/// How a step-table row is placed, and therefore what the verifier can check about it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Placement {
+    /// An instruction realizes it, and `charged_event` recognises that instruction, so
+    /// the charge must sit immediately before it and nothing else may sit there.
+    ByInstruction,
+    /// Placed by the shape of the program — a statement, a condition, entering a
+    /// procedure — or, for the frame unwind, not emitted at all (ADR-006). The verifier
+    /// does not know how many statements there were; `almc0/tests/charges.rs` audits
+    /// these against the parse tree instead.
+    ByProgramShape,
+    /// The instruction that would realize it is reserved for a later phase (`ir.md`
+    /// §3.9), so no artifact can contain this charge yet and one that does is malformed.
+    Reserved,
+}
+
+/// How this row is placed.
+const fn placement(e: steps::Event) -> Placement {
     match e {
         steps::Event::TapReach
         | steps::Event::TapConvert
         | steps::Event::FixedAddSub
         | steps::Event::FixedMulDiv
         | steps::Event::CopyPrice
-        | steps::Event::Release
-        | steps::Event::Spawn
-        | steps::Event::Publish
-        | steps::Event::TaskOperation => true,
+        | steps::Event::Release => Placement::ByInstruction,
         steps::Event::Statement
         | steps::Event::Condition
         | steps::Event::ProcedureEntry
-        | steps::Event::FrameUnwind => false,
+        | steps::Event::FrameUnwind => Placement::ByProgramShape,
+        // `spawn`, `publish` and the one-step task operations are realized by the
+        // instructions §3.9 reserves, and none of them exists. Calling these
+        // "by instruction" was worse than wrong: `charged_event` maps `Call` and `CallP`
+        // to `None`, so the placement check could never be satisfied and the first
+        // correctly lowered `spawn` of Phase 6 would have been rejected as a charge
+        // nobody pays for. Phase 6 moves each of these to `ByInstruction` as it adds the
+        // instruction that carries it.
+        steps::Event::Spawn | steps::Event::Publish | steps::Event::TaskOperation => {
+            Placement::Reserved
+        }
     }
 }
 
@@ -1849,6 +1886,24 @@ mod tests {
             operand: Place::Slot(0),
         };
         rejects(&p, "gives it the constant 1");
+    }
+
+    #[test]
+    fn a_charge_for_a_reserved_row_is_rejected() {
+        // `spawn`, `publish` and the one-step task operations have no instruction yet
+        // (§3.9), so no artifact can contain their charges. This was the opposite of a
+        // rejection and still wrong: the three were marked "placed by its instruction",
+        // and since `charged_event` maps `Call` to `None` the placement check could never
+        // be satisfied — the first correctly lowered `spawn` would have been rejected.
+        for event in [
+            steps::Event::Spawn,
+            steps::Event::Publish,
+            steps::Event::TaskOperation,
+        ] {
+            let mut p = sum();
+            body(&mut p, 2).insert(0, Instr::Charge { steps: 1, event });
+            rejects(&p, "reserved for a later phase");
+        }
     }
 
     #[test]

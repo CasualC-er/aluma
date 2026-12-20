@@ -1,0 +1,21 @@
+# [5.1]: "Arguments that are not variables are evaluated then, into temporaries.
+# ... Objects the recorded call refers to stay reachable until it has run."
+
+type Cell is record
+  value: int;
+end;
+
+private proc make(): ref Cell
+begin
+  return new(Cell);
+end;
+
+private proc log(c: ref Cell)
+begin
+  c.value := 1;
+end;
+
+proc start()
+begin
+  defer log(make());
+end;

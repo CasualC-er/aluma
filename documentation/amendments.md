@@ -510,3 +510,46 @@ ruling it out would need lowering to prove which paths wrote which temporary.
 opened per leaf statement in `lower::stmt`, inside `condition`, and inside `return_stmt`
 after the result slot is allocated — the result must outlive the release of the
 expression that produced it.
+
+## A-012 — a reference names a record or a fixed-length array
+
+**Where.** [3.2], "References never point to `int`, `bool`, `char`, `byte` or `fixed`
+values", read beside `ir.md` §8.1, "a reference names a record or an array, never another
+reference".
+
+**The gap.** [3.2] names the five scalar types and stops. It does not say that a `ref` or
+a `tap` may not name *another reference*, and it does not say what happens with the other
+one-unit types either — a `mailbox`, a `task`, a `view`, a `File`.
+
+The grammar hides the gap, which is why it survived into Phase 3: `type = ... | "ref"
+ident | "tap" ident`, so `ref int` is a syntax error and there is nothing to check. But a
+*name* reaches anything:
+
+```
+type N is int;                  # `ref N` is a reference to an `int`
+type Buf is ref array of int;   # `tap Buf` is a reference to a reference
+```
+
+Both compiled. Neither can ever hold anything: `new` takes a record or an `array of T`, so
+no expression in the language yields a value of either type, and the only inhabitant is
+`nil`.
+
+**Why it is not merely useless.** §8.1's rule is what the acyclicity argument rests on —
+"a `ref` costs one unit and never reaches its referent's layout", which is what lets a
+record hold itself by reference while holding itself by value is refused. `Ref(RefArray)`
+is a reference whose referent is a reference, and the IR verifier accepted it: the match
+in `referents()` had an arm for `RefArray`/`TapArray` beside the record-and-array arm, so
+the one rule the function exists to enforce could be violated without a fault. A crafted
+artifact could therefore carry a reference chain the type rules say is impossible.
+
+**The ruling.** A `ref` or a `tap` names a record or a fixed-length array. Anything else
+— a scalar, another reference, a `mailbox`, a `task`, a `view`, an opaque type — is a
+compile error where the type is written. A type parameter is accepted inside a generic
+module, since it is opaque there [4.4] and the instance is checked separately.
+
+**What it costs.** Nothing that could be written usefully. Nothing in the corpus, the
+documents or `lib/` changed.
+
+**Implemented in.** `almc0::check::type_rules`, which every written type passes through —
+a `type` declaration, a `share`, a parameter, a result and a `var`. The verifier's
+`referents()` lost the arm that let the same shape through.

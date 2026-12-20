@@ -497,3 +497,46 @@ fn an_allocation_is_charged_the_copy_price_of_what_it_creates() {
         "the allocation charges of [8.4], in order:\n{start}"
     );
 }
+
+/// A deferred call's argument temporaries live until the frame exits [5.1].
+///
+/// "Objects the recorded call refers to stay reachable until it has run", and it runs at
+/// frame exit. A-011 releases an owning temporary at the end of the statement that
+/// created it, and for a `defer` that statement is the one that *records* the call, not
+/// the one that performs it — so `defer log(make());` released the record before `log`
+/// could ever see it, which is the same mistake `ret` was fixed for earlier in Phase 3.
+#[test]
+fn a_deferred_calls_arguments_are_not_released_before_it_runs() {
+    let root = repo_root();
+    let ir = emit(&root, "lower-defer-arguments", "Deferred.alm");
+    let start = ir
+        .split("proc Deferred::start")
+        .nth(1)
+        .expect("start is in the IR");
+
+    // The record is created, recorded, and then nothing: `ret` runs the deferred calls
+    // and only then releases the frame's owners, which is the order [5.1] asks for.
+    let after = start
+        .split("deferrec")
+        .nth(1)
+        .expect("the deferred record")
+        .lines()
+        .skip(1)
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        after,
+        vec!["ret"],
+        "nothing may come between recording the call and leaving the frame:\n{start}"
+    );
+    assert!(
+        !start.contains("release"),
+        "the argument temporary must not be released in the body at all:\n{start}"
+    );
+    // And it is still an owner, so `ret` releases it — after the deferred calls.
+    assert!(
+        start.contains("slot 0 : 3 owns"),
+        "the temporary stays an owning slot of the frame:\n{start}"
+    );
+}

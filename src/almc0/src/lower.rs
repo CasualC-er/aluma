@@ -102,6 +102,24 @@ pub fn lower(
     }
 
     if l.failed {
+        // The invariant this enforces: lowering never refuses in silence. Thirteen sites
+        // set `failed` when a helper returns `None`, each on the understanding that the
+        // helper reported — and two of them, in the selector walk, did not, so `almc0`
+        // exited 0 having written nothing. That is the one outcome a lowering gate cannot
+        // tell from success, and it cost a bisection to find.
+        //
+        // Both are fixed at the source, but checking the invariant here is what keeps it
+        // true: a helper added later that forgets to report turns into a loud internal
+        // error rather than a silent exit, without anyone having to remember this rule.
+        if !l.diags.has_errors() {
+            let at = l.at;
+            l.diags.error(
+                at,
+                "internal error: almc0 refused to lower this program without saying why; \
+                 this is a bug in the compiler, not in the program"
+                    .to_owned(),
+            );
+        }
         return None;
     }
     Some(ir::Program {
@@ -834,13 +852,21 @@ impl Body<'_, '_, '_> {
         // A-011: the leaf statements open a scope for their owning temporaries. `if`,
         // `while` and `try` do not, because their nested statements each open their own
         // and their conditions are released where they are consumed; `return` does not,
-        // because its result slot must outlive the release (see `return_stmt`).
+        // because its result slot must outlive the release (see `return_stmt`); and
+        // `defer` does not, because [5.1] says "objects the recorded call refers to stay
+        // reachable until it has run", and it runs at frame exit. A-011 releases a
+        // temporary at the end of the statement that created it, and for a `defer` that
+        // is the statement that records the call rather than the one that makes it — so
+        // `defer log(make());` released the record before `log` ever saw it. The
+        // temporaries stay slots of the frame, and `ret` releases them after it has run
+        // the deferred calls, which is the order [5.1] asks for.
         let scoped = !matches!(
             s.kind,
             StmtKind::If { .. }
                 | StmtKind::While { .. }
                 | StmtKind::Try { .. }
                 | StmtKind::Return(_)
+                | StmtKind::Defer { .. }
         );
         let mark = self.temps_mark();
         self.stmt_inner(s);
@@ -1361,7 +1387,17 @@ impl Body<'_, '_, '_> {
             let reached = self.referent(ty);
             match selector {
                 Selector::Field(name) => {
-                    let (index, field_ty) = self.field_of(reached, &name.text)?;
+                    let Some((index, field_ty)) = self.field_of(reached, &name.text) else {
+                        // The checker rejects a field a record does not have, so reaching
+                        // here means the type graph and the checker disagree — reported,
+                        // because a silent `None` here reaches a caller that only sets
+                        // `failed`, and the compiler then exits 0 having written nothing.
+                        self.low.gave_up(
+                            span,
+                            &format!("no field `{}` on the type this reaches", name.text),
+                        );
+                        return None;
+                    };
                     let dst = self.fresh_place();
                     self.charge_tap(through);
                     self.push(ir::Instr::Field {
@@ -1378,7 +1414,11 @@ impl Body<'_, '_, '_> {
                 Selector::Index(e) => {
                     let int = self.low.ir_types.intern(ir::IrType::Int);
                     let index = self.value(e, Some(int))?;
-                    let element = self.element_of(reached)?;
+                    let Some(element) = self.element_of(reached) else {
+                        self.low
+                            .gave_up(span, "an index on a type that is not an array");
+                        return None;
+                    };
                     let dst = self.fresh_place();
                     // After the index, because [6] evaluates it first, and immediately
                     // before the dereference, because that is the event being priced.

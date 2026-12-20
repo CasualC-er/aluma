@@ -330,21 +330,21 @@ fn fit(
                     out.push(Argument::Unknown(i));
                     continue;
                 };
-                let got: Vec<Option<TypeId>> = sig
+                let got: Vec<Position> = sig
                     .params
                     .iter()
                     .map(|p| match p {
                         crate::sig::Param::Value(t) => {
-                            t.map(|id| *instance_subst.get(&id).unwrap_or(&id))
+                            Position::Value(t.map(|id| *instance_subst.get(&id).unwrap_or(&id)))
                         }
-                        crate::sig::Param::Proc { .. } => None,
+                        crate::sig::Param::Proc { .. } => Position::Proc,
                     })
                     .collect();
-                let expect: Vec<Option<TypeId>> = want_params
+                let expect: Vec<Position> = want_params
                     .iter()
                     .map(|p| match &p.ty {
-                        ParamType::Value(t) => scopes.declared.resolve(t),
-                        ParamType::Proc { .. } => None,
+                        ParamType::Value(t) => Position::Value(scopes.declared.resolve(t)),
+                        ParamType::Proc { .. } => Position::Proc,
                     })
                     .collect();
                 let result = want_result
@@ -354,12 +354,14 @@ fn fit(
                     && got
                         .iter()
                         .zip(&expect)
-                        .all(|(g, e)| same(types, *g, *e, &substitution))
+                        .all(|(g, e)| same(types, g, e, &substitution))
                     && sig.has_result == want_result.is_some()
                     && same(
                         types,
-                        sig.result.map(|id| *instance_subst.get(&id).unwrap_or(&id)),
-                        result,
+                        &Position::Value(
+                            sig.result.map(|id| *instance_subst.get(&id).unwrap_or(&id)),
+                        ),
+                        &Position::Value(result),
                         &substitution,
                     );
                 if !matches {
@@ -445,25 +447,48 @@ fn instance_substitution(
     out
 }
 
+/// One parameter or result position of a signature being matched.
+///
+/// A procedure parameter is second-class [7.2] and has no `TypeId` a variable could
+/// have, so it is its own case rather than an absent type. Collapsing the two into
+/// `Option<TypeId>` is what hid the hole below: `None` meant both "a procedure
+/// parameter" and "a type that did not resolve", and the only safe reading of a `None`
+/// that might be a procedure parameter is "matches".
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Position {
+    /// A value parameter, with its type — `None` if the type did not resolve.
+    Value(Option<TypeId>),
+    /// A procedure parameter.
+    Proc,
+}
+
 fn same(
     types: &Types,
-    got: Option<TypeId>,
-    want: Option<TypeId>,
+    got: &Position,
+    want: &Position,
     substitution: &BTreeMap<String, TypeId>,
 ) -> bool {
+    let (got, want) = match (got, want) {
+        // Matching their parameter lists in turn is [4.4] work still to do; what matters
+        // here is that a procedure parameter and a value parameter never match.
+        (Position::Proc, Position::Proc) => return true,
+        (Position::Proc, _) | (_, Position::Proc) => return false,
+        (Position::Value(g), Position::Value(w)) => (g, w),
+    };
     // Only the *given* side may be unknown: that has been reported already. An unknown
     // declared type would make every argument fit, which is how a wrong procedure got
-    // through before.
-    let Some(want) = want else { return true };
+    // through before — and which this very function still did, because it tested `want`
+    // first and short-circuited on it. The declared side now yields no match at all.
+    let Some(want) = want else { return false };
     let Some(got) = got else { return true };
     if got == want {
         return true;
     }
     // A `T` in the declared signature stands for the given type.
-    if let TypeKind::Parameter { name, .. } = types.kind(types.underlying(want))
+    if let TypeKind::Parameter { name, .. } = types.kind(types.underlying(*want))
         && let Some(given) = substitution.get(name)
     {
-        return types.underlying(got) == types.underlying(*given);
+        return types.underlying(*got) == types.underlying(*given);
     }
     false
 }
