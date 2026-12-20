@@ -1,0 +1,62 @@
+program main=Status
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 bool
+constants
+  0 int 200
+  1 int 54
+  2 int 0
+  3 int 255
+module Status
+  proc Status::start params=0 result=0 places=0 defers=0
+    slot 0 : 0
+    slot 1 : 0
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 0
+    slot 5 : 0
+    slot 6 : 1
+    slot 7 : 0
+    slot 8 : 1
+    site 0 "200"
+    site 1 "n + 54"
+    site 2 "n"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s1 k0
+      copy s0 s1
+      charge 1 stmt
+      load s2 k1
+      iadd s3 s0 s2 @1
+      copy s0 s3
+      charge 1 stmt
+      copy s4 s0
+      load s5 k2
+      le s6 s5 s4
+      brif s6 L1 L2
+    L1:
+      load s7 k3
+      le s8 s4 s7
+      brif s8 L3 L2
+    L2:
+      raise ::Overflow @2
+    L3:
+      ret s4
+    L4:
+      ret

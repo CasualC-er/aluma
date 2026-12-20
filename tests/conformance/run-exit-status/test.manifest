@@ -1,0 +1,8 @@
+# name: an int start exits with the value it returns
+# source: documentation/language_reference.md:9.1
+mode = run
+main = Status.alm
+# The top of the range, which is where an off-by-one in the check would show.
+exit = 254
+
+[stdout]

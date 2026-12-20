@@ -1,0 +1,12 @@
+# name: a returned status outside 0 to 255 raises Overflow
+# source: documentation/language_reference.md:9.1
+mode = run
+main = Status.alm
+# "An exception that leaves `start` exits with status 1 after the report in 7.5" [9.1].
+exit = 1
+
+[stdout]
+
+[stderr]
+uncaught Overflow in Status::start (task 1)
+  evaluating: n + 1

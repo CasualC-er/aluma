@@ -51,40 +51,72 @@ pub fn of(p: &Procedure) -> Regions {
         .map(|(i, b)| (b.label.0, i))
         .collect();
 
-    // A first walk that ignores handlers, for the stack at each `tryenter`. That is a
-    // region's enclosing stack, and it is enough: a region is entered on a normal path,
-    // and a handler runs with its own region already left.
+    // A first walk, for the stack at each `tryenter`. That is a region's enclosing
+    // stack, and a handler runs with its own region already left, so a handler block is
+    // entered with the stack of *its* region's `tryenter`.
+    //
+    // Handler blocks are seeds, not just the entry block. A `try` whose body always
+    // raises has no ordinary edge out of the body at all, so its continuation -- and
+    // every `try` after it -- is reachable only *through* the handler. Seeding only the
+    // entry block left those regions out of `enclosing` entirely, and the backend then
+    // emitted a dispatch block for the first region and branches to dispatch blocks for
+    // the rest, which `llvm-as` rejects as a use of an undefined label. Five sequential
+    // `try` statements whose bodies each end in `raise` is the smallest shape that shows
+    // it, and nothing in the corpus had that shape before.
+    //
+    // Seeding is circular -- a handler's stack is the very thing being computed -- so
+    // this is a fixpoint: walk, seed the handlers of every region whose stack is now
+    // known, walk again, until no region is added. Each round can only add regions, and
+    // there are finitely many, so it terminates.
     let mut enclosing_stack: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-    let mut seen: BTreeSet<usize> = BTreeSet::new();
-    let mut work = vec![(0usize, Vec::new())];
-    while let Some((bi, stack)) = work.pop() {
-        if !seen.insert(bi) {
-            continue;
+    loop {
+        let before = enclosing_stack.len();
+        let mut seeds: Vec<(usize, Vec<u32>)> = vec![(0usize, Vec::new())];
+        for (ri, r) in p.regions.iter().enumerate() {
+            let Some(outer) = enclosing_stack.get(&(ri as u32)) else {
+                continue; // its stack is not known yet; a later round may reach it
+            };
+            for h in &r.handlers {
+                if let Some(&bi) = index.get(&h.to.0) {
+                    seeds.push((bi, outer.clone()));
+                }
+            }
         }
-        let Some(block) = p.blocks.get(bi) else {
-            continue;
-        };
-        let mut stack: Vec<u32> = stack;
-        for instr in &block.instrs {
-            match instr {
-                Instr::TryEnter { region } => {
-                    enclosing_stack
-                        .entry(*region)
-                        .or_insert_with(|| stack.clone());
-                    stack.push(*region);
-                }
-                Instr::TryLeave { .. } => {
-                    stack.pop();
-                }
-                _ => {}
+        let mut seen: BTreeSet<usize> = BTreeSet::new();
+        let mut work = seeds;
+        while let Some((bi, stack)) = work.pop() {
+            if !seen.insert(bi) {
+                continue;
             }
-            for to in targets(instr) {
-                if let Some(&next) = index.get(&to.0) {
-                    work.push((next, stack.clone()));
+            let Some(block) = p.blocks.get(bi) else {
+                continue;
+            };
+            let mut stack: Vec<u32> = stack;
+            for instr in &block.instrs {
+                match instr {
+                    Instr::TryEnter { region } => {
+                        enclosing_stack
+                            .entry(*region)
+                            .or_insert_with(|| stack.clone());
+                        stack.push(*region);
+                    }
+                    Instr::TryLeave { .. } => {
+                        stack.pop();
+                    }
+                    _ => {}
+                }
+                for to in targets(instr) {
+                    if let Some(&next) = index.get(&to.0) {
+                        work.push((next, stack.clone()));
+                    }
                 }
             }
+        }
+        if enclosing_stack.len() == before {
+            break;
         }
     }
+
     for (region, stack) in &enclosing_stack {
         out.enclosing.insert(*region, stack.last().copied());
     }
@@ -264,6 +296,79 @@ mod tests {
             "{:?}",
             r.faults
         );
+    }
+
+    /// A `try` whose body always raises leaves no ordinary edge out of the body, so
+    /// everything after it is reachable only *through* the handler.
+    ///
+    /// Seeding the walk from the entry block alone left every later region out of
+    /// `enclosing`, and the backend emits one dispatch block per region in that map
+    /// (abi §6.2) while every failure site inside a region branches to its dispatch by
+    /// name: the result was a branch to a label that was never emitted, which `llvm-as`
+    /// rejects. This is why the walk is a fixpoint -- a handler's own stack is the thing
+    /// being computed, so the regions it reaches can only be found in a later round.
+    #[test]
+    fn a_region_reachable_only_through_a_handler_is_still_found() {
+        let block = |label: u32, instrs| Block {
+            label: Label(label),
+            instrs,
+        };
+        let raise = || Instr::Raise {
+            module: "M".to_owned(),
+            name: "Boom".to_owned(),
+            site: super::super::Site(0),
+        };
+        let p = Procedure {
+            module: "M".to_owned(),
+            name: "p".to_owned(),
+            slots: Vec::new(),
+            params: 0,
+            result: None,
+            places: 0,
+            blocks: vec![
+                // The first `try`: its body raises, so block 0 has no ordinary successor
+                // and nothing reaches the `tryleave` at block 9.
+                block(0, vec![Instr::TryEnter { region: 0 }, raise()]),
+                block(
+                    9,
+                    vec![Instr::TryLeave { region: 0 }, Instr::Br { to: Label(1) }],
+                ),
+                // Its handler, the only path to the second `try`.
+                block(2, vec![Instr::Br { to: Label(1) }]),
+                block(1, vec![Instr::TryEnter { region: 1 }, raise()]),
+                block(
+                    8,
+                    vec![Instr::TryLeave { region: 1 }, Instr::Br { to: Label(3) }],
+                ),
+                block(4, vec![Instr::Br { to: Label(3) }]),
+                block(3, vec![Instr::Ret { value: None }]),
+            ],
+            regions: vec![
+                Region {
+                    handlers: vec![Handler {
+                        exceptions: Vec::new(),
+                        to: Label(2),
+                    }],
+                },
+                Region {
+                    handlers: vec![Handler {
+                        exceptions: Vec::new(),
+                        to: Label(4),
+                    }],
+                },
+            ],
+            defers: 0,
+            sites: Vec::new(),
+        };
+        let r = of(&p);
+        assert!(r.faults.is_empty(), "{:?}", r.faults);
+        // Both regions are entered, and neither encloses the other: the second `try`
+        // begins after the first has been left, even though the only way there is
+        // through the first's handler.
+        assert_eq!(r.enclosing.get(&0), Some(&None));
+        assert_eq!(r.enclosing.get(&1), Some(&None));
+        assert_eq!(r.open_at(Label(1)), []);
+        assert_eq!(r.open_at(Label(4)), []);
     }
 
     #[test]

@@ -1,0 +1,74 @@
+# The `int` row of [7.3]: checked arithmetic, Euclidean `div` and `mod`, and the three
+# ways the operation fails.
+
+exception Unreached;
+
+proc checkEuclidean()
+begin
+  # The reference's own worked examples. `a = (a div b) * b + (a mod b)` with
+  # `0 <= a mod b < |b|`, so the remainder is never negative whatever the signs are.
+  if not (_7 div 2 = _4) then raise Unreached; end;
+  if not (_7 mod 2 = 1) then raise Unreached; end;
+  if not (7 div _2 = _3) then raise Unreached; end;
+  if not (7 mod _2 = 1) then raise Unreached; end;
+  if not (_7 div _2 = 4) then raise Unreached; end;
+  if not (_7 mod _2 = 1) then raise Unreached; end;
+  # Truncation would give _3 and _1 for the first pair; the point of the row is that it
+  # does not.
+  if not (7 div 2 = 3) then raise Unreached; end;
+  if not (7 mod 2 = 1) then raise Unreached; end;
+end;
+
+proc start(): int
+  var caught: int;
+  var big: int;
+  var small: int;
+begin
+  checkEuclidean();
+  caught := 0;
+
+  # A result outside the range, in either direction.
+  big := 9223372036854775807;
+  try
+    big := big + 1;
+    raise Unreached;
+  catch Overflow do
+    caught := caught + 1;
+  end;
+
+  small := _9223372036854775808;
+  try
+    small := small - 1;
+    raise Unreached;
+  catch Overflow do
+    caught := caught + 1;
+  end;
+
+  # `div` or `mod` by zero.
+  try
+    big := big div 0;
+    raise Unreached;
+  catch DivideByZero do
+    caught := caught + 1;
+  end;
+  try
+    big := big mod 0;
+    raise Unreached;
+  catch DivideByZero do
+    caught := caught + 1;
+  end;
+
+  # "The one overflowing case is the smallest `int` divided by `_1`": the quotient is one
+  # past the largest. `mod` by `_1` is 0 and does not overflow, which is the asymmetry
+  # the row states and the only reason the two are not the same check.
+  try
+    small := small div _1;
+    raise Unreached;
+  catch Overflow do
+    caught := caught + 1;
+  end;
+  if not (_9223372036854775808 mod _1 = 0) then raise Unreached; end;
+
+  writeLine(intStr(caught));
+  return caught;
+end;

@@ -125,7 +125,7 @@ enumerate those, and rows are added here as each is implemented.
 | `rescale` fills zeros when `k` is larger | `decimal.rs::rescaling_upward_fills_in_zeros_and_loses_nothing` | tested |
 | the number text rules of [9.2] | `decimal.rs::the_number_text_rules_of_nine_two` | tested |
 | `int` arithmetic is checked; overflow is an error | `consts.rs::integer_arithmetic_is_checked` | tested |
-| `div` and `mod` are Euclidean | `consts.rs::div_and_mod_are_euclidean`, `consts.rs::euclidean_handles_the_min_int_case` | tested |
+| `div` and `mod` are Euclidean | `consts.rs::div_and_mod_are_euclidean`, `consts.rs::euclidean_handles_the_min_int_case`, `tests/conformance/run-int-arithmetic` | tested |
 | `/` with two `int` operands is a compile error | `consts.rs::slash_on_two_ints_is_a_compile_error` | tested |
 | a zero divisor | `consts.rs::div_and_mod_are_euclidean`, `decimal.rs::a_zero_divisor_is_reported_rather_than_panicking` | tested |
 | `enum A, B, C` declares the ints 0, 1, 2 | `consts.rs::a_constant_may_name_an_earlier_constant_or_an_enum_name` | tested |
@@ -360,6 +360,7 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | one step per frame unwound, charged on the exit path (§6, [8.4]) | — | todo |
 | a `try` region is not a run-time object: `tryenter` and `tryleave` emit nothing (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | a failure inside a `try` goes to that region's dispatch, not out of the frame [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a region reachable only *through* a handler is still a region: a `try` whose body always raises leaves no ordinary edge out of the body (§6.2, §8.5) | `ir::regions::tests::a_region_reachable_only_through_a_handler_is_still_found`, `tests/conformance/run-int-arithmetic` | tested |
 | an unmatched exception chains to the enclosing region, then out of the frame (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | a handler naming no exception catches whatever is in flight and must be last [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | a bare `raise` is a branch and nothing else, keeping the original record [5.1], A-003 | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
@@ -374,8 +375,8 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a `defer` that was never reached records nothing and runs nothing [5.1] | `tests/conformance/run-defer` | tested |
 | a case's `options` are part of its artifact, so the IR snapshot is taken with them, not with the defaults (ir §2, [9.3]) | `almc0 golden::the_ir_of_every_corpus_program_matches_its_snapshot` | tested |
 | the exception numbering is predefined-then-declared, in module and declaration order (§6.1) | `abi::tests::exception_ids_are_the_predefined_table_then_the_declared_ones_in_order` | tested |
-| `div` and `mod` are Euclidean, with `DivideByZero` checked first [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
-| the smallest `int` divided by `_1` raises `Overflow`; `mod` there is 0, not an overflow [7.3] | — | todo |
+| `div` and `mod` are Euclidean, with `DivideByZero` checked first [7.3] | `tests/conformance/run-int-arithmetic` | tested |
+| the smallest `int` divided by `_1` raises `Overflow`; `mod` there is 0, not an overflow [7.3] | `tests/conformance/run-int-arithmetic`, `consts.rs::euclidean_handles_the_min_int_case` | tested |
 | a handler runs outside its own region and inside the enclosing one (ir §3.6) | `regions::tests::a_handler_runs_outside_its_own_region_and_inside_the_enclosing_one` | tested |
 | a block's entry stack is not the stack at every instruction in it (ir §8.5, abi §6.2) | `regions::tests::the_entry_stack_of_a_block_is_the_stack_before_its_first_instruction` | tested |
 
@@ -452,4 +453,6 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 |---|---|---|
 | each of the 22 predefined exceptions is raised where the table says | — | todo |
 | the `uncaught` and `failed` report forms | — | todo |
-| exit statuses 0, the `int` form, 1, 130, 143 | — | todo |
+| exit statuses 0, the `int` form, 1 for uncaught [9.1] | `tests/conformance/run-exit-status`, `tests/conformance/run-exit-overflow`, `tests/conformance/run-report` | tested |
+| a returned status outside 0 to 255 is the `return` raising `Overflow`, not a truncation to the low byte [9.1] | `tests/conformance/run-exit-overflow` | tested |
+| exit statuses 130 and 143, for the signals of [8.11] | — | todo |

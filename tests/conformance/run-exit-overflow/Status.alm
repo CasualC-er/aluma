@@ -1,0 +1,10 @@
+# [9.1]: a returned status outside 0 to 255 is the `return` raising `Overflow`, not a
+# truncation to the low byte. 256 is the case a truncating implementation gets wrong in
+# the quietest way: it would exit 0, which reads as success.
+
+proc start(): int
+  var n: int;
+begin
+  n := 255;
+  return n + 1;
+end;
