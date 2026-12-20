@@ -1,0 +1,102 @@
+program main=Round
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 fixed(7,2)
+  1 fixed(9,4)
+  2 int
+  3 bool
+  4 fixed(7,4)
+  5 fixed(7,3)
+  6 fixed(7,1)
+constants
+  0 fixed 100 scale 2
+  1 fixed 300 scale 2
+  2 fixed 1005 scale 3
+  3 fixed 10 scale 1
+module Round
+  proc Round::start params=0 result=- places=0 defers=0
+    slot 0 : 0
+    slot 1 : 0
+    slot 2 : 1
+    slot 3 : 2
+    slot 4 : 0
+    slot 5 : 0
+    slot 6 : 1
+    slot 7 : 0
+    slot 8 : 1
+    slot 9 : 4
+    slot 10 : 0
+    slot 11 : 4
+    slot 12 : 0
+    slot 13 : 2
+    slot 14 : 0
+    slot 15 : 5
+    slot 16 : 0
+    slot 17 : 6
+    slot 18 : 0
+    site 0 "1v00"
+    site 1 "3v00"
+    site 2 "a / b"
+    site 3 "a / b + 1v00"
+    site 4 "a"
+    site 5 "a + b"
+    site 6 "1v005"
+    site 7 "1v0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k0
+      copy s0 s4
+      charge 1 stmt
+      load s5 k1
+      copy s1 s5
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s6 s0 s1 scale=4 @2
+      copy s2 s6
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s7 s0 s1 scale=2 rounded @2
+      copy s0 s7
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s8 s0 s1 scale=4 rounded @2
+      copy s2 s8
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s9 s0 s1 scale=4 rounded @2
+      load s10 k0
+      chargedyn fixedadd s9 s10
+      dadd s11 s9 s10 @3
+      rescale s12 s11 scale=2 - rounded @3
+      copy s0 s12
+      charge 1 stmt
+      rescale s13 s0 scale=0 - rounded @4
+      copy s3 s13
+      charge 1 stmt
+      chargedyn fixedadd s0 s1
+      dadd s14 s0 s1 @5
+      copy s0 s14
+      charge 1 stmt
+      load s15 k2
+      rescale s16 s15 scale=2 - rounded @6
+      copy s0 s16
+      charge 1 stmt
+      load s17 k3
+      rescale s18 s17 scale=2 - exact @7
+      copy s0 s18
+      ret

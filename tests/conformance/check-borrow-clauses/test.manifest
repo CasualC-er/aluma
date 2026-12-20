@@ -1,0 +1,4 @@
+# name: a borrow may not reach an owning place [7.2]
+# source: documentation/language_reference.md:7.2
+mode = compile-error
+main = Borrow.alm

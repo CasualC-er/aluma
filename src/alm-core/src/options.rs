@@ -235,6 +235,49 @@ impl Options {
         }
         out
     }
+
+    /// Rebuild an option set from an identity string.
+    ///
+    /// The inverse of `identity` for everything the identity determines, which is the
+    /// options that are "part of the program's identity" [8.4], [8.9]. It is
+    /// deliberately *not* a full round trip of this struct: `--path` is excluded because
+    /// host paths must not appear (ADR-008), and `--max-digits` because it decides
+    /// whether a program compiles rather than how it runs, so a replay does not need it
+    /// and two binaries built with different limits are the same program. Both come back
+    /// as their defaults.
+    ///
+    /// Used by the IR reader (`ir::binary`), where the artifact carries the identity
+    /// string and nothing else about the options.
+    pub fn from_identity(text: &str) -> Result<Options, OptionError> {
+        let mut out = Options::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let (name, value) = line
+                .split_once('=')
+                .ok_or(OptionError::MissingValue("an identity line"))?;
+            if name == "strict-steps" {
+                out.strict_steps = value == "true";
+                continue;
+            }
+            if name == "seed" {
+                out.seed = if value == "os" {
+                    Seed::FromOs
+                } else {
+                    Seed::Fixed(parse_u64("--seed", value)?)
+                };
+                continue;
+            }
+            let dashed = format!("--{name}");
+            let Some(spec) = NUMERIC.iter().find(|s| s.name == dashed) else {
+                return Err(OptionError::Unknown(dashed));
+            };
+            (spec.set)(&mut out, parse_u64(spec.name, value)?);
+        }
+        Ok(out)
+    }
 }
 
 fn parse_u64(option: &'static str, value: &str) -> Result<u64, OptionError> {

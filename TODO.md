@@ -108,35 +108,39 @@ is what makes "alongside" checkable.
 
 ## Phase 3 — IR and lowering (`almc0`, `alm-core`)
 
-- [ ] IR types; `documentation/ir.md` filled in
-- [ ] Textual IR form (for debugging) and binary form (the artifact)
-- [ ] Canonical serialization (D8): first-occurrence ordering, no timestamps, no host paths
-- [ ] IR verifier in `alm-core`: types, place legality, slot-map coverage, charge-site presence, `try`-region nesting (D13.3)
-- [ ] Place model: frame slot / field / element / read-only object (D3)
-- [ ] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2]
-- [ ] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
-- [ ] Release points: scope exit, overwrite, and every unwind path; depth first in field and index order (D4)
-- [ ] Tap representation: slot and generation in the object header, and the generation compare at each dereference (D4)
-- [ ] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
-- [ ] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
-- [ ] Short-circuit `and`/`or`
-- [ ] Value-copy vs move-vs-tap assignment [3.5, 7.6]
+- [x] IR types; `documentation/ir.md` filled in — *§2 (types) and §3 (instructions) are normative; the Phase 5 and Phase 6 groups reserve their opcodes*
+- [x] Textual IR form (for debugging) and binary form (the artifact) — *LEB128 varints, hand-numbered opcodes, a constant pool; `read` is total and never panics on a damaged file*
+- [x] Canonical serialization (D8): first-occurrence ordering, no timestamps, no host paths — *`almc0 -o <file>` writes the artifact, and `tests/artifact.rs` compiles the whole corpus twice and again from a copy of the sources under a different path, comparing bytes. Until that landed the property was pinned only on hand-built fixtures, which cannot show that the **bytes are a function of the source** — the one thing the fixpoint comparison of M8 rests on*
+- [x] `--max-digits`' **maximum** stated normatively in `documentation/ir.md`, not left to the host type — a scale in `almc` is an Alúma `int` [7.3] and in `almc0` a `u32`, so two compilers capping by their host's width would accept different programs from the same source (QUESTIONS §6)
+- [x] IR verifier in `alm-core`: types, place legality, slot-map coverage, charge-site presence, `try`-region nesting (D13.3) — *`documentation/ir.md` §8 is now normative in six parts; the verifier is also the trust boundary for `binary::read`*
+- [x] Records are **nominal**, identified by `module::name`, with a declare-then-define path — *found by the verifier before any test ran: a `Node` holding a `ref Node` was unrepresentable under structural interning (`documentation/ir.md` §8.1)*
+- [x] The type graph is acyclic **once reference edges are removed** — *the real invariant behind `units` and the release walk; a record holding itself by value has no finite size, while one holding a `ref` to itself is the ordinary case*
+- [x] Place model: frame slot / field / element / read-only object (D3) — *every operand is a place, because [7.2]'s true aliasing is only representable if a parameter **is** the caller's storage*
+- [x] Argument passing: places for variables, caller temporaries for non-variables, true aliasing in program order [7.2] — *and a third case A-010 added: a `tap R` given to a `ref R` parameter is converted into a borrowing temporary at the call, which is why `Slot` needs a `borrows` state distinct from both `parameter` and `owns`*
+- [x] Explicit frame objects with compile-time slot maps — now for live-size accounting and the report's call chain, not for a collector (D4)
+- [x] Release points: overwrite is emitted; **frame exit is not** — `ret` releases the frame from the slot map, on every exit alike (`documentation/ir.md` §3.5) — *the first shape was wrong and the unwind question is what found it: lowering released the frame's owners before `ret`, and [5.1] runs the deferred calls first and keeps "objects the recorded call refers to" reachable until they have. One instruction cannot be emitted per exit path when one of the exit paths is an exception nobody branched to*
+- [x] Tap representation: slot and generation in the object header, and the generation compare at each dereference (D4) — *the compare is not an instruction: `field` and `elem` carry it, and `through` is what says whether it happens. The step [8.4] charges for it **is** emitted, and the verifier requires it immediately before, because whether a dereference went through a tap is a fact about an operand's type that no later pass can recover — and one step early or late moves the round a following `send` lands in*
+- [x] Site tables: per-procedure site index → **snippet text** in a per-procedure string table, not a span — [7.5] needs the source text at run time, when the source file is absent and its path is forbidden by D8 (D4, `documentation/ir.md` §6)
+- [x] Strict left-to-right evaluation, incl. target index expressions before the right-hand side [6]
+- [x] Short-circuit `and`/`or` — *lowered as control flow, not as instructions*
+- [x] Value-copy vs move-vs-tap assignment [3.5, 7.6]
 - [x] `tap` and `byte` in the lexer, grammar, AST and type graph [3.1, 3.2, 7.3, 7.6]
 - [x] Taking a tap: `ref R` to `tap R` is accepted, the reverse is rejected [7.6]
 - [x] A tap reaches fields, elements and `~` exactly as a borrow does [7.1, 7.6]
-- [ ] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
-- [ ] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6]
-- [ ] `byte` range check on assignment, and no wrapping [7.3]
-- [ ] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2]
-- [ ] `new(R)` and `new(array of T, n)` with `NegativeSize` [7.6]
-- [ ] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`)
-- [ ] Selector chains on call results, reading from temporaries [6]
-- [ ] `try` regions; multi-name handlers; nameless handler; `raise` and bare re-`raise`
-- [ ] `defer` records: bound places + pre-evaluated temporaries; reverse order; run on return, fallthrough and exception; a raising deferred call replaces the outgoing exception [5.1]
-- [ ] Charge sites per the step table, one per event, not coalesced (D5, [8.4])
-- [ ] Safepoints
-- [ ] Size-unit computation per the size table, as compile-time constants where possible [8.4]
-- [ ] Lowering golden tests: textual IR snapshots for the doc corpus
+- [x] Moves: assigning owner to owner empties the source; overwriting a non-`nil` owner releases first [7.6]
+- [x] The two borrow clauses: a `ref` parameter may not be stored in a field or element, nor returned [7.2, 7.6] — *one rule, not three: a borrow may not reach an **owning place**, and a `tap` target is always allowed (A-009). An owning local is in none of [7.2]'s three lists by name, yet it is the escape the first clause exists to stop*
+- [x] `byte` range check on assignment, and no wrapping [7.3] — *a byte-valued expression is computed in `int` temporaries and narrowed once, at the write, where `bytecheck` guards it; computing in a byte-width temporary would wrap before anything could object. The verifier rejects a narrowing copy that is not guarded, which is the only way the omission would ever be noticed: without it the IR verifies and `b := 300` silently becomes 44*
+- [x] A `tap` is rejected in a message type, a published type and a shared value [8.2, 8.12, 4.2] — *`almc0::restrict` already walked all three with `tap` in every list; this adds the tests that pin it*
+- [x] `new(R)` and `new(array of T, n)` lowered; `NegativeSize` is the backend's — *and the checker typed `new` as `Unknown` until lowering asked, so `n := new(Cell)` with `n` an `int` had compiled in silence*
+- [x] Bounds checks (`IndexRange`) and `nil` checks (`NilReference`) — *not instructions either: §3.1 makes them part of `field` and `elem`, which is why a place computation is an instruction and not an addressing mode. What lowering owes them is the **site**, so [7.5] can print the expression that failed, and it emits one per selector*
+- [x] Selector chains on call results, reading from temporaries [6] — *one walk serves a designator and a call's result, because [6] draws no distinction: `referent` reads through a reference result and leaves a record or array one alone. "It cannot be the target of `:=`" needs no check — a target is lowered by `place_of`, which only accepts a designator*
+- [x] `try` regions; multi-name handlers; nameless handler; `raise` and bare re-`raise` — *the failure edge is **not** a branch in the block graph (`documentation/ir.md` §3.6): a handler is chosen by name from the innermost open region, nearly every instruction can fail, and drawing the edges would double the graph without telling the verifier anything it cannot read from the region table*
+- [x] `defer` records: bound places + pre-evaluated temporaries; reverse order; run on return, fallthrough and exception; the exception the frame leaves with is the one from the **last** record that failed [5.1] — *`deferrec` is lowering's whole contribution; running the records is `ret`'s, like frame release*
+- [x] Charge sites per the step table, one per event, not coalesced (D5, [8.4]) — *statements, conditions, procedure entry, `fixed` arithmetic, allocation and release are charged; the task and I/O events wait on their phases*
+- [x] An owning temporary is released at the end of its statement, and a condition's where the condition is consumed (A-011) — *[7.6] lists four release points and a temporary is none of them. Left to frame exit, a task's live size would depend on how many call sites a procedure happens to contain, and [8.5.1] makes live size observable through `OutOfMemory`. Forced one change to the IR: `release` empties its place, so that the release at the end of a statement is idempotent on a path a short-circuit `and` left unwritten*
+- [x] Safepoints — *there are none. [8.4] puts the budget test at the charge ("stopped as if it had called `sync()`", and "an operation cannot be interrupted"), so a charge is the yield point; a separate `safepoint` would be a yield point the language does not have. The instruction is removed from the IR and `ir.md` §3.8 records why*
+- [x] Size-unit computation per the size table, as compile-time constants where possible [8.4] — *`new(R)`, a string literal and `new(array of T, n)` with a constant `n` all fold; a computed length charges `chargedyn copy` over the **length**, the one dynamic charge whose operand is not a graph (`ir.md` §3.8), because emitting `n × T` would raise `Overflow` from a multiplication the program does not contain where [8.5] wants `OutOfMemory`*
+- [x] Lowering golden tests: textual IR snapshots for the doc corpus — *`tests/golden.rs` over `tests/golden/*.ir`, 19 of them. Re-approve with `ALM_BLESS=1 cargo test -p almc0 --test golden` **and read the diff**. A case that stops lowering while it has a snapshot, and a snapshot with no case, are both errors: the first is the regression this exists to catch, the second is dead weight that would still pass*
 
 ## Phase 3b — `almbe`: IR → LLVM → binary
 
@@ -152,6 +156,8 @@ is what makes "alongside" checkable.
 - [ ] LLVM version pinned in CI; emission kept to a conservative subset; tested against two versions
 
 ## Phase 4 — `almrt` core, sequential → **M1**, **M2**
+
+- [ ] Replace trial-subtraction long division with Knuth algorithm D in `alm-core::decimal`, checked against the present implementation by the differential suite — the cost is `digits(a) × limbs(b)`, which [8.4] prices at run time but nothing prices during constant folding (measured: 60,000 ÷ 30,000 digits is 1.55 s)
 
 - [ ] Object layout and per-task heap
 - [ ] The allocator, and release as a runtime entry point called from compiled code (D4)

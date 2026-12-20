@@ -1,0 +1,42 @@
+# Nested `try`, a deferred call, a module exception and a predefined one, a nameless
+# handler, and a bare `raise` inside it. The shapes this file pins are listed in
+# `tests/conformance/matrix.md` under "Lowering"; `src/almc0/tests/lowering.rs` reads
+# the emitted IR and checks them.
+
+exception Empty;
+
+type Node is record
+  key: int;
+end;
+
+proc inner(n: int): int
+begin
+  if n = 0 then
+    raise Empty;
+  end;
+  return 100 div n;
+end;
+
+proc cleanup(n: int)
+begin
+end;
+
+proc start()
+  var a: int;
+  var owner: ref Node;
+begin
+  owner := new(Node);
+  defer cleanup(a);
+  try
+    a := inner(0);
+    try
+      a := inner(1);
+    catch Overflow do
+      a := 0;
+    end;
+  catch Empty, DivideByZero do
+    a := 1;
+  catch do
+    raise;
+  end;
+end;

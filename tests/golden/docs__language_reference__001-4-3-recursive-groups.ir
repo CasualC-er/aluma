@@ -1,0 +1,27 @@
+program main=RecursiveGroups
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record RecursiveGroups::Tree { label:2@1, kids:4@2 }
+  1 record RecursiveGroups::Forest { trees:7@1 }
+  2 int
+  3 named RecursiveGroups::Forest 1
+  4 ref 3
+  5 named RecursiveGroups::Tree 0
+  6 ref 5
+  7 refarray 6
+constants
+module RecursiveGroups

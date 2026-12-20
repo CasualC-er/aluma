@@ -1,5 +1,5 @@
 # name: 14.2 Strings
-# source: documentation/guide.md:1576
+# source: documentation/guide.md:1578
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = Strings.alm

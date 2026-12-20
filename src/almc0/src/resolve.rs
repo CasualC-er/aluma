@@ -226,7 +226,13 @@ fn collect(module: &str, program: &Program, diags: &mut Diagnostics) -> ModuleSy
                         );
                     }
                 }
-                previous_kind = None;
+                // An instance import is a declaration, and [4.3] groups a declaration
+                // with "the declaration just before it" — so one standing between two
+                // types does break the group, and `also` after it is "after any other
+                // kind of declaration". Recording the kind rather than clearing it is
+                // what makes the diagnostic say *that*: clearing it reported "`also`
+                // cannot come first", which is plainly wrong when something precedes it.
+                previous_kind = Some(SymbolKind::Module);
                 continue;
             }
         };
@@ -247,12 +253,20 @@ fn collect(module: &str, program: &Program, diags: &mut Diagnostics) -> ModuleSy
                 // would complain that a type cannot join a group of "a constant",
                 // which invites the reader to think constants form groups.
                 Some(previous) if !groupable(previous) => {
-                    diags.error(
-                        decl.span,
-                        format!(
-                            "only types and procedures form groups, so `also` cannot \
-                             follow {} [4.3]",
-                            previous.describe()
+                    diags.push(
+                        Diagnostic::error(
+                            decl.span,
+                            format!(
+                                "only types and procedures form groups, so `also` cannot \
+                                 follow {} [4.3]",
+                                previous.describe()
+                            ),
+                        )
+                        .note(
+                            program.decls[i - 1].span,
+                            "this is the declaration just before it; move it out from \
+                             between the group's members"
+                                .to_owned(),
                         ),
                     );
                 }
@@ -1416,6 +1430,56 @@ mod tests {
         only(
             "const C is 1;\nalso type A is int;\n",
             "only types and procedures form groups",
+        );
+    }
+
+    #[test]
+    fn an_instance_import_between_two_members_breaks_the_group() {
+        // [4.3] groups a declaration with "the declaration just before it", and [4.4]
+        // lets an instance import "stand among the declarations" — so an import between
+        // two types *is* the declaration just before the second, and `also` after it is
+        // "after any other kind of declaration". Recorded as amendment A-008, because
+        // the reference does not say whether an import is transparent to grouping.
+        //
+        // The behaviour was already this; what was wrong was the diagnosis. Clearing the
+        // preceding kind made it report "`also` cannot come first", of a declaration
+        // with five lines above it.
+        let generic_module = (
+            "Gen.alm",
+            "generic type T;\nproc use(x: T): T\nbegin\n  return x;\nend;\n",
+        );
+        let d = check_modules(&[
+            (
+                "Main.alm",
+                "type A is int;\nimport Inst is Gen(int);\nalso type B is int;\n\
+                 proc start()\nbegin\nend;\n",
+            ),
+            generic_module,
+        ]);
+        assert_eq!(d.len(), 1, "{d:#?}");
+        assert!(
+            d[0].contains("only types and procedures form groups")
+                && d[0].contains("an imported module"),
+            "name what precedes it: {d:?}"
+        );
+        assert!(
+            !d[0].contains("cannot come first"),
+            "something does precede it: {d:?}"
+        );
+
+        // A plain `import` line is not among the declarations at all — [10] puts imports
+        // before them — so it cannot come between two members and does not break a group.
+        let d = check_modules(&[
+            (
+                "Main.alm",
+                "import Plain;\ntype A is int;\nalso type B is int;\n\
+                 proc start()\nbegin\nend;\n",
+            ),
+            ("Plain.alm", "type Other is int;\n"),
+        ]);
+        assert!(
+            d.is_empty(),
+            "an import line before the declarations is not between them: {d:#?}"
         );
     }
 

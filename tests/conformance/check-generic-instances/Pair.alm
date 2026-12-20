@@ -1,6 +1,9 @@
 generic type A;
 generic const N: int;
 generic proc less(a: A, b: A): bool;
+# A *procedure* parameter in the declared signature [7.2], so a given procedure
+# whose matching parameter is an ordinary value does not fit.
+generic proc fold(step: proc (int, int): int, seed: int): int;
 
 type Both is record
   a: A;

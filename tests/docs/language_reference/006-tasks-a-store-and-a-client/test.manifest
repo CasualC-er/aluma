@@ -1,5 +1,5 @@
 # name: Tasks: a store and a client
-# source: documentation/language_reference.md:1018
+# source: documentation/language_reference.md:1025
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = TasksAStoreAndAClient.alm

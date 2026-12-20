@@ -1,0 +1,4 @@
+# name: a deferred call's argument temporaries live until the frame exits [5.1]
+# source: documentation/language_reference.md:5.1
+mode = compile-ok
+main = Deferred.alm

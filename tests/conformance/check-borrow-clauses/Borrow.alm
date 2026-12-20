@@ -1,0 +1,62 @@
+# [7.2]: "A borrow therefore cannot be the source of a move, cannot be stored in a field
+# or array element, and cannot be returned; where a reference must outlive the call,
+# assign it to a `tap` and store or return that."
+#
+# The three clauses are one rule, and it is about the target: a borrow may not reach an
+# owning place (A-009). A `tap` target is always allowed.
+
+type Node is record
+  key: int;
+  link: ref Node;
+end;
+
+# Allowed: a borrow becomes a tap, and the tap outlives the call.
+proc peek(n: ref Node): tap Node
+  var t: tap Node;
+begin
+  t := n;
+  return t;
+end;
+
+proc touch(n: ref Node)
+begin
+  n.key := 1;
+end;
+
+# Allowed: a borrow is passed on, and what it reaches is moved.
+proc onwards(n: ref Node)
+  var mine: ref Node;
+begin
+  touch(n);
+  mine := n.link;
+end;
+
+# Refused: stored in a field.
+proc intoField(n: ref Node, into: ref Node)
+begin
+  into.link := n;  #!error: borrows the caller's object
+end;
+
+# Refused: stored in an array element.
+proc intoElement(n: ref Node, a: ref array of ref Node)
+begin
+  a[0] := n;  #!error: borrows the caller's object
+end;
+
+# Refused: stored in an owning local. Named in none of [7.2]'s three lists, and the one
+# the first clause exists to stop.
+proc intoLocal(n: ref Node)
+  var mine: ref Node;
+begin
+  mine := n;  #!error: borrows the caller's object
+end;
+
+# Refused: returned as a `ref`.
+proc giveBack(n: ref Node): ref Node
+begin
+  return n;  #!error: borrows the caller's object
+end;
+
+proc start()
+begin
+end;

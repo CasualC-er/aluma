@@ -1,0 +1,169 @@
+program main=Reader
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 refarray 0
+  2 bool
+  3 fixed(9,2)
+constants
+  0 int 0
+  1 int 1
+  2 int 8
+  3 int 2
+  4 fixed 125 scale 2
+module Tables
+  share First : 1
+    proc Tables::(initialization of Tables::First) params=0 result=1 places=0 defers=0
+      slot 0 : 1 owns
+      slot 1 : 1 owns
+      slot 2 : 0
+      site 0 "fill(Size)"
+      L0:
+        charge 1 entry
+        charge 1 stmt
+        load s2 k2
+        s1 = call Tables::fill(s2) @0
+        chargedyn release s0
+        release s0 @0
+        move s0 s1
+        chargedyn release s1
+        release s1 @0
+        ret s0
+      L1:
+        ret
+  share Second : 1
+    proc Tables::(initialization of Tables::Second) params=0 result=1 places=0 defers=0
+      slot 0 : 1 owns
+      slot 1 : 1 owns
+      slot 2 : 0
+      site 0 "fill(Size)"
+      L0:
+        charge 1 entry
+        charge 1 stmt
+        load s2 k2
+        s1 = call Tables::fill(s2) @0
+        chargedyn release s0
+        release s0 @0
+        move s0 s1
+        chargedyn release s1
+        release s1 @0
+        ret s0
+      L1:
+        ret
+  proc Tables::fill params=1 result=1 places=1 defers=0
+    slot 0 : 0 param
+    slot 1 : 1 owns
+    slot 2 : 0
+    slot 3 : 1 owns
+    slot 4 : 0
+    slot 5 : 2
+    slot 6 : 0
+    slot 7 : 0
+    slot 8 : 1 owns
+    site 0 "new(array of int, n)"
+    site 1 "a := new(array of int, n)"
+    site 2 "0"
+    site 3 "a[i]"
+    site 4 "i"
+    site 5 "i + 1"
+    site 6 "a"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      chargedyn copy s0
+      newarray s3 0 s0 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      load s4 k0
+      copy s2 s4
+      br L1
+    L1:
+      charge 1 cond
+      lt s5 s2 s0
+      brif s5 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s1 s2 ref @3
+      copy p0 s2
+      charge 1 stmt
+      load s6 k1
+      iadd s7 s2 s6 @5
+      copy s2 s7
+      br L1
+    L2:
+      charge 1 stmt
+      chargedyn release s8
+      release s8 @6
+      move s8 s1
+      ret s8
+    L4:
+      ret
+  proc Tables::own params=1 result=0 places=2 defers=0
+    slot 0 : 0 param
+    slot 1 : 0
+    site 0 "Second[i]"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = shared Tables 1
+      p1 = elem p0 s0 ref @0
+      copy s1 p1
+      ret s1
+    L1:
+      ret
+module Reader
+  proc Reader::start params=0 result=- places=4 defers=0
+    slot 0 : 0
+    slot 1 : 3
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 0
+    slot 5 : 0
+    slot 6 : 0
+    slot 7 : 3
+    site 0 "Tables::First[0]"
+    site 1 "Tables::Second[1]"
+    site 2 "Tables::Size"
+    site 3 "Tables::own(2)"
+    site 4 "Tables::Rate"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = shared Tables 0
+      load s2 k0
+      p1 = elem p0 s2 ref @0
+      copy s0 p1
+      charge 1 stmt
+      p2 = shared Tables 1
+      load s3 k1
+      p3 = elem p2 s3 ref @1
+      copy s0 p3
+      charge 1 stmt
+      load s4 k2
+      copy s0 s4
+      charge 1 stmt
+      load s6 k3
+      s5 = call Tables::own(s6) @3
+      copy s0 s5
+      charge 1 stmt
+      load s7 k4
+      copy s1 s7
+      ret

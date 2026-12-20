@@ -1,0 +1,20 @@
+const Size is 40;
+
+type Point is record
+  x: int;
+  y: int;
+end;
+
+proc start()
+  var a: ref array of int;
+  var b: ref array of byte;
+  var c: ref array of int;
+  var p: ref Point;
+  var n: int;
+begin
+  a := new(array of int, Size);
+  b := new(array of byte, 40);
+  p := new(Point);
+  n := 7;
+  c := new(array of int, n);
+end;

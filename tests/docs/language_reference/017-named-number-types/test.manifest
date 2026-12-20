@@ -1,5 +1,5 @@
 # name: Named number types
-# source: documentation/language_reference.md:1391
+# source: documentation/language_reference.md:1398
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = NamedNumberTypes.alm

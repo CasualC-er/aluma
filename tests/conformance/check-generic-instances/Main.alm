@@ -21,10 +21,25 @@ begin
   return true;
 end;
 
-import Good is Pair(int, Ten, cmp);
-import BadProc is Pair(int, Ten, wrongShape);  #!error: does not have the declared signature
-import WrongType is Pair(int, Ten, wrongType);  #!error: does not have the declared signature
-import Builtin is Pair(int, Ten, min);  #!error: cannot be given as generic arguments
+# Matches `fold`: a procedure parameter where one is declared, a value where one is.
+proc goodFold(step: proc (int, int): int, seed: int): int
+begin
+  return step(seed, seed);
+end;
+
+# A value parameter where `fold` declares a procedure parameter. These two never match,
+# and `same()` could not tell them apart while both were spelled as an absent type.
+proc valueForProc(step: int, seed: int): int
+begin
+  return seed;
+end;
+
+import Good is Pair(int, Ten, cmp, goodFold);
+import BadProc is Pair(int, Ten, wrongShape, goodFold);  #!error: does not have the declared signature
+import WrongType is Pair(int, Ten, wrongType, goodFold);  #!error: does not have the declared signature
+import Builtin is Pair(int, Ten, min, goodFold);  #!error: cannot be given as generic arguments
+
+import ValueForProc is Pair(int, Ten, cmp, valueForProc);  #!error: does not have the declared signature
 
 proc start()
   var n: int;

@@ -1,0 +1,50 @@
+# [7.4]: a `rounded` assignment rounds *once* when the right-hand side is a single
+# division, or a single `strFixed`, `divide` or `rescale` call without a mode. Otherwise
+# it rounds at every step and again at the assignment, "which can differ from rounding
+# once".
+#
+# `justification.md` §3 records this as a known weakness and lists making the multi-step
+# case a compile error as a candidate that was *not* adopted. So the program below is
+# legal, and the compiler must keep accepting it: `mode = compile-ok`. The warning is
+# what stops the weakness from being silent, which in the language built for money is
+# the part that matters.
+#
+# If the candidate is ever adopted, this test becomes `mode = compile-error` and each
+# `#!warning` becomes `#!error`. That is the whole change, which is why the warning was
+# chosen over silence.
+
+proc start()
+  var a: fixed(9,2);
+  var b: fixed(9,2);
+  var x: fixed(9,2);
+  var s: String;
+begin
+  a := 10v00;
+  b := 3v00;
+
+  # One rounding step, and the right-hand side *is* that step: no warning.
+  x := rounded a / b;
+  x := rounded divide(a, b, 2);
+  x := rounded rescale(a, 2);
+
+  # A division inside a larger expression rounds at the division and again at the
+  # assignment.
+  x := rounded a / b + 1v00;         #!warning: rounds 2 times
+
+  # Two divisions, three roundings.
+  x := rounded a / b + a / b;        #!warning: rounds 3 times
+
+  # `divide` without a mode is a rounding step; with one it is not a rounding step at
+  # all, so the second line below rounds only at the assignment.
+  x := rounded divide(a, b, 4) + 1v00;   #!warning: rounds 2 times
+  x := rounded divide(a, b, 4, RoundHalfEven) + 1v00;
+
+  # `strFixed(s, k)` reads a number *out of* a string [9.2], and its extra digits are a
+  # rounding step [7.4]. (`fixedStr` is the other direction and is not one.)
+  s := "1.005";
+  x := rounded strFixed(s, 2) + 1v00;    #!warning: rounds 2 times
+
+  # Without `rounded` there is no warning: losing a digit raises `LostPrecision` at run
+  # time instead, which is the rule the warning is about [7.4].
+  x := a / b + 1v00;
+end;

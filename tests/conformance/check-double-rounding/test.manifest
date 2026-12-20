@@ -1,0 +1,4 @@
+# name: a `rounded` assignment that rounds more than once warns, and still compiles [7.4]
+# source: documentation/language_reference.md:7.4
+mode = compile-ok
+main = Rounding.alm

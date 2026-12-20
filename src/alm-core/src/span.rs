@@ -15,7 +15,10 @@
 pub struct SourceId(pub u32);
 
 /// A half-open byte range `[start, end)` within one source file.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+///
+/// Ordered by (source, start, end), which is source order, so a `Span` can key a
+/// `BTreeMap` without introducing map-iteration order anywhere (ADR-008).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Span {
     pub source: SourceId,
     pub start: u32,

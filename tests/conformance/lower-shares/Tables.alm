@@ -1,0 +1,23 @@
+const Size is 8;
+const Rate is 1v25;
+
+private proc fill(n: int): ref array of int
+  var a: ref array of int;
+  var i: int;
+begin
+  a := new(array of int, n);
+  i := 0;
+  while i < n do
+    a[i] := i;
+    i := i + 1;
+  end;
+  return a;
+end;
+
+share First: ref array of int is fill(Size);
+share Second: ref array of int is fill(Size);
+
+proc own(i: int): int
+begin
+  return Second[i];
+end;

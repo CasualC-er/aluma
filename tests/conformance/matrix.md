@@ -150,10 +150,11 @@ enumerate those, and rows are added here as each is implemented.
 | a tap cannot become an owner [7.6] | `check.rs::a_tap_cannot_become_an_owner`, `tests/conformance/check-ownership-and-taps` | tested |
 | a tap reaches fields, elements and `~` as a borrow does [7.1, 7.6] | `check.rs::a_tap_reaches_fields_elements_and_identity`, `tests/conformance/check-ownership-and-taps` | tested |
 | `byte` is 0 to 255 and mixes with `int` [7.3] | `check.rs::a_byte_is_a_number_that_mixes_with_int`, `tests/conformance/check-ownership-and-taps` | tested |
-| a move empties its source; overwriting an owner releases first [7.6] | — | todo |
-| the two borrow clauses: no storing a `ref` parameter, no returning it [7.2, 7.6] | — | todo |
-| a `byte` out of range on assignment raises `Overflow` [7.3] | — | todo |
-| a `tap` is rejected in a message, published or shared type [8.2, 8.12, 4.2] | — | todo |
+| a move empties its source; overwriting an owner releases first [7.6] | `check.rs::a_local_ref_may_still_be_moved_and_a_tap_may_be_stored`, `tests/lowering.rs` (the `release` then `move` of `store`) | tested |
+| the two borrow clauses: no storing a `ref` parameter, no returning it [7.2, 7.6] | see "a borrow may not reach an owning place" under Ownership (A-009) | tested |
+| a `byte` out of range on assignment raises `Overflow` [7.3] | — | todo (`almbe`) |
+| an array of `n` bytes is ⌈n / 8⌉ units, on its own and as a field; a `byte` alone is 1 [8.4, 7.3] | `ir::tests::the_sizes_of_section_eight_four` | tested |
+| a `tap` is rejected in a message, published or shared type [8.2, 8.12, 4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | `--tasks` and `--total-memory` are checked at the numbering boundary [8.1, 8.9] | — | todo |
 | an array length is a constant | `types.rs::an_array_length_comes_from_a_constant` | tested |
 | a record cannot declare one field twice | `types.rs::a_record_cannot_declare_one_field_twice` | tested |
@@ -163,7 +164,7 @@ enumerate those, and rows are added here as each is implemented.
 | the library's types [9] | `types.rs::the_library_types_resolve` | tested |
 | a generic type parameter is opaque [4.4] | `types.rs::a_generic_type_parameter_is_opaque` | tested |
 | the predefined exceptions are in scope everywhere [7.5] | `library.rs::the_predefined_exceptions_are_in_scope`, `resolve.rs::an_exception_is_not_a_value_and_a_value_is_not_an_exception` | tested |
-| named number types' tag rules in expressions | — | todo |
+| named number types' tag rules in expressions | `check.rs::two_different_tags_do_not_mix_under_plus_or_minus`, `check.rs::the_comparisons_take_the_tag_rule_too`, `check.rs::a_tagged_value_does_not_go_into_a_differently_tagged_variable` | tested |
 
 ## Expressions [6], [7.1], [10] — Phase 2
 
@@ -190,7 +191,11 @@ enumerate those, and rows are added here as each is implemented.
 | only a variable is assigned to: not a constant, enumeration name, procedure or shared value [4], [4.1], [4.2] | `check.rs::a_constant_an_enumeration_name_and_a_procedure_are_not_variables`, `check.rs::a_shared_value_is_not_a_variable`, `tests/conformance/check-assignment-and-tags` | tested |
 | `rounded` is written on an assignment of a number [7.4] | `check.rs::rounded_rounds_a_number`, `tests/conformance/check-assignment-and-tags` | tested |
 | a constant and an enumeration name are numbers in an expression [4], [4.1] | `check.rs::a_constant_and_an_enumeration_name_are_numbers` | tested |
-| the rounding-step set, and single rounding [7.4] | `rounding.rs` (six tests), `check.rs::a_rounded_assignment_that_rounds_once_says_nothing`, `check.rs::a_rounded_assignment_that_rounds_twice_says_so` | tested |
+| the rounding-step set, and single rounding [7.4] | `rounding.rs` (six tests), `check.rs::a_rounded_assignment_that_rounds_once_says_nothing`, `check.rs::a_rounded_assignment_that_rounds_twice_says_so`, `tests/conformance/check-double-rounding` | tested |
+| a multi-step `rounded` assignment warns and still compiles (QUESTIONS §7) | `tests/conformance/check-double-rounding` | tested |
+| `scaleOf(x)` folds to a constant `int`, for a variable as well as a constant (A-004) [9.5] | `consts.rs::scale_of_is_the_one_call_that_folds`, `check.rs::scale_of_supplies_a_scale`, `types.rs::the_scale_of_a_number_type` | tested |
+| no other call folds in a constant expression (A-004) [4] | `consts.rs::scale_of_is_the_one_call_that_folds`, `tests/conformance/consts-no-calls` | tested |
+| a `share` read has its declared type [4.2] | `check.rs::scale_of_supplies_a_scale` | tested |
 | `divide` and `rescale`, with and without a mode; the six modes [7.4], [9.5] | `check.rs::divide_and_rescale_give_the_scale_they_are_asked_for`, `check.rs::a_rounding_mode_is_one_of_the_six`, `tests/conformance/check-rounding-steps` | tested |
 | a scale argument is a constant `int` of 0 or more [7.4] | `check.rs::a_scale_argument_is_a_constant_expression`, `tests/conformance/check-rounding-steps` | tested |
 | the whole-part, unit and `power` built-ins and their result scales [9.5] | `check.rs::the_whole_part_and_unit_built_ins_give_an_int`, `check.rs::power_of_a_fixed_base_multiplies_the_scale`, `tests/conformance/check-rounding-steps` | tested |
@@ -219,6 +224,112 @@ enumerate those, and rows are added here as each is implemented.
 Further rows are added as each remaining rule is implemented, with its negative test. The
 enumeration to work through is the Phase 2 checklist in `TODO.md`, which was derived from
 these sections; nothing there may be ticked without a row here.
+
+## Ownership [7.2], [7.6], [8.2], [8.12], [4.2] — Phase 3
+
+| Rule | Test | Status |
+|---|---|---|
+| taking a tap: `ref R` to `tap R` is accepted, the reverse refused [7.6] | `check.rs::a_local_ref_may_still_be_moved_and_a_tap_may_be_stored`, `tests/conformance/check-ownership-and-taps` | tested |
+| a borrow may not reach an owning place — field, element, local or the caller's result (A-009) | `check.rs::a_borrow_cannot_be_stored_in_a_field_or_an_element`, `::a_borrow_cannot_be_returned`, `::a_borrow_cannot_be_the_source_of_a_move`, `tests/conformance/check-borrow-clauses` | tested |
+| a borrow may become a `tap`, and that `tap` may be stored or returned [7.2] | `check.rs::a_borrow_may_become_a_tap_and_the_tap_may_escape` | tested |
+| a borrow may be passed on, and what it reaches may be moved [7.2] | `check.rs::a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved` | tested |
+| a `tap` is refused in a message type [8.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
+| a `tap` is refused in a published type [8.12] and in a shared value [4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
+| a move empties the source, and overwriting a non-`nil` owner releases first [7.6] | `tests/lowering.rs`, `tests/conformance/lower-byte-and-selectors` (`release` then `move` at every owning write) | tested |
+| `byte` range-checked on assignment, with no wrapping [7.3] | `ir::verify::tests::narrowing_into_a_byte_place_needs_its_check`, `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
+
+## The IR and its artifact (`documentation/ir.md`) — Phase 3
+
+Not rules of the language: rules of the form the two compilers must agree on, byte for
+byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anything.
+
+| Rule | Test | Status |
+|---|---|---|
+| every instruction, type entry and constant kind survives write → read → write, compared as **bytes** | `ir::binary::tests::every_instruction_survives_a_round_trip` | tested |
+| the bytes are a function of the program: no host path, no timestamp, no iteration order (§7, ADR-008) | `ir::binary::tests::the_bytes_are_a_function_of_the_program`, `::the_artifact_carries_no_host_path_even_when_one_was_given` | tested |
+| no two instructions or type entries share a tag, and the Phase 5 and Phase 6 ranges stay empty | `ir::binary::tests::opcodes_and_tags_are_distinct` | tested |
+| `read` is total: a truncated, mis-magicked, wrong-version or single-byte-corrupted file is reported, never a panic | `ir::binary::tests::a_damaged_file_is_reported_and_never_panics` | tested |
+| the option set reaches the artifact and is part of the program's identity [8.4], [8.9] | `ir::binary::tests::the_option_identity_survives_the_artifact` | tested |
+| §8.1: a type id past the table, inside an entry or in a slot, result or `share` | `ir::verify::tests::a_type_id_past_the_table_is_rejected` | tested |
+| §8.1: the value-edge graph is acyclic, while a `ref` to one's own record is legal | `ir::verify::tests::a_record_that_holds_itself_by_value_is_rejected`, `::a_record_holding_a_reference_to_itself_is_fine` | tested |
+| §8.2: a place register does not live across a block boundary | `ir::verify::tests::a_place_register_does_not_cross_a_block_boundary` | tested |
+| §8.2: a `share` place is never written [4.2] | `ir::verify::tests::a_write_to_a_share_is_rejected` | tested |
+| §8.2: a selector's `through` matches the base's kind, since the two are charged differently [8.4] | `ir::verify::tests::selecting_through_the_wrong_kind_of_reference_is_rejected` | tested |
+| §8.3: the slot map agrees with the slot's type, and a parameter never owns [7.2] | `ir::verify::tests::a_slot_map_that_disagrees_with_its_type_is_rejected`, `::a_parameter_marked_as_owning_is_rejected` | tested |
+| §8.4: every charged event carries its charge immediately before it, and every placed charge is followed by the event it prices | `ir::verify::tests::a_site_past_the_table_is_rejected`, `ir::verify::tests::a_decimal_operation_needs_its_dynamic_charge_first`, `ir::verify::tests::a_charge_nobody_pays_for_is_rejected` | tested |
+| a charge names the **row** of [8.4] it pays, and the row's pricing decides the form: flat 1, run-time only, or a copy price the text may fix | `ir::verify::tests::a_charge_must_agree_with_the_row_it_names`, `steps::tests::the_event_table_is_the_table_of_section_eight_four` | tested |
+| the step table in the code is the step table in [8.4], row for row and cost for cost | `steps::tests::the_event_table_is_the_table_of_section_eight_four`, `steps::tests::every_event_is_a_row_and_every_row_but_one_is_an_event` | tested |
+| every instruction is classified as charged or free, exhaustively, so a new one cannot skip the decision | `ir::verify::charged_event` (an exhaustive `match`; the compiler is the test) | tested |
+| the statement, condition and procedure-entry charges match the source, statement for statement [8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
+| "unwinding one procedure frame | 1" [8.4] | — | todo (`almrt`) |
+| the artifact's bytes are a function of the source: same twice, and the same from a different directory (ADR-008) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
+| a corpus artifact reads back, verifies, and re-serializes to the same bytes (§7, §8) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
+| the option values are part of the program's identity, so a different `--steps` is a different artifact [8.4] | `tests/artifact.rs::the_artifact_carries_the_options_that_shaped_it` | tested |
+| §8.5: one terminator per block, existing targets, distinct labels | `ir::verify::tests::a_block_without_a_terminator_is_rejected`, `::an_instruction_after_a_terminator_is_rejected`, `::a_branch_to_a_label_no_block_has_is_rejected`, `::two_blocks_with_one_label_are_rejected` | tested |
+| §8.5: `try` regions nest, agree at every join, and are closed at a return | `ir::verify::tests::a_region_left_out_of_order_is_rejected`, `::a_block_reached_with_two_different_region_stacks_is_rejected`, `::a_region_still_open_at_a_return_is_rejected` | tested |
+| §8.5: the nameless handler is last [5.2] | `ir::verify::tests::a_nameless_handler_that_is_not_last_is_rejected` | tested |
+| §8.6: a call's target and a `raise`'s exception exist; `main` names a module | `ir::verify::tests::a_call_to_a_procedure_that_does_not_exist_is_rejected`, `::an_undeclared_exception_is_rejected`, `::a_main_module_that_is_not_in_the_program_is_rejected` | tested |
+| §6.2: a snippet has no line break, no double space and no outer space | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected`, `::a_snippet_that_is_not_collapsed_is_rejected` | tested |
+| a `fixed` constant has one spelling per value (§7) | `ir::verify::tests::a_fixed_constant_with_a_leading_zero_is_rejected` | tested |
+| a verified program, written and read back, still verifies and still writes the same bytes | `ir::verify::tests::the_fixture_survives_the_artifact` | tested |
+| `reraise` appears only where an exception is in flight (§8.5) | — | todo |
+| the step charges a lowering emits match the table of [8.4], event for event | — | todo |
+
+## Lowering (`almc0::lower`) — Phase 3
+
+| Rule | Test | Status |
+|---|---|---|
+| every corpus program that compiles lowers to an IR the verifier accepts | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
+| `new` yields an owning reference of the right type, and its argument is checked [7.6] | `check.rs::new_yields_an_owning_reference_of_the_right_type` | tested |
+| the type graph holds the types a `new` denotes, even when written nowhere else | `check.rs::new_yields_an_owning_reference_of_the_right_type` | tested |
+| an element of a shared **reference** is assignable, failing with `ReadOnly` at run time; a shared **value** type is refused statically [4.2] | `check.rs::an_element_of_a_shared_reference_is_assignable_and_fails_at_run_time` | tested |
+| an argument whose type is not the parameter's is converted into a temporary, not aliased [7.2, 7.6] | `tests/lowering.rs` (the `tap` parameter given a `ref`) | tested |
+| a snippet is the statement's source text, collapsed to one line (§6.2) | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected` + lowering | tested |
+| a `chargedyn` names both operands of a `fixed` add, subtract, multiply or divide (§3.8) | `ir::binary::tests::every_instruction_survives_a_round_trip`, `tests/golden/conformance__lower-rounding.ir` | tested |
+| a `chargedyn`'s operands must be the ones the instruction it pays for uses (§3.8) | `ir::verify::tests::a_dynamic_charge_must_name_the_operands_it_pays_for` | tested |
+| a `fixed` constant that is a negative zero is rejected (§7) | `ir::verify::tests::a_negative_zero_constant_is_rejected` | tested |
+| an option set that does not parse is a read error, not default options [8.4, 8.9] | `ir::binary::tests::an_option_set_that_does_not_parse_is_rejected` | tested |
+| a deferred call's argument temporaries live until the frame exits [5.1] | `tests/lowering.rs::a_deferred_calls_arguments_are_not_released_before_it_runs` | tested |
+| a `ref` or `tap` names a record or a fixed-length array, never a scalar or another reference [3.2, §8.1] | `check.rs::a_reference_names_a_record_or_a_fixed_length_array`, `check.rs::a_reference_to_a_record_or_a_fixed_length_array_is_accepted` | tested |
+| a charge for a row whose instruction is reserved for a later phase is rejected (§3.9) | `ir::verify::tests::a_charge_for_a_reserved_row_is_rejected` | tested |
+| a procedure parameter and a value parameter never match in a generic signature [4.4, 7.2] | `tests/conformance/check-generic-instances` | tested |
+| lowering never refuses in silence: a `failed` with no diagnostic is an internal error | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
+| a `share` is read as `shared m k`, where `k` is its position in its module's declaration order [4.2] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
+| a module's own `share`, read without qualification, is the same instruction [4.1] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
+| a constant is folded into the constant table, with its own scale, and reaches no place [4.1, 7.4] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
+| a `share` initializer is lowered as a procedure with one `return`, charged an entry and a statement [4.2, 8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
+| a `share` initializer's expression is checked against the declared type [4.2] | `check.rs::a_share_initializer_is_checked_against_its_declared_type`, `check.rs::a_call_in_a_share_initializer_is_checked` | tested |
+| a non-variable argument is permitted, and copied into a temporary [7.2] | `check.rs::a_constant_may_be_passed_as_an_argument` | tested |
+| a refusal with no span of its own is still reported, rather than exiting 0 having written nothing | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
+| `new`, a string literal and `new(array of T, n)` with a constant `n` charge a folded copy price [8.4] | `tests/lowering.rs::an_allocation_is_charged_the_copy_price_of_what_it_creates` | tested |
+| a computed allocation length charges `chargedyn copy` over the length, not a graph (§3.8) | `tests/lowering.rs::an_allocation_is_charged_the_copy_price_of_what_it_creates` | tested |
+| the byte row applies to an allocation's price, not only to a declared array's size [8.4] | `tests/lowering.rs::an_allocation_is_charged_the_copy_price_of_what_it_creates` | tested |
+| there is no safepoint instruction: the budget is tested at the charge [8.4] | — (nothing to test; the instruction is gone) | n/a |
+| textual-IR golden snapshots for the doc corpus | `tests/golden.rs::the_ir_of_every_corpus_program_matches_its_snapshot` | tested |
+| a `tap R` argument may be given to a `ref R` parameter, checked once at the call (A-010) | `check.rs::a_reference_and_its_tap_form_pass_to_each_others_parameter`, `tests/lowering.rs` | tested |
+| a converted argument goes into a **borrowing** temporary, which the release walk skips (A-010) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
+| a procedure may return one of its reference arguments, as a `tap` [7.2] | `tests/docs/guide/036-10-modules`, `tests/docs/language_reference/016-hiding-a-library-name` | tested |
+| a `try` is a region with a handler table keyed by **name**, not by position; both names of one `catch` share a target; a predefined exception is spelled with an empty module [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `tests/conformance/lower-exceptions` | tested |
+| a nested `try` is a region of its own, entered and left inside the enclosing one [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| a handler runs **outside** the region it belongs to: it neither enters nor leaves it (§8.5) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes`, `ir::verify::tests::a_block_reached_with_two_different_region_stacks_is_rejected` | tested |
+| the failure edge is not a branch in the block graph; lowering emits no edge to a handler (§3.6) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| a bare `raise` in a handler re-raises; a named one carries its module [5] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| one `deferrec` per `defer` statement, binding a variable argument to its **place** so the call reads it when it runs [5.1] | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| `defer` cannot appear inside a `while` [5.1] | `check.rs::exit_and_next_need_a_loop_and_defer_may_not_be_in_one` | tested |
+| lowering emits **no** release of the frame's owners before `ret`; the deferred calls run first and keep what they refer to reachable [5.1] (§3.5) | `tests/lowering.rs::try_defer_and_raise_lower_to_the_shapes_the_spec_fixes` | tested |
+| the records run in reverse order, and the frame leaves with the exception from the last one that failed [5.1] | — | todo (`almrt`) |
+| `reraise` appears only where an exception is in flight (§8.5) | — | todo |
+| `borrows` is set exactly where `owns_references` is true and `owns` is false: not on an `int` parameter, not on a `tap` (§4) | `ir::verify::tests::a_parameter_marked_as_owning_is_rejected` | tested |
+| reaching a field or element through a `tap` is charged 1 step, immediately before the dereference; through a `ref` it is free [8.4, 7.6] | `ir::verify::tests::a_tap_dereference_needs_its_one_step_charge_first`, `tests/lowering.rs` | tested |
+| converting a `tap` argument to a `ref` parameter is charged 1 step (A-010) | `ir::verify::tests::a_tap_dereference_needs_its_one_step_charge_first` | tested |
+| a byte-valued expression is computed in `int` temporaries and narrowed once, at the write [7.3] | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors`, `tests/conformance/lower-byte-and-selectors` | tested |
+| a narrowing copy into a `byte` place is guarded by a `bytecheck` on its **source**, immediately before; a widening one is not [7.3] | `ir::verify::tests::narrowing_into_a_byte_place_needs_its_check`, `tests/lowering.rs` | tested |
+| `byte` assignment raises `Overflow` outside 0 to 255 and never wraps [7.3] | — | todo (`almbe`) |
+| a call's result takes field and index selectors; a reference result is followed, a record or array result read from the temporary [6] | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
+| a selection from a call cannot be the target of `:=` [6] | the grammar: a target is a designator | tested |
+| an owning temporary is released at the end of its statement, a condition's where the condition is consumed (A-011) | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
+| `release` empties its place, so releasing twice frees once (§3.2, A-011) | — | todo (`almbe`) |
+| `IndexRange`, `NilReference` and `StaleTap` are carried by `field` and `elem`, each with a site, so [7.5] can print the expression that failed | `tests/lowering.rs` (every `field` and `elem` carries `@n`) | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

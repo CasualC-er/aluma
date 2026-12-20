@@ -1,0 +1,90 @@
+program main=Alloc
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Alloc::Point { x:1@1, y:1@2 }
+  1 int
+  2 refarray 1
+  3 byte
+  4 refarray 3
+  5 named Alloc::Point 0
+  6 ref 5
+constants
+  0 int 40
+  1 int 7
+module Alloc
+  proc Alloc::start params=0 result=- places=0 defers=0
+    slot 0 : 2 owns
+    slot 1 : 4 owns
+    slot 2 : 2 owns
+    slot 3 : 6 owns
+    slot 4 : 1
+    slot 5 : 1
+    slot 6 : 2 owns
+    slot 7 : 1
+    slot 8 : 4 owns
+    slot 9 : 6 owns
+    slot 10 : 1
+    slot 11 : 2 owns
+    site 0 "new(array of int, Size)"
+    site 1 "a := new(array of int, Size)"
+    site 2 "new(array of byte, 40)"
+    site 3 "b := new(array of byte, 40)"
+    site 4 "new(Point)"
+    site 5 "p := new(Point)"
+    site 6 "7"
+    site 7 "new(array of int, n)"
+    site 8 "c := new(array of int, n)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s5 k0
+      charge 4 copy
+      newarray s6 1 s5 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s6
+      chargedyn release s6
+      release s6 @1
+      charge 1 stmt
+      load s7 k0
+      charge 2 copy
+      newarray s8 3 s7 @2
+      chargedyn release s1
+      release s1 @2
+      move s1 s8
+      chargedyn release s8
+      release s8 @3
+      charge 1 stmt
+      charge 2 copy
+      new s9 5 @4
+      chargedyn release s3
+      release s3 @4
+      move s3 s9
+      chargedyn release s9
+      release s9 @5
+      charge 1 stmt
+      load s10 k1
+      copy s4 s10
+      charge 1 stmt
+      chargedyn copy s4
+      newarray s11 1 s4 @7
+      chargedyn release s2
+      release s2 @7
+      move s2 s11
+      chargedyn release s11
+      release s11 @8
+      ret

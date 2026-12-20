@@ -1,0 +1,4 @@
+# name: allocation prices, folded where the text fixes the length [8.4]
+# source: documentation/language_reference.md:8.4
+mode = compile-ok
+main = Alloc.alm

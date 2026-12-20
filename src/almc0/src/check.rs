@@ -30,7 +30,7 @@
 //! the compiler checks specially — a separate Phase 2 item. So a call to `len(a)` has
 //! an unknown result here, deliberately, rather than a wrong one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use alm_core::diag::{Diagnostic, Diagnostics};
 use alm_core::span::Span;
@@ -128,8 +128,42 @@ impl Typed {
     }
 }
 
-/// Check every module. Reports into `diags`; returns nothing, because nothing
-/// downstream needs the results until lowering.
+/// What checking learned that lowering needs, so that lowering does not type the
+/// program a second time.
+///
+/// Keyed by span, which is unique per expression: two expressions cannot occupy the
+/// same source range, since one of them would contain the other.
+///
+/// The value is a [`Typed`] and not a `TypeId` because a `TypeId` is not enough. An
+/// untyped numeric result carries a scale and no precision [7.4], which lowering needs
+/// in order to charge a `fixed` operation; and `nil` "has no type of its own" [3.3], so
+/// its type comes from the place it is assigned to.
+#[derive(Debug)]
+pub struct Facts {
+    pub expr_types: BTreeMap<Span, Typed>,
+    /// The signature table, built here and needed again by lowering, which must know a
+    /// call's result type and which of its parameters are `ref`.
+    pub sigs: crate::sig::Signatures,
+    /// The right-hand sides that **are** a single rounding step [7.4], by span.
+    ///
+    /// Recorded here rather than recomputed in lowering, because deciding it needs to
+    /// know whether `divide` means the library's or the module's own [4.1] — a scope
+    /// question the checker has already answered and lowering cannot. Two copies of that
+    /// rule would be two chances to disagree about which assignment rounds twice.
+    pub single_rounding: BTreeSet<Span>,
+}
+
+impl Facts {
+    /// The recorded type of an expression.
+    pub fn of(&self, e: &Expr) -> Typed {
+        self.expr_types
+            .get(&e.span)
+            .copied()
+            .unwrap_or(Typed::Unknown)
+    }
+}
+
+/// Check every module. Reports into `diags`, and returns what lowering needs.
 pub fn check(
     loaded: &Loaded,
     symbols: &Symbols,
@@ -137,7 +171,7 @@ pub fn check(
     consts: &crate::consts::Consts,
     options: &alm_core::options::Options,
     diags: &mut Diagnostics,
-) {
+) -> Facts {
     // The signature table first: a call may precede the declaration it names, both
     // across modules and inside an `also` group [4.3, 7.2].
     let sigs = crate::sig::collect(loaded, types, consts);
@@ -146,14 +180,52 @@ pub fn check(
     // Generic instances: argument fitting, interning and the nesting limit [4.4]. The
     // instance table is what Phase 3 lowers one copy of each instance from.
     let _instances = crate::generic::check(loaded, types, consts, &sigs, diags);
+    let mut expr_types: BTreeMap<Span, Typed> = BTreeMap::new();
+    let mut single_rounding: BTreeSet<Span> = BTreeSet::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         for decl in &program.decls {
+            // A `share`'s initializer is an expression, and nothing had been checking
+            // it: [4.2] runs it "in a pseudo-task of its own" and copies "its result"
+            // into the shared region, so it is an expression whose type must reach the
+            // declared type. Checked as the `return` it is, which is also the shape
+            // lowering gives it, so one rule covers both.
+            if let DeclKind::Share { ty, value, .. } = &decl.kind {
+                let mut builder = crate::types::Lookup {
+                    module: &m.name,
+                    types,
+                    consts,
+                };
+                let result = builder.resolve(ty);
+                let mut c = Checker {
+                    module: &m.name,
+                    symbols,
+                    types,
+                    consts,
+                    options,
+                    locals: BTreeMap::new(),
+                    borrows: BTreeSet::new(),
+                    expr_types: &mut expr_types,
+                    single_rounding: &mut single_rounding,
+                    sigs: &sigs,
+                    proc_params: BTreeMap::new(),
+                    result,
+                    has_result: true,
+                    loops: 0,
+                    diags,
+                };
+                c.stmt(&Stmt {
+                    kind: StmtKind::Return(Some(value.clone())),
+                    span: value.span,
+                });
+                continue;
+            }
             if let DeclKind::Proc {
                 name, params, body, ..
             } = &decl.kind
             {
                 let mut locals: BTreeMap<String, TypeId> = BTreeMap::new();
+                let mut borrows: BTreeSet<String> = BTreeSet::new();
                 let mut proc_params: BTreeMap<String, crate::sig::Param> = BTreeMap::new();
                 let mut builder = crate::types::Lookup {
                     module: &m.name,
@@ -164,6 +236,13 @@ pub fn check(
                     match &p.ty {
                         ParamType::Value(t) => {
                             if let Some(id) = builder.resolve(t) {
+                                // A `ref` parameter is a **borrow** [7.2]. Recorded by
+                                // name, because the clauses below are about the
+                                // parameter itself and not about anything reached
+                                // through it: `p.next` is an owning field.
+                                if builder.types.is_ref(id) {
+                                    borrows.insert(p.name.text.clone());
+                                }
                                 locals.insert(p.name.text.clone(), id);
                             }
                         }
@@ -196,6 +275,9 @@ pub fn check(
                     consts,
                     options,
                     locals,
+                    borrows,
+                    expr_types: &mut expr_types,
+                    single_rounding: &mut single_rounding,
                     sigs: &sigs,
                     proc_params,
                     result: sig.and_then(|s| s.result),
@@ -209,6 +291,11 @@ pub fn check(
             }
         }
     }
+    Facts {
+        expr_types,
+        sigs,
+        single_rounding,
+    }
 }
 
 /// The rules that depend only on declarations, not on any procedure body.
@@ -216,6 +303,38 @@ pub fn check(
 /// Each is checked where the type is *written*, so the error names the `inbox of R`, the
 /// `publisher of V` or the `share` line that has to change, rather than the record that
 /// happens to contain the offending field.
+/// Does this library name give a result?
+///
+/// `Some` only for the built-ins whose result `Checker::call` computes — the two must
+/// agree, because `void_rule` reads this one and the type of the expression comes from
+/// that one. `None` means "not decided here yet", which is honest for the task, handle
+/// and view calls (Phase 6) and for the library procedures whose signatures are ordinary
+/// Alúma code in `lib/std` (Phase 4). While this returned `None` for *every* library
+/// name, `divide(a, b, 2);` as a statement compiled in silence, against [7.2].
+fn builtin_has_result(name: &str) -> Option<bool> {
+    // Every arm of `Checker::call` that yields a type other than `Typed::Unknown`.
+    const WITH_RESULT: [&str; 17] = [
+        "divide",
+        "rescale",
+        "strFixed",
+        "fromUnits",
+        "units",
+        "floor",
+        "ceiling",
+        "truncate",
+        "sign",
+        "scaleOf",
+        "abs",
+        "min",
+        "max",
+        "power",
+        "spawn",
+        "len",
+        "fixedStr",
+    ];
+    WITH_RESULT.contains(&name).then_some(true)
+}
+
 fn declarations(
     loaded: &Loaded,
     types: &Types,
@@ -385,6 +504,37 @@ fn type_rules(
             );
         }
     }
+    // What a `ref` or a `tap` may name. [3.2]: "References never point to `int`,
+    // `bool`, `char`, `byte` or `fixed` values", and `ir.md` §8.1 adds the other half,
+    // that a reference never names another reference — the half the acyclicity argument
+    // rests on, since a `ref` costs one unit and never reaches its referent's layout.
+    //
+    // Unenforced until now, because the grammar wants a *name* after `ref` and so hides
+    // it: `ref int` is a syntax error, while `type N is int; var p: ref N;` compiled, and
+    // so did `type Buf is ref array of int; var q: tap Buf;`. Nothing could ever make
+    // either non-`nil` — `new` takes a record or an `array of T` — so the types were
+    // inhabited by `nil` alone.
+    if let T::Ref(q) | T::Tap(q) = &ty.kind
+        && let Some(id) = lookup.named(q)
+    {
+        use crate::types::TypeKind as K;
+        let ok = matches!(
+            types.kind(types.underlying(id)),
+            // A type parameter is opaque inside a generic module [4.4], and is checked
+            // at the instance; `Error` has been reported already.
+            K::Record { .. } | K::Array { .. } | K::Parameter { .. } | K::Error
+        );
+        if !ok {
+            diags.error(
+                ty.span,
+                format!(
+                    "a `ref` or a `tap` names a record or a fixed-length array, and {} is {} [3.2]",
+                    types.describe(id),
+                    types.describe(types.underlying(id))
+                ),
+            );
+        }
+    }
     match &ty.kind {
         T::Array { element, .. } | T::RefArray(element) | T::TapArray(element) => {
             type_rules(element, lookup, types, diags);
@@ -406,6 +556,12 @@ struct Checker<'a, 'd> {
     options: &'a alm_core::options::Options,
     /// Parameters and locals of the procedure being checked.
     locals: BTreeMap<String, TypeId>,
+    /// The names of the `ref` parameters, which borrow [7.2].
+    borrows: BTreeSet<String>,
+    /// Filled in as expressions are typed, for lowering.
+    expr_types: &'d mut BTreeMap<Span, Typed>,
+    /// Right-hand sides that are a single rounding step, for lowering (7.4).
+    single_rounding: &'d mut BTreeSet<Span>,
     /// Every user procedure in the program [7.2].
     sigs: &'a crate::sig::Signatures,
     /// The procedure parameters of the procedure being checked. They are second-class
@@ -431,9 +587,10 @@ impl Checker<'_, '_> {
             } => {
                 let into = self.designator(target);
                 let from = self.expr(value);
-                if self.is_variable(target) {
+                if self.require_variable(target) {
                     self.assign(into, from, *rounded, target.span, value.span);
                 }
+                self.borrow_does_not_escape(value, into.id(), "assigned to", target.span);
                 if *rounded {
                     self.one_rounding(value);
                 }
@@ -481,6 +638,7 @@ impl Checker<'_, '_> {
             }
             StmtKind::Return(Some(e)) => {
                 let got = self.expr(e);
+                self.borrow_does_not_escape(e, self.result, "returned as", stmt.span);
                 if self.has_result {
                     self.assign(
                         self.result.map_or(Typed::Unknown, Typed::Known),
@@ -570,7 +728,14 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Type an expression, recording the answer for lowering.
     fn expr(&mut self, e: &Expr) -> Typed {
+        let t = self.expr_inner(e);
+        self.expr_types.insert(e.span, t);
+        t
+    }
+
+    fn expr_inner(&mut self, e: &Expr) -> Typed {
         match &e.kind {
             // A literal's type: `int`, `fixed` of its own scale, `char`, `bool`, and a
             // string literal is a `String`, which is `ref array of char` [3.4, 9].
@@ -608,7 +773,14 @@ impl Checker<'_, '_> {
                     Typed::Unknown
                 }
             }
-            ExprKind::New(_) | ExprKind::NewArray { .. } => Typed::Unknown,
+            // "`new(R)` creates a zeroed record, and `new(array of T, n)` creates a
+            // zeroed array of length `n` ... `new` yields an owning reference" [7.6].
+            //
+            // This arm said `Unknown` until lowering asked it for a type. The cost was
+            // not only a missing type: `n := new(Cell)` with `n` an `int` compiled in
+            // silence, and so did a `new(array of int, true)`.
+            ExprKind::New(ty) => self.new_record(ty),
+            ExprKind::NewArray { element, length } => self.new_array(element, length),
             ExprKind::Not(inner) => {
                 self.condition(inner, "`not`");
                 self.predefined("bool")
@@ -980,7 +1152,84 @@ impl Checker<'_, '_> {
     }
 
     /// The type of a designator: a variable, then its selectors [10].
+    /// `new(R)`: `R` must be a record type, and the result is `ref R` [7.6].
+    fn new_record(&mut self, ty: &crate::ast::Type) -> Typed {
+        let Some(id) = self.resolve_written(ty) else {
+            return Typed::Unknown;
+        };
+        if !matches!(
+            self.types.kind(self.types.underlying(id)),
+            crate::types::TypeKind::Record { .. }
+        ) {
+            self.diags.error(
+                ty.span,
+                format!(
+                    "`new(R)` creates a record, and {} is not a record type [7.6]",
+                    self.types.describe(id)
+                ),
+            );
+            return Typed::Unknown;
+        }
+        self.reference_to(id, ty.span, false)
+    }
+
+    /// `new(array of T, n)`: the result is `ref array of T`, and `n` is an `int` whose
+    /// negative values raise `NegativeSize` at run time [7.6].
+    fn new_array(&mut self, element: &crate::ast::Type, length: &Expr) -> Typed {
+        let got = self.expr(length);
+        if self.numeric(got).map(|n| n.num) != Some(Num::Int) && got != Typed::Unknown {
+            self.diags.error(
+                length.span,
+                format!(
+                    "the length of a new array is an `int`, and this is {} [7.6]",
+                    self.describe(got)
+                ),
+            );
+        }
+        let Some(id) = self.resolve_written(element) else {
+            return Typed::Unknown;
+        };
+        self.reference_to(id, element.span, true)
+    }
+
+    /// `ref R`, or `ref array of T`, as the graph already holds it.
+    ///
+    /// The graph is built once, so this must *find* the id rather than make one, or two
+    /// spellings of one type would compare unequal and name equivalence would break
+    /// [3.5]. The type builder interns both forms for every `new` it walks.
+    fn reference_to(&mut self, inner: TypeId, at: Span, array: bool) -> Typed {
+        match self.types.reference_to(inner, array) {
+            Some(id) => Typed::Known(id),
+            None => {
+                // Only reachable if the builder and this disagree about what a `new`
+                // denotes, which is a compiler bug rather than a program error.
+                self.diags.error(
+                    at,
+                    "almc0: the type graph does not hold the reference type this `new` \
+                     yields; this is a bug in the compiler"
+                        .to_owned(),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    fn resolve_written(&self, ty: &crate::ast::Type) -> Option<TypeId> {
+        crate::types::Lookup {
+            module: self.module,
+            types: self.types,
+            consts: self.consts,
+        }
+        .resolve(ty)
+    }
+
     fn designator(&mut self, d: &Designator) -> Typed {
+        let t = self.designator_inner(d);
+        self.expr_types.insert(d.span, t);
+        t
+    }
+
+    fn designator_inner(&mut self, d: &Designator) -> Typed {
         let mut current = self.base(&d.base);
         for selector in &d.selectors {
             current = match selector {
@@ -1029,9 +1278,16 @@ impl Checker<'_, '_> {
                 SymbolKind::EnumName => return Typed::number(Num::Int),
                 // Resolution already reports a type used as a value.
                 SymbolKind::Type => return Typed::Unknown,
-                // A `share` has a declared type, which needs the signature table of
-                // the next slice to read; what cannot be done with it is checked by
-                // `is_variable` below [4.2].
+                // "`share ident : type is expr ;`" [4.2] has a declared type, now in the
+                // signature table. What cannot be *done* with it — assignment — is
+                // `is_variable`'s business, not this one's.
+                SymbolKind::Share => {
+                    return match self.sigs.share(module, &q.name.text) {
+                        Some(Some(id)) => Typed::Known(id),
+                        // Declared, but its type did not resolve: already reported.
+                        Some(None) | None => Typed::Unknown,
+                    };
+                }
                 _ => return Typed::Unknown,
             }
         }
@@ -1052,7 +1308,13 @@ impl Checker<'_, '_> {
     /// see QUESTIONS.md.
     fn one_rounding(&mut self, value: &Expr) {
         let steps = rounding::steps(value, &|c| self.rounding_step(c));
-        if steps.is_empty() || rounding::single(value, &|c| self.rounding_step(c)).is_some() {
+        if rounding::single(value, &|c| self.rounding_step(c)).is_some() {
+            // Lowering needs this: the step rounds to the destination's scale and the
+            // assignment then emits no rescale of its own.
+            self.single_rounding.insert(value.span);
+            return;
+        }
+        if steps.is_empty() {
             return;
         }
         let mut d = Diagnostic::warning(
@@ -1143,8 +1405,8 @@ impl Checker<'_, '_> {
     /// Whether the callee gives a result: `Some` only where the signature is known,
     /// which is every user procedure and every procedure parameter [7.2].
     fn callee_has_result(&mut self, call: &Call) -> Option<bool> {
-        if self.library_call(&call.callee).is_some() {
-            return None;
+        if let Some(name) = self.library_call(&call.callee) {
+            return builtin_has_result(name);
         }
         if call.callee.module.is_none()
             && let Some(crate::sig::Param::Proc { has_result, .. }) =
@@ -1162,6 +1424,8 @@ impl Checker<'_, '_> {
     }
 
     /// `String`, which the library declares as `ref array of char` [3.4].
+    ///
+    /// (Declared above `builtin_has_result`, which is the free function below.)
     fn predefined_string(&self) -> Typed {
         self.types
             .interned_ref_array_of_char()
@@ -1253,10 +1517,22 @@ impl Checker<'_, '_> {
 
     /// One argument against its parameter [7.2].
     ///
-    /// A *variable* argument is an alias for the caller's variable, so its type must be
-    /// the parameter's exactly: there is no storage into which a converted value could
-    /// go. An argument that is not a variable "is evaluated into a temporary, and the
-    /// temporary is what is aliased", so the ordinary assignment rules apply to it.
+    /// A *variable* argument is an alias for the caller's variable, so in general its
+    /// type must be the parameter's exactly: there is no storage into which a converted
+    /// value could go. An argument that is not a variable "is evaluated into a temporary,
+    /// and the temporary is what is aliased", so the ordinary assignment rules apply.
+    ///
+    /// **The parameter position is non-owning in both directions** (amendment A-010).
+    /// A reference and its tap form may be given to each other's parameter, in either
+    /// direction, converted into a temporary that the callee aliases. `ref R` to a
+    /// `tap R` parameter takes a tap; `tap R` to a `ref R` parameter takes a **borrow**,
+    /// checked once at the call and raising `StaleTap`.
+    ///
+    /// The second direction was refused, on the grounds of [7.6]'s "a `tap` does not own
+    /// its object, so it cannot become an owner". A parameter does not own either [7.2],
+    /// so that reason does not reach it — the same over-application as A-009, in the
+    /// other direction. Refusing it meant that once anything returned a `tap`, no
+    /// procedure in `std` would accept it.
     fn argument(
         &mut self,
         want: Option<TypeId>,
@@ -1266,10 +1542,11 @@ impl Checker<'_, '_> {
         declared: Option<Span>,
     ) {
         let Some(want) = want else { return };
-        // `ref R` to a `tap R` parameter takes a tap, into a temporary [7.6]. It is not
-        // an alias, which is exactly why it is allowed from a variable.
+        // Either direction between a reference and its tap form, into a temporary. The
+        // conversion is why a *variable* may be given: the temporary is what is aliased,
+        // not the variable, so there is storage for the converted value.
         if let Typed::Known(g) = got
-            && self.types.taps_the_same(want, g)
+            && (self.types.taps_the_same(want, g) || self.types.taps_the_same(g, want))
         {
             return;
         }
@@ -1757,8 +2034,13 @@ impl Checker<'_, '_> {
             // "A parameter of type `mailbox`, `File`, `Listener` or `publisher` must be
             // given an argument of exactly that type" [8.1].
             TypeKind::Mailbox(_) | TypeKind::Publisher(_) | TypeKind::Opaque { .. } => {
+                // Type *identity*, not structure after following names. [8.1] says
+                // "exactly that type", and [3.5] makes a declared type its own type, so
+                // `type Box is mailbox of int;` does not satisfy a `mailbox of int`
+                // parameter — the same rule the assignment check applies (A-005).
+                // Comparing `underlying` accepted it.
                 if let Typed::Known(g) = got
-                    && self.types.underlying(g) != self.types.underlying(want)
+                    && g != want
                 {
                     self.diags
                         .error(arg.span, exact(&self.types.describe(want)));
@@ -1856,7 +2138,17 @@ impl Checker<'_, '_> {
 
     /// A constant `int` argument of 0 or more, within this compiler's digit limit.
     fn constant_count(&mut self, e: &Expr, name: &str, what: &str) -> Option<u32> {
-        let value = crate::consts::evaluate_expr(self.module, self.consts, e, self.diags)?;
+        // `scaleOf(x)` folds, and only here can it fold for a *variable* `x`: the
+        // constant pass runs before the type graph exists. The scales are collected
+        // first, because the walk needs the checker and the hook cannot borrow it.
+        let scales = self.scale_of_sites(e);
+        let value = crate::consts::evaluate_expr_with(
+            self.module,
+            self.consts,
+            e,
+            &|arg: &Expr| scales.get(&arg.span).copied(),
+            self.diags,
+        )?;
         let Some(n) = value.as_int() else {
             self.diags.error(
                 e.span,
@@ -1889,6 +2181,73 @@ impl Checker<'_, '_> {
         Some(n as u32)
     }
 
+    /// Type every `scaleOf(x)` in this expression, giving the scale of each argument by
+    /// its span.
+    ///
+    /// [9.5] makes `scaleOf(x)` "the scale of the `fixed` expression `x`, as a constant
+    /// `int`", and amendment A-004 is the reason it may fold rather than an exception to
+    /// it: the value comes from `x`'s **type**, which is fixed by the program text (see
+    /// `consts::evaluate_expr_with`).
+    ///
+    /// The walk covers every expression form, deliberately. A partial walk would make
+    /// `scaleOf` fold in some positions and not others, which is exactly the kind of
+    /// difference `almc` would have to reproduce exception for exception.
+    fn scale_of_sites(&mut self, e: &Expr) -> BTreeMap<Span, u32> {
+        let mut out = BTreeMap::new();
+        self.collect_scale_of(e, &mut out);
+        out
+    }
+
+    fn collect_scale_of(&mut self, e: &Expr, out: &mut BTreeMap<Span, u32>) {
+        match &e.kind {
+            ExprKind::Call { call, selectors } => {
+                for a in &call.args {
+                    self.collect_scale_of(a, out);
+                }
+                for sel in selectors {
+                    if let Selector::Index(i) = sel {
+                        self.collect_scale_of(i, out);
+                    }
+                }
+                if call.args.len() == 1 && self.library_call(&call.callee) == Some("scaleOf") {
+                    // Both forms carry a scale: a declared type has one in the type
+                    // graph, and an undeclared number — a literal, or the result of
+                    // arithmetic — carries its own [7.4].
+                    let scale = match self.expr(&call.args[0]) {
+                        Typed::Known(id) => self.types.scale_of(id),
+                        Typed::Number(n) => Some(n.num.scale()),
+                        Typed::Nil | Typed::Unknown => None,
+                    };
+                    if let Some(scale) = scale {
+                        out.insert(call.args[0].span, scale);
+                    }
+                }
+            }
+            ExprKind::Designator(d) => {
+                for sel in &d.selectors {
+                    if let Selector::Index(i) = sel {
+                        self.collect_scale_of(i, out);
+                    }
+                }
+            }
+            ExprKind::NewArray { length, .. } => self.collect_scale_of(length, out),
+            ExprKind::Not(x) | ExprKind::Negate(x) | ExprKind::Paren(x) => {
+                self.collect_scale_of(x, out);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.collect_scale_of(left, out);
+                self.collect_scale_of(right, out);
+            }
+            ExprKind::Int { .. }
+            | ExprKind::Fixed { .. }
+            | ExprKind::Char(_)
+            | ExprKind::Str(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Nil
+            | ExprKind::New(_) => {}
+        }
+    }
+
     /// The mode argument of `divide` or `rescale`: "a constant naming a mode" [7.4].
     fn rounding_mode(&mut self, e: &Expr, name: &str) {
         const MODES: [&str; 6] = [
@@ -1915,16 +2274,70 @@ impl Checker<'_, '_> {
         );
     }
 
-    /// Can this designator be assigned to at all?
+    /// Can this designator be assigned to at all, reporting if it cannot?
     ///
-    /// Only a variable can: a parameter, a local, or a field or element reached from
+    /// For an assignment target. The argument positions want the question without the
+    /// answer being an error, and ask [`Self::is_variable`] instead: [7.2] permits a
+    /// non-variable argument, and copies it into a temporary.
+    fn require_variable(&mut self, d: &Designator) -> bool {
+        if self.is_variable(d) {
+            return true;
+        }
+        let Some((what, rule, span)) = self.why_not_a_variable(d) else {
+            // Resolution has already reported it, or it is a library name.
+            return false;
+        };
+        self.diags.push(
+            Diagnostic::error(
+                d.span,
+                format!(
+                    "`{}` is {what}, so it cannot be assigned to {rule}",
+                    d.base.name.text
+                ),
+            )
+            .note(span, "declared here".to_owned()),
+        );
+        false
+    }
+
+    /// Is this designator a variable?
+    ///
+    /// Only a variable is: a parameter, a local, or a field or element reached from
     /// one. [4] has no top-level variables, [4.1] makes a qualified name "never
     /// assigned to", and [4.2] says of a shared value that it "is not a variable and
     /// cannot be assigned to".
+    ///
+    /// Pure. It used to report as it went, which made it unusable where [7.2] asks the
+    /// same question for a different purpose: `fill(Size)` was rejected for assigning to
+    /// a constant it never assigned to.
     fn is_variable(&mut self, d: &Designator) -> bool {
+        self.why_not_a_variable(d).is_none() && self.names_something(d)
+    }
+
+    /// Is this a name the module has at all?
+    fn names_something(&mut self, d: &Designator) -> bool {
         let q = &d.base;
         if q.module.is_none() && self.locals.contains_key(&q.name.text) {
             return true;
+        }
+        let module = q
+            .module
+            .as_ref()
+            .map(|m| m.text.as_str())
+            .unwrap_or(self.module);
+        self.symbols
+            .modules
+            .get(module)
+            .and_then(|names| names.by_name.get(&q.name.text))
+            .is_some()
+    }
+
+    /// Why this designator is not a variable: what it is, the rule, and where it was
+    /// declared. `None` when it *is* a variable, or when it names nothing.
+    fn why_not_a_variable(&mut self, d: &Designator) -> Option<(&'static str, &'static str, Span)> {
+        let q = &d.base;
+        if q.module.is_none() && self.locals.contains_key(&q.name.text) {
+            return None;
         }
         let module = q
             .module
@@ -1939,33 +2352,43 @@ impl Checker<'_, '_> {
         else {
             // Not a name this module has: resolution reported it, or it is a library
             // name, which is never a variable either. Either way, nothing to add.
-            return false;
+            return None;
         };
         let (what, rule) = match symbol.kind {
             SymbolKind::Const | SymbolKind::GenericConst => ("a constant", "[4]"),
             SymbolKind::EnumName => ("an enumeration name, which is an `int` constant", "[4.1]"),
-            SymbolKind::Share => (
-                "a shared value, which is read-only data and not a variable",
-                "[4.2]",
-            ),
+            SymbolKind::Share => {
+                // [4.2] draws a line here that is easy to miss. "A shared name is not a
+                // variable and cannot be assigned to. **If its type is a value type** (an
+                // `int`, a record, a fixed-length array), an element or field of it
+                // cannot be assigned either." So for a share of *reference* type, a write
+                // to an element or a field is not a compile error at all: it goes through
+                // the reference into the shared region, and "a write to a field or an
+                // element of one raises `ReadOnly`. There is no static check."
+                //
+                // Rejecting it statically made `guide.md`'s own `try ... catch ReadOnly`
+                // example uncompilable, which is how this was found.
+                if !d.selectors.is_empty()
+                    && self
+                        .sigs
+                        .share(module, &q.name.text)
+                        .flatten()
+                        .is_some_and(|id| self.types.is_ref(id) || self.types.is_tap(id))
+                {
+                    return None;
+                }
+                (
+                    "a shared value, which is read-only data and not a variable",
+                    "[4.2]",
+                )
+            }
             SymbolKind::Proc | SymbolKind::GenericProc => ("a procedure", "[4]"),
             SymbolKind::Exception => ("an exception", "[5.1]"),
             SymbolKind::Module => ("an imported module's name", "[4.1]"),
             // Resolution reports a type used as a value.
-            SymbolKind::Type | SymbolKind::GenericType => return false,
+            SymbolKind::Type | SymbolKind::GenericType => return None,
         };
-        let span = symbol.span;
-        self.diags.push(
-            Diagnostic::error(
-                d.span,
-                format!(
-                    "`{}` is {what}, so it cannot be assigned to {rule}",
-                    q.name.text
-                ),
-            )
-            .note(span, "declared here".to_owned()),
-        );
-        false
+        Some((what, rule, symbol.span))
     }
 
     /// What may be assigned to what.
@@ -1978,6 +2401,70 @@ impl Checker<'_, '_> {
     /// own name.** Range and precision are not checked here: [7.4] makes those
     /// `Overflow` and `LostPrecision` at run time, and nothing a legal program writes
     /// is rejected for them.
+    /// The borrow clauses of [7.2].
+    ///
+    /// "A borrow therefore cannot be the source of a move, cannot be stored in a field
+    /// or array element, and cannot be returned; where a reference must outlive the
+    /// call, assign it to a `tap` and store or return that."
+    ///
+    /// Read as three cases the sentence lists separately, it says one thing: **a borrow
+    /// may not reach an owning place.** A field or an element of `ref` type owns, which
+    /// is why those two are named; a local of `ref` type owns just as much, and nothing
+    /// would distinguish it. Converting to a `tap` is always allowed and is the escape
+    /// the same sentence offers, so the test is on the *target's* kind and not on the
+    /// shape of the target. Logged as amendment A-009, since the reference's wording is
+    /// narrower than the rule it states the reason for.
+    fn borrow_does_not_escape(
+        &mut self,
+        value: &Expr,
+        into: Option<TypeId>,
+        how: &str,
+        target: Span,
+    ) {
+        let Some(id) = into else { return };
+        if !self.types.is_ref(id) {
+            // A `tap` target is the sanctioned way out, and a non-reference target
+            // cannot have taken a reference at all.
+            return;
+        }
+        let Some(name) = self.borrowed_name(value) else {
+            return;
+        };
+        self.diags.push(
+            Diagnostic::error(
+                value.span,
+                format!(
+                    "`{name}` is a `ref` parameter, so it borrows the caller's object \
+                     and cannot be {how} {} [7.2]",
+                    self.types.describe(id)
+                ),
+            )
+            .note(
+                target,
+                "a borrow lasts only for the call; to keep reaching the object \
+                 afterwards, assign it to a `tap` and use that [7.2, 7.6]"
+                    .to_owned(),
+            ),
+        );
+    }
+
+    /// The name of the `ref` parameter this expression *is*, if it is one.
+    ///
+    /// Only a bare name. Anything reached through a borrow — `p.next`, `p[0]` — is a
+    /// field or an element of the caller's object, which owns in its own right, so
+    /// moving out of it is an ordinary move and not an escaping borrow.
+    fn borrowed_name(&self, value: &Expr) -> Option<String> {
+        let ExprKind::Designator(d) = &value.kind else {
+            return None;
+        };
+        if !d.selectors.is_empty() || d.base.module.is_some() {
+            return None;
+        }
+        self.borrows
+            .contains(&d.base.name.text)
+            .then(|| d.base.name.text.clone())
+    }
+
     fn assign(&mut self, into: Typed, from: Typed, rounded: bool, target: Span, value: Span) {
         let Some(id) = into.id() else { return };
         let target_num = self.numeric(into);
@@ -2256,6 +2743,310 @@ mod tests {
     }
 
     #[test]
+    fn new_yields_an_owning_reference_of_the_right_type() {
+        // [7.6]: "`new` yields an owning reference". This arm said `Unknown` until
+        // lowering asked it for a type, so all three of these compiled in silence.
+        only(
+            "type Cell is record value: int; end;\n\
+             proc start()\n  var n: int;\nbegin\n  n := new(Cell);\nend;\n",
+            "ref Main::Cell is not a number",
+        );
+        only(
+            "proc start()\n  var b: bool;\nbegin\n  b := new(array of int, 4);\nend;\n",
+            "ref array of int cannot be assigned to bool",
+        );
+        only(
+            "proc start()\n  var a: ref array of int;\nbegin\n  \
+             a := new(array of int, true);\nend;\n",
+            "the length of a new array is an `int`",
+        );
+        // `new(R)` creates a record, so `R` must be one [7.6].
+        only(
+            "proc start()\n  var a: ref array of int;\nbegin\n  a := new(int);\nend;\n",
+            "`new(R)` creates a record, and int is not a record type",
+        );
+        // And the ordinary cases still pass, including the `ref array of T` that is
+        // written nowhere else in the program — the type graph has to hold it anyway.
+        assert!(
+            check_one(
+                "type Cell is record value: int; end;\n\
+                 proc start()\n  var c: ref Cell;\n  var a: ref array of byte;\n\
+                 begin\n  c := new(Cell);\n  a := new(array of byte, 16);\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn an_element_of_a_shared_reference_is_assignable_and_fails_at_run_time() {
+        // [4.2] draws the line by the *share's own type*: "A shared name is not a
+        // variable and cannot be assigned to. If its type is a value type (an `int`, a
+        // record, a fixed-length array), an element or field of it cannot be assigned
+        // either." A share of reference type is not in that list, and writing through it
+        // "raises `ReadOnly`. There is no static check."
+        assert!(
+            check_one(
+                "share Squares: ref array of int is nil;\n\
+                 proc start()\nbegin\n  Squares[3] := 0;\nend;\n"
+            )
+            .is_empty(),
+            "a write through a shared reference is a run-time ReadOnly, not a compile error"
+        );
+        // The name itself is still not a variable.
+        only(
+            "share Squares: ref array of int is nil;\n\
+             proc start()\nbegin\n  Squares := nil;\nend;\n",
+            "is a shared value, which is read-only data and not a variable",
+        );
+        // And a share of *value* type keeps the static rejection, elements included.
+        only(
+            "type Point is record x: int; end;\n\
+             proc zero(): Point\n  var p: Point;\nbegin\n  return p;\nend;\n\
+             share Origin: Point is zero();\n\
+             proc start()\nbegin\n  Origin.x := 1;\nend;\n",
+            "is a shared value, which is read-only data and not a variable",
+        );
+    }
+
+    #[test]
+    fn a_reference_and_its_tap_form_pass_to_each_others_parameter() {
+        // A-010: the parameter position does not own, so neither direction is an
+        // ownership question. The `ref`-to-`tap` direction was already accepted — the
+        // reference's own search example needs it — and the other was refused on
+        // [7.6]'s ownership grounds, which do not reach a parameter.
+        assert!(
+            check_one(
+                "type Cell is record value: int; end;\n\
+                 proc byRef(c: ref Cell): int\nbegin\n  return c.value;\nend;\n\
+                 proc byTap(c: tap Cell): int\nbegin\n  return c.value;\nend;\n\
+                 proc start()\n  var owner: ref Cell;\n  var t: tap Cell;\n  var n: int;\n\
+                 begin\n  owner := new(Cell);\n  t := owner;\n  \
+                 n := byTap(owner);\n  n := byRef(t);\n  \
+                 n := byRef(owner);\n  n := byTap(t);\nend;\n"
+            )
+            .is_empty()
+        );
+        // The ownership rule it does *not* weaken: a `tap` still cannot become an owner.
+        only(
+            "type Cell is record value: int; end;\n\
+             proc start()\n  var owner: ref Cell;\n  var t: tap Cell;\n\
+             begin\n  owner := t;\nend;\n",
+            "a `tap` does not own its object",
+        );
+        // And an unrelated type is still refused, conversion or not.
+        only(
+            "type Cell is record value: int; end;\n\
+             type Other is record value: int; end;\n\
+             proc byRef(c: ref Cell): int\nbegin\n  return c.value;\nend;\n\
+             proc start()\n  var o: tap Other;\n  var n: int;\n\
+             begin\n  n := byRef(o);\nend;\n",
+            "its type must match exactly",
+        );
+    }
+
+    #[test]
+    fn a_tap_cannot_be_sent_received_published_or_shared() {
+        // [8.2], [8.12], [4.2]: a `tap` names a slot in one task's heap [7.6], so it is
+        // meaningless anywhere the value is copied to another task or built before
+        // round 1. Reported where the type is *written*, so the error names the line
+        // that has to change.
+        only(
+            "type Cell is record value: int; end;\n\
+             type Msg is record peek: tap Cell; end;\n\
+             type Q is inbox of Msg;\n\
+             proc start()\nbegin\nend;\n",
+            "a message cannot contain tap Main::Cell [8.2]",
+        );
+        only(
+            "type Cell is record value: int; end;\n\
+             type Snap is record peek: tap Cell; end;\n\
+             type P is publisher of Snap;\n\
+             proc start()\nbegin\nend;\n",
+            "a published value cannot contain tap Main::Cell [8.12]",
+        );
+        only(
+            "type Cell is record value: int; end;\n\
+             share seen: tap Cell is nil;\n\
+             proc start()\nbegin\nend;\n",
+            "a shared value cannot contain tap Main::Cell [4.2]",
+        );
+        // Reached through a reference, not only directly: the rule is about the types
+        // "directly or through references" [8.2].
+        only(
+            "type Cell is record value: int; end;\n\
+             type Inner is record peek: tap Cell; end;\n\
+             type Msg is record deep: ref Inner; end;\n\
+             type Q is inbox of Msg;\n\
+             proc start()\nbegin\nend;\n",
+            "a message cannot contain tap Main::Cell [8.2]",
+        );
+    }
+
+    #[test]
+    fn a_borrow_cannot_be_stored_in_a_field_or_an_element() {
+        // [7.2]: "A borrow therefore cannot be the source of a move, cannot be stored in
+        // a field or array element, and cannot be returned."
+        let d = only(
+            "type Cell is record value: int; link: ref Cell; end;\n\
+             proc keep(c: ref Cell, into: ref Cell)\nbegin\n  into.link := c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "`c` is a `ref` parameter",
+        );
+        assert!(d.contains("assign it to a `tap`"), "offer the way out: {d}");
+
+        // An element that *holds* a reference: `ref array of Cell` holds records by
+        // value, so it could not have taken one at all.
+        only(
+            "type Cell is record value: int; end;\n\
+             proc keep(c: ref Cell, a: ref array of ref Cell)\nbegin\n  \
+             a[0] := c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "`c` is a `ref` parameter",
+        );
+    }
+
+    #[test]
+    fn a_reference_names_a_record_or_a_fixed_length_array() {
+        // [3.2]: "References never point to `int`, `bool`, `char`, `byte` or `fixed`
+        // values", plus `ir.md` §8.1's other half, that a reference never names another
+        // reference. The grammar wants a name after `ref`, so `ref int` is a syntax error
+        // and these two slipped through unchecked — and nothing could ever make either
+        // non-`nil`, since `new` takes a record or an `array of T`.
+        only(
+            "type N is int;\n             proc start()\n  var p: ref N;\nbegin\nend;\n",
+            "names a record or a fixed-length array, and Main::N is int",
+        );
+        only(
+            "type Buf is ref array of int;\n             proc start()\n  var q: tap Buf;\nbegin\nend;\n",
+            "Main::Buf is ref array of int",
+        );
+    }
+
+    #[test]
+    fn a_reference_to_a_record_or_a_fixed_length_array_is_accepted() {
+        let d = check_one(
+            "type Cell is record value: int; end;\n             type Row is array [4] of int;\n             proc start()\n  var c: ref Cell;\n  var t: tap Cell;\n  var r: ref Row;\n             begin\nend;\n",
+        );
+        assert!(d.is_empty(), "expected no diagnostics, got {d:#?}");
+    }
+
+    #[test]
+    fn a_constant_may_be_passed_as_an_argument() {
+        // [7.2]: "a non-variable argument is a temporary", so a constant is a perfectly
+        // good argument even though every parameter is by reference. Rejected until the
+        // predicate that answers "is this a variable?" stopped reporting an error as it
+        // answered — `share First: ... is fill(Size);` could not be written at all.
+        let d = check_one(
+            "const Size is 8;\n             private proc twice(n: int): int\nbegin\n  return n + n;\nend;\n             proc start()\n  var n: int;\nbegin\n  n := twice(Size);\nend;\n",
+        );
+        assert!(d.is_empty(), "expected no diagnostics, got {d:#?}");
+    }
+
+    #[test]
+    fn a_share_initializer_is_checked_against_its_declared_type() {
+        // [4.2] copies "its result" into the shared region, so the initializer is an
+        // expression that has to reach the declared type. Nothing checked it at all
+        // until lowering asked for its type and got `Unknown`: a `share` of the wrong
+        // type compiled, and a call in one went unchecked.
+        only(
+            "share Count: int is true;\n             proc start()\nbegin\nend;\n",
+            "cannot be assigned to int",
+        );
+    }
+
+    #[test]
+    fn a_call_in_a_share_initializer_is_checked() {
+        only(
+            "private proc twice(n: int): int\nbegin\n  return n + n;\nend;\n             share Count: int is twice(true);\n             proc start()\nbegin\nend;\n",
+            "cannot be assigned to int",
+        );
+    }
+
+    #[test]
+    fn a_borrow_cannot_be_returned() {
+        only(
+            "type Cell is record value: int; end;\n\
+             proc pass(c: ref Cell): ref Cell\nbegin\n  return c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "cannot be returned as",
+        );
+    }
+
+    #[test]
+    fn a_borrow_cannot_be_the_source_of_a_move() {
+        // Including into another borrow, which aliases the caller's owning variable and
+        // so owns just as much [7.2].
+        only(
+            "type Cell is record value: int; end;\n\
+             proc take(c: ref Cell)\n  var mine: ref Cell;\nbegin\n  mine := c;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "cannot be assigned to",
+        );
+        only(
+            "type Cell is record value: int; end;\n\
+             proc two(a: ref Cell, b: ref Cell)\nbegin\n  a := b;\nend;\n\
+             proc start()\nbegin\nend;\n",
+            "cannot be assigned to",
+        );
+    }
+
+    #[test]
+    fn a_borrow_may_become_a_tap_and_the_tap_may_escape() {
+        // The escape [7.2] itself offers, and the shape the reference's own search
+        // example uses: "to walk a structure without disturbing the caller, assign the
+        // parameter to a `tap` local".
+        assert!(
+            check_one(
+                "type Cell is record value: int; link: ref Cell; end;\n\
+                 proc find(root: ref Cell, k: int): tap Cell\n  var cur: tap Cell;\n\
+                 begin\n  cur := root;\n  return cur;\nend;\n\
+                 proc start()\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+        // And directly, without the local.
+        assert!(
+            check_one(
+                "type Cell is record value: int; end;\n\
+                 proc pass(c: ref Cell): tap Cell\nbegin\n  return c;\nend;\n\
+                 proc start()\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved() {
+        // "passing an argument to it never moves" [7.2] — so handing a borrow to another
+        // `ref` parameter is ordinary. And a field reached *through* a borrow is the
+        // caller's own owning field, so moving out of it is an ordinary move.
+        assert!(
+            check_one(
+                "type Cell is record value: int; link: ref Cell; end;\n\
+                 proc inner(c: ref Cell)\nbegin\n  c.value := 1;\nend;\n\
+                 proc outer(c: ref Cell)\n  var mine: ref Cell;\nbegin\n  \
+                 inner(c);\n  mine := c.link;\nend;\n\
+                 proc start()\nbegin\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_local_ref_may_still_be_moved_and_a_tap_may_be_stored() {
+        // The check must not have caught ownership in general: a local owns, and moving
+        // one owner to another is what [7.6] is about.
+        assert!(
+            check_one(
+                "type Cell is record value: int; link: ref Cell; end;\n\
+                 proc start()\n  var a: ref Cell;\n  var b: ref Cell;\n  var t: tap Cell;\n\
+                 begin\n  a := new(Cell);\n  b := a;\n  t := b;\nend;\n"
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
     fn a_field_must_exist_on_the_record() {
         let d = only(
             "type Cell is record value: int; link: ref Cell; end;\n\
@@ -2480,6 +3271,183 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn a_procedure_argument_qualified_by_an_instance_alias_is_still_checked() {
+        // [4.4]: "The import name is only a local name for it", so `Inst::cmp` names a
+        // procedure of the generic module. The signature table is keyed by the generic
+        // module, and the lookup used the *written* qualifier, so it found nothing and
+        // produced `Argument::Unknown` — which skips the signature check, so a procedure
+        // of the wrong shape was accepted.
+        let files = |arg: &str| {
+            vec![
+                (
+                    "Main.alm".to_owned(),
+                    format!(
+                        "import Inst is Holder(int);\n\
+                         import Sorted is Sorter(int, {arg});\n\
+                         proc start()\nbegin\nend;\n"
+                    ),
+                ),
+                (
+                    "Holder.alm".to_owned(),
+                    "generic type T;\n\
+                     proc cmp(a: T, b: T): bool\nbegin\n  return true;\nend;\n\
+                     proc wrong(a: T): bool\nbegin\n  return true;\nend;\n"
+                        .to_owned(),
+                ),
+                (
+                    "Sorter.alm".to_owned(),
+                    "generic type A;\ngeneric proc less(a: A, b: A): bool;\n\
+                     proc pick(x: A, y: A): A\nbegin\n  \
+                     if less(x, y) then\n    return x;\n  end;\n  return y;\nend;\n"
+                        .to_owned(),
+                ),
+            ]
+        };
+        let run = |arg: &str| {
+            let f = files(arg);
+            let borrowed: Vec<(&str, &str)> =
+                f.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+            check_modules(&borrowed)
+        };
+
+        // The right shape, reached through the alias, is accepted.
+        let e = run("Inst::cmp");
+        assert!(e.is_empty(), "{e:#?}");
+
+        // The wrong shape, reached through the alias, is now caught.
+        let e = run("Inst::wrong");
+        assert!(
+            e.iter()
+                .any(|m| m.contains("does not have the declared signature")),
+            "a one-parameter procedure is not a two-parameter one: {e:#?}"
+        );
+    }
+
+    #[test]
+    fn every_branch_of_the_instantiation_graph_is_measured() {
+        // The walk took the *first* generic instance per module and followed one chain,
+        // so a module importing a shallow generic before a deep one had only the shallow
+        // branch counted. `Shallow` is imported first here and the deep chain second.
+        let mut files = vec![
+            (
+                "Main.alm".to_owned(),
+                "import S is Shallow(int);\nimport I is G0(int);\n\
+                 proc start()\nbegin\nend;\n"
+                    .to_owned(),
+            ),
+            (
+                "Shallow.alm".to_owned(),
+                "generic type T;\nproc u(x: T): T\nbegin\n  return x;\nend;\n".to_owned(),
+            ),
+        ];
+        for i in 0..32 {
+            let mut text = "generic type T;\n".to_owned();
+            if i + 1 < 32 {
+                text.push_str(&format!("import Next is G{}(T);\n", i + 1));
+            }
+            text.push_str(&format!("proc use{i}(x: T): T\nbegin\n  return x;\nend;\n"));
+            files.push((format!("G{i}.alm"), text));
+        }
+        let borrowed: Vec<(&str, &str)> = files
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let e = check_modules(&borrowed);
+        assert!(
+            e.iter().any(|m| m.contains("nest more than 32 deep")),
+            "the deep branch must be measured even though a shallow one comes first: \
+             {e:#?}"
+        );
+        // And the chain named is the deep one, not the shallow one.
+        assert!(
+            e.iter()
+                .any(|m| m.contains("G31") && !m.contains("Shallow")),
+            "{e:#?}"
+        );
+    }
+
+    #[test]
+    fn a_spawn_argument_must_be_exactly_the_declared_type() {
+        // [8.1]: "A parameter of type `mailbox`, `File`, `Listener` or `publisher` must
+        // be given an argument of exactly that type". "Exactly" is type identity, and
+        // [3.5] makes a declared type its own type, so a name for the same structure is
+        // not it. The check compared `underlying`, which accepted a named alias.
+        let e = check_one(
+            "type Msg is record n: int; end;\n\
+             type Box is mailbox of Msg;\n\
+             proc body(m: mailbox of Msg)\nbegin\nend;\n\
+             proc start()\n  var b: Box;\nbegin\n  void spawn(body, b);\nend;\n",
+        );
+        assert!(
+            e.iter().any(|m| m.contains("exactly type")),
+            "a named alias is not the type itself: {e:?}"
+        );
+
+        // The type itself is accepted.
+        let e = check_one(
+            "type Msg is record n: int; end;\n\
+             proc body(m: mailbox of Msg)\nbegin\nend;\n\
+             proc start()\n  var m: mailbox of Msg;\nbegin\n  \
+             void spawn(body, m);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+    }
+
+    #[test]
+    fn a_built_ins_result_is_never_discarded_by_accident_either() {
+        // `callee_has_result` returned `None` for *every* library name, so `void_rule`
+        // skipped the check and `divide(a, b, 2);` compiled in silence against [7.2].
+        // The list `builtin_has_result` keeps must stay in step with the arms of
+        // `Checker::call` that yield a type; this test is the thing that notices if it
+        // does not, so every name on the list is exercised.
+        let body = |stmt: &str| {
+            format!(
+                "proc task1(n: int)\nbegin\nend;\n\
+                 proc start()\n  var a: fixed(9,2);\n  var b: fixed(9,2);\n  \
+                 var n: int;\n  var s: String;\n  var t: task;\nbegin\n  \
+                 a := 1v00;\n  b := 3v00;\n  n := 2;\n  s := \"hi\";\n  {stmt}\nend;\n"
+            )
+        };
+        for call in [
+            "divide(a, b, 2)",
+            "rescale(a, 2)",
+            "strFixed(s, 2)",
+            "fromUnits(n, 2)",
+            "units(a)",
+            "floor(a)",
+            "ceiling(a)",
+            "truncate(a)",
+            "sign(a)",
+            "scaleOf(a)",
+            "abs(a)",
+            "min(a, b)",
+            "max(a, b)",
+            "power(a, 2)",
+            "spawn(task1, n)",
+            "len(s)",
+            "fixedStr(a)",
+        ] {
+            let e = check_one(&body(&format!("{call};")));
+            assert!(
+                e.iter().any(|m| m.contains("write `void`")),
+                "{call} as a statement must need `void`: {e:?}"
+            );
+            // And with `void` it is accepted, so the rule is not simply rejecting it.
+            let e = check_one(&body(&format!("void {call};")));
+            assert!(e.is_empty(), "void {call}: {e:?}");
+        }
+
+        // A library name whose signature is not decided here is still silent rather than
+        // guessed at: `writeLine` is ordinary library code (Phase 4), and the task,
+        // handle and view calls wait for Phase 6.
+        let e = check_one(
+            "proc start()\n  var s: String;\nbegin\n  s := \"hi\";\n  \
+             writeLine(s);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
     }
 
     #[test]
@@ -3251,6 +4219,67 @@ end;
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn scale_of_supplies_a_scale() {
+        // [9.5]: `scaleOf(x)` is "the scale of the `fixed` expression `x`, as a constant
+        // `int`". Amendment A-004 rejects calls in constant expressions because a
+        // call's value "would come from executing something"; `scaleOf` reads `x`'s
+        // type, which the program text fixes, so it folds. QUESTIONS.md §8.
+
+        // The case that motivated it: a scale taken from another variable's type.
+        let e = check_one(
+            "proc start()\n  var a: fixed(9,2);\n  var b: fixed(9,4);\n  \
+             var w: fixed(9,4);\nbegin\n  w := rescale(a, scaleOf(b));\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // It is a *value*, so arithmetic on it still folds.
+        let e = check_one(
+            "proc start()\n  var a: fixed(9,2);\n  var b: fixed(9,2);\n  \
+             var w: fixed(9,4);\nbegin\n  w := rescale(a, scaleOf(b) + 2);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // The *value* of the scale is not observable in the checker: it changes the
+        // result type, and a `fixed` of any scale may be assigned to a `fixed` of any
+        // other — that is a rounding step, and `LostPrecision` at run time [7.4]. So
+        // `Types::scale_of` is pinned directly (`types.rs::the_scale_of_a_number_type`),
+        // and lowering will pin the arithmetic in Phase 3.
+        //
+        // The two paths cannot be contrasted by putting a *variable* in a `const`: name
+        // resolution rejects a non-constant name in a constant expression before the
+        // evaluator sees it (`resolve.rs::a_name_must_denote_the_right_kind_of_thing`).
+        // Acceptance above is itself the evidence that the type hook fired: `scaleOf(b)`
+        // of a variable has no constant value for the constant pass to find.
+
+        // A `share` value has a type, so its scale is readable in a scale argument
+        // [4.2]. Until the signature table carried share types, a share read was
+        // `Typed::Unknown` and every use of one went unchecked.
+        let e = check_one(
+            "share S: fixed(9,4) is 1v5000;\nproc start()\n  var a: fixed(9,2);\n  \
+             var w: fixed(9,4);\nbegin\n  w := rescale(a, scaleOf(S));\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // In a `const`, where there is no type graph yet, a constant argument still has
+        // a scale of its own.
+        let e = check_one(
+            "const Places is scaleOf(1v50);\nproc start()\n  var a: fixed(9,2);\n  \
+             var w: fixed(9,2);\nbegin\n  w := rescale(a, Places);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // "`int` behaves as a `fixed` of scale 0" [7.4].
+        let e = check_one(
+            "const Zero is scaleOf(7);\nproc start()\n  var a: fixed(9,2);\n  \
+             var w: fixed(9,0);\nbegin\n  w := rescale(a, Zero);\nend;\n",
+        );
+        assert!(e.is_empty(), "{e:?}");
+
+        // Hiding, and the fact that no *other* call folds, are constant-stage facts:
+        // see `consts.rs::scale_of_is_the_one_call_that_folds`.
     }
 
     #[test]

@@ -1,0 +1,35 @@
+# The rounding rules of [7.4] without any library call, so the shapes can be pinned
+# before `divide`, `rescale` and `strFixed` arrive in Phase 4. What the emitted IR must
+# show is checked by `src/almc0/tests/lowering.rs`.
+
+proc start()
+  var a: fixed(7,2);
+  var b: fixed(7,2);
+  var q: fixed(9,4);
+  var n: int;
+begin
+  a := 1v00;
+  b := 3v00;
+
+  # The quotient's scale is the sum of the operands' [7.4], so this is exact.
+  q := a / b;
+
+  # Single rounding: the whole right-hand side is one division, so it rounds once, to
+  # the smaller of its own scale and the destination's, and the assignment adds nothing.
+  a := rounded a / b;
+  q := rounded a / b;
+
+  # Not single: the division rounds at scale 4 and the assignment rounds again. [7.4]
+  # says this "can differ from rounding once", and the compiler warns.
+  a := rounded a / b + 1v00;  #!warning
+
+  # A `fixed` assigned to an `int` follows the same rule [7.4].
+  n := rounded a;
+
+  # Addition is exact with the larger of the two scales, so nothing is rescaled.
+  a := a + b;
+
+  # A literal keeps its own scale: the third digit is checked at the assignment.
+  a := rounded 1v005;
+  a := 1v0;
+end;

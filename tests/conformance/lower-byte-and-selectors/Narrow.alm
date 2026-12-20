@@ -1,0 +1,38 @@
+# `byte` arithmetic happens on `int` values and narrows once, at the write [7.3]; a call
+# may be followed by selectors, and an owning result is released at the end of its
+# statement (A-011). What the emitted IR must show is pinned by
+# `src/almc0/tests/lowering.rs`.
+
+type Point is record
+  age: byte;
+end;
+
+proc owned(): ref Point
+begin
+  return new(Point);
+end;
+
+proc valued(): Point
+  var p: Point;
+begin
+  return p;
+end;
+
+proc start()
+  var b: byte;
+  var n: int;
+  var buf: ref array of byte;
+begin
+  b := 7;
+  b := b + 1;
+  n := b;
+  n := b + n;
+
+  buf := new(array of byte, 4);
+  buf[0] := b;
+  buf[1] := n;
+
+  # A reference result is followed; a record result is read from the temporary.
+  n := owned().age;
+  n := valued().age;
+end;

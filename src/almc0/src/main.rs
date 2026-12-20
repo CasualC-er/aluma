@@ -31,10 +31,43 @@ use std::process::ExitCode;
 
 use alm_core::diag::{Diagnostics, SourceMap};
 use alm_core::options::Options;
-use almc0::{check::check, consts::evaluate, load::load, resolve::resolve, types::build};
+use almc0::{
+    check::check, consts::evaluate, load::load, lower::lower, resolve::resolve, types::build,
+};
+
+/// Take `-o <file>` out of the argument list, leaving [8.9]'s options behind.
+fn take_output(argv: &mut Vec<String>) -> Result<Option<String>, String> {
+    let Some(at) = argv.iter().position(|a| a == "-o") else {
+        return Ok(None);
+    };
+    if at + 1 >= argv.len() {
+        return Err("`-o` needs a file to write the artifact to".to_owned());
+    }
+    let path = argv.remove(at + 1);
+    argv.remove(at);
+    if argv.iter().any(|a| a == "-o") {
+        return Err("`-o` was given twice".to_owned());
+    }
+    Ok(Some(path))
+}
 
 fn main() -> ExitCode {
-    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    // A driver switch, not one of [8.9]'s: it changes what the compiler prints, not what
+    // the program does, so it stays out of the option set that is part of the program's
+    // identity (ADR-008).
+    let emit_ir = argv.iter().any(|a| a == "--emit-ir");
+    argv.retain(|a| a != "--emit-ir");
+    // `-o <file>` writes the artifact: the canonical binary IR of §7, which is the form
+    // the fixpoint test compares. Also a driver switch — where the bytes are *put* is not
+    // part of the program, and ADR-008 forbids the artifact recording a host path at all.
+    let out = match take_output(&mut argv) {
+        Ok(out) => out,
+        Err(e) => {
+            eprintln!("almc0: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let (options, files) = match Options::parse(&argv) {
         Ok(pair) => pair,
         Err(e) => {
@@ -74,7 +107,37 @@ fn main() -> ExitCode {
             let consts = evaluate(&program, &mut diags);
             let types = build(&program, &consts, &options, &mut diags);
             if !diags.has_errors() {
-                check(&program, &symbols, &types, &consts, &options, &mut diags);
+                let facts = check(&program, &symbols, &types, &consts, &options, &mut diags);
+                if !diags.has_errors()
+                    && (emit_ir || out.is_some())
+                    && let Some(ir) = lower(
+                        &program, &types, &consts, &facts, &sources, &options, &mut diags,
+                    )
+                {
+                    // `alm-core` verifies every IR it loads, and that has to include the
+                    // one it has just produced: with no interpreter for an oracle
+                    // (ADR-013), a lowering bug found here is a rejected artifact and
+                    // found anywhere else is a wrong answer.
+                    let faults = alm_core::ir::verify::verify(&ir);
+                    if !faults.is_empty() {
+                        for f in &faults {
+                            eprintln!("almc0: the IR it produced is not valid: {f}");
+                        }
+                        return ExitCode::from(70);
+                    }
+                    if emit_ir {
+                        print!("{}", alm_core::ir::text(&ir));
+                    }
+                    if let Some(path) = &out {
+                        let bytes = alm_core::ir::binary::write(&ir);
+                        if let Err(e) = std::fs::write(path, &bytes) {
+                            // The path is in the message because the person typed it;
+                            // it is never in the artifact (ADR-008).
+                            eprintln!("almc0: cannot write {path}: {e}");
+                            return ExitCode::from(74);
+                        }
+                    }
+                }
             }
         }
     }

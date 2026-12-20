@@ -28,29 +28,29 @@ Total blocks: 79
 | language_reference.md | 148 | — | 4.2 Shared values | skipped | a fragment: the `share` line calls `squares`, which the prose declares, not the block |
 | language_reference.md | 167 | — | 4.3 Recursive groups | compile-ok | language_reference/001-4-3-recursive-groups |
 | language_reference.md | 189 | — | 4.4 Generic modules | module | a generic module is not a program on its own [4.4] |
-| language_reference.md | 338 | — | 7.5 Exceptions | skipped | no declaration and no `start` |
-| language_reference.md | 771 | ebnf | 10. Grammar | skipped | `ebnf` is reference material |
-| language_reference.md | 857 | — | Binary search in a balanced tree | compile-ok | language_reference/002-binary-search-in-a-balanced-tree |
-| language_reference.md | 900 | — | Strings | compile-ok | language_reference/003-strings |
-| language_reference.md | 944 | — | Procedure parameters | compile-ok | language_reference/004-procedure-parameters |
-| language_reference.md | 973 | — | Fixed-point and exceptions | compile-ok | language_reference/005-fixed-point-and-exceptions |
-| language_reference.md | 1018 | — | Tasks: a store and a client | run (UNPINNED) | language_reference/006-tasks-a-store-and-a-client |
-| language_reference.md | 1091 | — | Tasks: published state | run (UNPINNED) | language_reference/007-tasks-published-state |
-| language_reference.md | 1147 | — | Sockets: an echo server | run (UNPINNED) | language_reference/008-sockets-an-echo-server |
-| language_reference.md | 1186 | — | Modules | compile-ok | language_reference/009-modules |
-| language_reference.md | 1229 | — | Modules | run (UNPINNED) | language_reference/010-modules |
-| language_reference.md | 1255 | — | Shared data | compile-ok | language_reference/011-shared-data |
-| language_reference.md | 1279 | — | Shared data | run (UNPINNED) | language_reference/012-shared-data |
-| language_reference.md | 1297 | — | Loops, escapes and library calls | run (UNPINNED) | language_reference/013-loops-escapes-and-library-calls |
-| language_reference.md | 1332 | — | Explicit rounding and units | run (UNPINNED) | language_reference/014-explicit-rounding-and-units |
-| language_reference.md | 1352 | — | Deferred calls | compile-ok | language_reference/015-deferred-calls |
-| language_reference.md | 1371 | — | Hiding a library name | run (UNPINNED) | language_reference/016-hiding-a-library-name |
-| language_reference.md | 1391 | — | Named number types | run (UNPINNED) | language_reference/017-named-number-types |
-| language_reference.md | 1413 | — | Recursive groups | run (UNPINNED) | language_reference/018-recursive-groups |
-| language_reference.md | 1480 | — | A generic module | module | a generic module is not a program on its own [4.4] |
-| language_reference.md | 1525 | — | A generic module | module | a generic module is not a program on its own [4.4] |
-| language_reference.md | 1586 | — | A generic module | run (UNPINNED) | language_reference/019-a-generic-module |
-| language_reference.md | 1605 | — | A generic module | run (UNPINNED) | language_reference/020-a-generic-module |
+| language_reference.md | 342 | — | 7.5 Exceptions | skipped | no declaration and no `start` |
+| language_reference.md | 778 | ebnf | 10. Grammar | skipped | `ebnf` is reference material |
+| language_reference.md | 864 | — | Binary search in a balanced tree | compile-ok | language_reference/002-binary-search-in-a-balanced-tree |
+| language_reference.md | 907 | — | Strings | compile-ok | language_reference/003-strings |
+| language_reference.md | 951 | — | Procedure parameters | compile-ok | language_reference/004-procedure-parameters |
+| language_reference.md | 980 | — | Fixed-point and exceptions | compile-ok | language_reference/005-fixed-point-and-exceptions |
+| language_reference.md | 1025 | — | Tasks: a store and a client | run (UNPINNED) | language_reference/006-tasks-a-store-and-a-client |
+| language_reference.md | 1098 | — | Tasks: published state | run (UNPINNED) | language_reference/007-tasks-published-state |
+| language_reference.md | 1154 | — | Sockets: an echo server | run (UNPINNED) | language_reference/008-sockets-an-echo-server |
+| language_reference.md | 1193 | — | Modules | compile-ok | language_reference/009-modules |
+| language_reference.md | 1236 | — | Modules | run (UNPINNED) | language_reference/010-modules |
+| language_reference.md | 1262 | — | Shared data | compile-ok | language_reference/011-shared-data |
+| language_reference.md | 1286 | — | Shared data | run (UNPINNED) | language_reference/012-shared-data |
+| language_reference.md | 1304 | — | Loops, escapes and library calls | run (UNPINNED) | language_reference/013-loops-escapes-and-library-calls |
+| language_reference.md | 1339 | — | Explicit rounding and units | run (UNPINNED) | language_reference/014-explicit-rounding-and-units |
+| language_reference.md | 1359 | — | Deferred calls | compile-ok | language_reference/015-deferred-calls |
+| language_reference.md | 1378 | — | Hiding a library name | run (UNPINNED) | language_reference/016-hiding-a-library-name |
+| language_reference.md | 1398 | — | Named number types | run (UNPINNED) | language_reference/017-named-number-types |
+| language_reference.md | 1420 | — | Recursive groups | run (UNPINNED) | language_reference/018-recursive-groups |
+| language_reference.md | 1487 | — | A generic module | module | a generic module is not a program on its own [4.4] |
+| language_reference.md | 1532 | — | A generic module | module | a generic module is not a program on its own [4.4] |
+| language_reference.md | 1593 | — | A generic module | run (UNPINNED) | language_reference/019-a-generic-module |
+| language_reference.md | 1612 | — | A generic module | run (UNPINNED) | language_reference/020-a-generic-module |
 | guide.md | 9 | — | 1. Two small programs | run (UNPINNED) | guide/021-1-two-small-programs |
 | guide.md | 21 | — | 1. Two small programs | run (UNPINNED) | guide/022-1-two-small-programs |
 | guide.md | 52 | fragment | 2. Source text | skipped | marked `fragment`: not a compilable unit |
@@ -81,19 +81,19 @@ Total blocks: 79
 | guide.md | 697 | — | 10. Modules | compile-ok | guide/034-10-modules |
 | guide.md | 740 | — | 10. Modules | run (UNPINNED) | guide/035-10-modules |
 | guide.md | 764 | — | 10. Modules | run (UNPINNED) | guide/036-10-modules |
-| guide.md | 796 | — | 10.1 Generic modules | module | a generic module is not a program on its own [4.4] |
-| guide.md | 841 | — | 10.1 Generic modules | module | a generic module is not a program on its own [4.4] |
-| guide.md | 902 | — | 10.1 Generic modules | run (UNPINNED) | guide/037-10-1-generic-modules |
-| guide.md | 929 | — | 10.1 Generic modules | run (UNPINNED) | guide/038-10-1-generic-modules |
-| guide.md | 1016 | — | 11.3 Messages and replies | run (UNPINNED) | guide/039-11-3-messages-and-replies |
-| guide.md | 1058 | — | 11.3 Messages and replies | compile-ok | guide/040-11-3-messages-and-replies |
-| guide.md | 1204 | text | 11.8 Ending and closing down | skipped | terminal output or transcript |
-| guide.md | 1242 | — | 11.9 Published views | run (UNPINNED) | guide/041-11-9-published-views |
-| guide.md | 1300 | — | 12. Shared values | compile-ok | guide/042-12-shared-values |
-| guide.md | 1426 | — | 13.4 Sockets | run | guide/043-13-4-sockets |
-| guide.md | 1525 | text | 13.4 Sockets | skipped | expected output of 13.4 Sockets |
-| guide.md | 1576 | — | 14.2 Strings | run (UNPINNED) | guide/044-14-2-strings |
-| guide.md | 1695 | ebnf | Appendix A. Grammar | skipped | `ebnf` is reference material |
+| guide.md | 798 | — | 10.1 Generic modules | module | a generic module is not a program on its own [4.4] |
+| guide.md | 843 | — | 10.1 Generic modules | module | a generic module is not a program on its own [4.4] |
+| guide.md | 904 | — | 10.1 Generic modules | run (UNPINNED) | guide/037-10-1-generic-modules |
+| guide.md | 931 | — | 10.1 Generic modules | run (UNPINNED) | guide/038-10-1-generic-modules |
+| guide.md | 1018 | — | 11.3 Messages and replies | run (UNPINNED) | guide/039-11-3-messages-and-replies |
+| guide.md | 1060 | — | 11.3 Messages and replies | compile-ok | guide/040-11-3-messages-and-replies |
+| guide.md | 1206 | text | 11.8 Ending and closing down | skipped | terminal output or transcript |
+| guide.md | 1244 | — | 11.9 Published views | run (UNPINNED) | guide/041-11-9-published-views |
+| guide.md | 1302 | — | 12. Shared values | compile-ok | guide/042-12-shared-values |
+| guide.md | 1428 | — | 13.4 Sockets | run | guide/043-13-4-sockets |
+| guide.md | 1527 | text | 13.4 Sockets | skipped | expected output of 13.4 Sockets |
+| guide.md | 1578 | — | 14.2 Strings | run (UNPINNED) | guide/044-14-2-strings |
+| guide.md | 1697 | ebnf | Appendix A. Grammar | skipped | `ebnf` is reference material |
 | style_guide.md | 38 | — | 2. Layout | compile-ok | style_guide/045-2-layout |
 | style_guide.md | 103 | fragment | 5. Comments | skipped | marked `fragment`: not a compilable unit |
 | style_guide.md | 147 | — | 9. Exceptions | run (UNPINNED) | style_guide/046-9-exceptions |

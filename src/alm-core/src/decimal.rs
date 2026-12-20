@@ -22,12 +22,35 @@
 //! not, because an unbounded intermediate is measured by neither. Keeping them apart
 //! lets the compile-time arithmetic use whatever radix is easiest to get right.
 //!
-//! ## Division
+//! ## Division, and what it costs
 //!
 //! Long division, one decimal digit at a time, each digit found by trial subtraction.
-//! Knuth's algorithm D would be faster and is a classic source of subtle bugs; these
-//! are compile-time constants and runtime values of a few limbs, where the difference
-//! cannot matter and correctness can be read off the code.
+//! Knuth's algorithm D would be faster and is a classic source of subtle bugs, so
+//! correctness is readable off the code instead.
+//!
+//! **The cost is `digits(a) × limbs(b)`, measured, not assumed.** The remainder never
+//! exceeds the divisor, so dividing by a small number is linear however large the
+//! dividend: 40,000 digits by `2` is unmeasurable. Dividing two large numbers is
+//! quadratic — 60,000 digits by 30,000 takes 1.55 s in a release build, and the growth
+//! from 20,000 (0.23 s) is the expected 9× per 3×.
+//!
+//! Two bounds keep that from being a problem, and it is worth being explicit about which
+//! applies where:
+//!
+//! - **At run time it is priced.** A stored `fixed(p, s)` occupies a fixed `⌈p / 18⌉`
+//!   limbs decided by its declared precision (ADR-007), and [8.4] charges a divide "the
+//!   product of the operands' limb counts". So a program that declares wide enough types
+//!   to make division slow is charged for it in steps, against a budget that is a
+//!   compiler option. The accounting is honest even where the implementation is naive.
+//! - **At compile time it is not priced, only capped.** Constant folding is charged
+//!   nothing, so the bound is `--max-digits` (default 1,000,000). A constant written with
+//!   several hundred thousand digits on each side of a `/` would take minutes — which
+//!   needs a megabyte of literal digits in the source to reach, and is a slow compile
+//!   rather than a hang or a wrong answer.
+//!
+//! Replacing this with algorithm D belongs with the runtime's arithmetic (Phase 4),
+//! where division is on a hot path and the differential suite can check the replacement
+//! against this one.
 
 use std::cmp::Ordering;
 
@@ -637,6 +660,16 @@ impl Decimal {
         (value, lost)
     }
 
+    /// The unscaled digits, with no sign and no point: the inverse of `from_digits`.
+    ///
+    /// `from_digits(d.unscaled_digits(), d.scale(), d.is_negative())` is `d` again. The
+    /// artifact stores a `fixed` constant in exactly this form, so a folded constant and
+    /// a literal reach the IR the same way [7.4].
+    pub fn unscaled_digits(&self) -> String {
+        let digits = Decimal::to_digits(&self.limbs);
+        digits.iter().map(|d| (d + b'0') as char).collect()
+    }
+
     /// The text of [9.2]: the decimal digits "with all its scale digits (`-1.50`,
     /// `0.00`, `7`)", with a leading `-` for a negative number.
     pub fn to_text(&self) -> String {
@@ -664,12 +697,23 @@ impl Decimal {
             }
             return whole.to_i64();
         }
+        // The accumulator is `i128` and the guard stops it growing across many limbs.
+        // The bound is the largest *magnitude* an `i64` can hold, which is one greater
+        // for a negative number because `i64::MIN` has no positive counterpart — and [2]
+        // allows exactly that one over-max literal under `_`. The bound used to be
+        // `u64::MAX`, which was safe (the `try_into` below rejects the rest) but said
+        // nothing true about the range being tested.
+        let limit = if self.negative {
+            i64::MAX as i128 + 1
+        } else {
+            i64::MAX as i128
+        };
         let mut value: i128 = 0;
         for limb in self.limbs.iter().rev() {
             value = value
                 .checked_mul(BASE as i128)?
                 .checked_add(*limb as i128)?;
-            if value > u64::MAX as i128 {
+            if value > limit {
                 return None;
             }
         }
@@ -901,6 +945,20 @@ mod tests {
             "-9223372036854775808"
         );
         assert_eq!(Decimal::from_i64(i64::MIN).to_i64(), Some(i64::MIN));
+        // One past the range in each direction, where the sign decides: the magnitude
+        // 9223372036854775808 is `i64::MIN` when negative and out of range when not.
+        assert_eq!(
+            Decimal::parse("9223372036854775808").unwrap().to_i64(),
+            None
+        );
+        assert_eq!(
+            Decimal::parse("-9223372036854775808").unwrap().to_i64(),
+            Some(i64::MIN)
+        );
+        assert_eq!(
+            Decimal::parse("-9223372036854775809").unwrap().to_i64(),
+            None
+        );
         assert_eq!(Decimal::from_i64(i64::MAX).to_i64(), Some(i64::MAX));
         // A fractional part is not an `int`, and neither is something too large.
         assert_eq!(d("1.5").to_i64(), None);

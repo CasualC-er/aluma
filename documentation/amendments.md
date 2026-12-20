@@ -26,6 +26,7 @@ from a rule the reference still states elsewhere.
 | A-005 | Assignment compatibility of a named type | decided |
 | A-006 | `_` keeps the tag of a named number type | decided |
 | A-007 | `tap` is a weak reference, which [8.5.4] forbade | decided |
+| A-008 | An instance import between two members breaks their group | decided |
 
 ---
 
@@ -162,11 +163,36 @@ can be written today; retracting permission would break every program that relie
 it. If a case for folding a named set of pure built-ins ever arises, it is an amendment
 of its own with that set written out.
 
-**Consequence for the reference.** [4] should say that a constant expression is built
-from literals, named constants, enumeration names and operators, and that it contains no
-calls.
+**`scaleOf` is the one exception, and it follows from this rule rather than against
+it.** [9.5] defines `scaleOf(x)` as "the scale of the `fixed` expression `x`, **as a
+constant `int`**", and the only places a scale is wanted — the `k` of `divide`,
+`rescale`, `strFixed` and `fromUnits`, and a `const` — are exactly the places that
+require a constant. Read strictly, this rule made `scaleOf` type-check everywhere and
+be usable nowhere.
 
-**Implemented in.** `almc0::consts` rejects every call, naming the rule.
+It folds because of the test this rule states, not despite it: `scaleOf(x)` reads `x`'s
+**type**, which the program text fixes and the compiler knows without executing
+anything. It is a question about the program, not a call into the library. Both reasons
+above are satisfied — the value is known at compile time by construction, and the two
+compilers can agree on it without agreeing about any library code, because no library
+code is involved.
+
+Its argument is *not* restricted to a constant: `scaleOf` of a variable is the useful
+case (`rescale(a, scaleOf(b))`), and the scale of a variable is a property of its
+declaration. A module that declares its own `scaleOf` hides the library's [4.1] — the
+name is not on the unhidable list — and then the call is an ordinary one and this rule
+applies again. `std::scaleOf` always reaches the library's.
+
+**Consequence for the reference.** [4] should say that a constant expression is built
+from literals, named constants, enumeration names, operators and `scaleOf`, and that it
+contains no other calls.
+
+**Implemented in.** `almc0::consts` rejects every call but `scaleOf`, naming the rule
+(`consts.rs::scale_of_is_the_one_call_that_folds`). Folding `scaleOf` of a *variable*
+needs the type graph, which is built after the constant pass — the dependency runs that
+way because array sizes and `fixed` precisions are constants — so the checker supplies
+the scale through a hook (`check.rs::scale_of_supplies_a_scale`). The scale itself comes
+from `types.rs::Types::scale_of`.
 
 ---
 
@@ -293,3 +319,237 @@ it changed. [8.5.4] now says so in its own text.
 
 **Implemented in.** The rewritten [8.5] rule 4, and [7.6]'s tap paragraph. Nothing in
 `almc0` yet; the checker work is the Phase 2 tap rules.
+
+---
+
+## A-008 — An instance import between two members breaks their group
+
+**Where.** [4.3] ("A declaration that starts with `also` joins the group of the
+declaration just before it") against [4.4] ("an instance import may stand among the
+declarations").
+
+**The gap.** [4.3] defines a group as "a declaration that does not start with `also`,
+followed by all the `also` declarations after it", and forbids `also` "after any other
+kind of declaration". [4.4] then lets an instance import stand among the declarations.
+Neither says whether such an import is *transparent* to grouping. So
+
+```
+type Tree is record kids: ref Forest; end;
+import Inst is Gen(int);
+also type Forest is record trees: ref array of ref Tree; end;
+```
+
+has two defensible readings: the import is the declaration just before `also`, which
+makes this "after any other kind of declaration" and an error; or imports are interlopers
+that grouping looks through, which makes it legal.
+
+**Decision.** It is an error. [4.3] says "the declaration just before it", and an instance
+import *is* a declaration — it declares a name, which occupies the module's namespace
+[4.1]. Reading "declaration" as "declaration of a type or a procedure" would require the
+reference to say so.
+
+**Why this direction.** It is the retractable one. Permitting it later breaks no program
+that can be written today; forbidding it later would break programs that relied on it.
+The cost is one line moved, and the diagnostic says which line.
+
+A plain `import` line is a different matter and does **not** break a group: [10] puts
+import lines before the declarations, so one cannot stand between two members.
+
+**Consequence for the reference.** [4.3] should say whether a declaration that is neither
+a type nor a procedure — an instance import in particular — may stand inside a group.
+
+**Implemented in.** `almc0::resolve::collect`, which records the instance import's kind
+rather than clearing it. Clearing it was the original behaviour and produced the wrong
+diagnostic: "`also` must follow another declaration, so it cannot come first", of a
+declaration with other declarations above it. Pinned by
+`resolve.rs::an_instance_import_between_two_members_breaks_the_group`.
+
+## A-009 — the borrow clauses are one rule, and it is about the target
+
+**Section.** [7.2], Parameters.
+
+**What it says.** "A borrow therefore cannot be the source of a move, cannot be stored in
+a field or array element, and cannot be returned; where a reference must outlive the
+call, assign it to a `tap` and store or return that."
+
+**The gap.** Three cases are listed, and they do not cover the same ground. "Stored in a
+field or array element" names two places by *shape*; "cannot be the source of a move"
+names a relation; "cannot be returned" names a statement. A local of `ref` type is in
+none of the three lists by name, yet `mine := c` with `mine` an owning local is exactly
+the escape the first clause exists to stop. Read strictly by shape, storing a borrow in
+an owning local would be legal and storing it in a field would not, which is a
+distinction nothing in the section supports.
+
+**Decision.** The three clauses state one rule: **a borrow may not reach an owning
+place.** A field or an element of `ref` type owns, which is why those two are named; a
+local of `ref` type owns no less. A `tap` target is always allowed, which is the escape
+the same sentence offers, so the test is on the kind of the *target* and never on the
+shape of the target expression. Returning is the case where the owning place is the
+caller's.
+
+**Why this direction.** The sentence gives its own reason — "a borrow reaches the
+caller's object for the duration of the call without owning it" — and that reason does
+not distinguish a field from a local. Any other reading makes the rule an enumeration of
+syntax rather than a consequence of ownership, and leaves a hole that the simplest
+possible program falls into.
+
+**What is *not* restricted.** Passing a borrow on as an argument to another `ref`
+parameter, since [7.2] says "passing an argument to it never moves". And anything reached
+*through* a borrow: `c.next` is the caller's own owning field, so moving out of it is an
+ordinary move, not an escaping borrow.
+
+**Consequence for the reference.** [7.2] should state the rule once, in terms of owning
+places, and give the three cases as examples rather than as the rule.
+
+**Implemented in.** `almc0::check::borrow_does_not_escape`, called from the assignment and
+`return` statements. Pinned by `check.rs::a_borrow_cannot_be_stored_in_a_field_or_an_element`,
+`::a_borrow_cannot_be_returned`, `::a_borrow_cannot_be_the_source_of_a_move`, and — for
+the half that must stay legal — `::a_borrow_may_become_a_tap_and_the_tap_may_escape` and
+`::a_borrow_may_be_passed_on_and_what_it_reaches_may_be_moved`.
+
+## A-010 — the parameter position is non-owning in both directions
+
+**Sections.** [7.2], Parameters; [7.6], Memory; [8.4], the step table.
+
+**What it said.** [7.2]: "A parameter is an alias for the caller's variable, so assigning
+to a parameter changes the caller's variable", and the compiler's reading of it, "a
+variable argument is an alias for the caller's variable, so its type must match exactly".
+[7.6]: "a `tap` does not own its object, so it cannot become an owner."
+
+**The gap.** Those two together refuse a `tap R` argument for a `ref R` parameter, while a
+`ref R` argument for a `tap R` parameter is accepted — the reference's own search example
+does it. The asymmetry has no basis. Both directions are non-owning at the parameter
+position, because [7.2] says in the same paragraph that **a parameter does not own**. The
+refusal is [7.6]'s, and [7.6] is about owners.
+
+This is the third time the same mistake appears: A-009 was `ref` read as owning on the way
+*out* of a procedure, [7.2]'s result clause is the same thing through the result, and this
+is it on the way *in*.
+
+It was not a theoretical gap. Together with A-009 it made the reference's own example in
+[11] "Hiding a library name" — a procedure returning one of its two `String` arguments —
+impossible to write at all: the result had to become a `tap`, and then no procedure in
+`std` would accept it, because every one of them takes `String`.
+
+**Decision.** A reference and its tap form may be given to each other's parameter, in
+either direction. `ref R` to a `tap R` parameter takes a tap; `tap R` to a `ref R`
+parameter takes a **borrow**, checked once at the call and raising `StaleTap`. Both are
+conversions, so the argument is evaluated into a temporary and the temporary is what the
+callee aliases; the temporary does not own, so nothing is released when it goes out of
+scope.
+
+**The consequence [7.2] has to admit.** "A variable argument is an alias for the caller's
+variable" is now explicitly not true of a converted argument, so assigning to such a
+parameter does not reach the caller's variable. This is not a new exception — it was
+already untrue for the `ref`-to-`tap` direction the reference itself uses — but it was
+never stated. [7.2] now says which arguments alias and which convert.
+
+**Why the parameter stays a borrow rather than a tap.** The obvious alternative was to
+make read-only parameters `tap` throughout the library and change nothing in the language.
+It is the wrong trade, and for a reason that is about cost rather than taste: a `tap`
+parameter *can* go stale mid-call, because [7.2] permits aliasing — `f(o: ref Cell, t: tap
+Cell)` given the owner and a tap to it can release through `o` and leave `t` stale. So a
+`tap` parameter must be checked at every dereference, which [8.4] charges a step for, and
+read-only work on a borrowed string would cost a step per character. Checking once at the
+call and borrowing thereafter is sound, is one step, and leaves `std`'s signatures alone.
+
+**New in [8.4].** "Converting a `tap` argument to a `ref` parameter, which checks it once
+| 1". One step, at the call, in place of one per dereference inside it.
+
+**Implemented in.** `almc0::check::argument`, which now admits both directions;
+`almc0::lower`, which emits `taken` or the new `borrow` instruction into a *borrowing*
+temporary; and `alm_core::ir::Slot::borrows`, the third state the slot map needed — a slot
+that holds a reference and owns nothing while being no procedure's parameter. Without it a
+converted argument had to be mislabelled: as a parameter it breaks the frame layout, as an
+owner it makes the release walk free the caller's object. Pinned by
+`ir::verify::tests::a_parameter_marked_as_owning_is_rejected` and by
+`tests/lowering.rs`, which lowers both examples of [11] and `guide.md` §10.
+
+## A-011 — an owning temporary is released at the end of its statement
+
+**Where.** [7.6], "Release"; [8.5.1], live size.
+
+**What the reference says.** "An object is released when its owner is overwritten, when
+an owning local goes out of scope or its frame is unwound (8.4), or when the object that
+owns it is released." Four release points, and a temporary is none of them: the reference
+never says where a call's result is held. [6] comes closest — "a record or fixed-length
+array result is read from the temporary that holds it", and "as an argument it is a
+temporary (7.2)" — but it says nothing about a temporary's lifetime, and until now
+nothing had to, because before ownership the collector answered the question.
+
+**Why it needs an answer.** `proc get(): ref Node` returns an owner. `n := get().key`
+puts that owner somewhere, and whatever holds it owns a live object. Two readings are
+available and they differ observably:
+
+- The temporary is an unnamed local, released when the frame is unwound. Then a
+  procedure with four such call sites pins up to four objects for its whole duration, and
+  a task's live size depends on **how many call sites a procedure happens to contain** —
+  a fact about the program's shape that no rule in [7.6] mentions. [8.5.1] makes live
+  size observable through `OutOfMemory`, so this is not a question of tidiness.
+- The temporary's scope is the statement, so it is released at the end of the statement
+  whose expression created it. Live size is then a property of what the text does, which
+  is what [12] settled when it listed "release at points the program text names".
+
+**The ruling.** The second. An owning temporary is released at the end of the statement
+that created it, innermost first, and a condition's temporaries are released where the
+condition is consumed rather than at the end of the `if` or `while` — otherwise a loop
+body holds the condition's object for every iteration it runs.
+
+**What it costs.** Nothing in the common case: a temporary whose value was moved into a
+variable holds `nil` by the release, and releasing `nil` frees nothing and charges
+nothing. What it buys is that `while c do n := get().key; end;` holds one object at a
+time rather than one per iteration of the surrounding procedure's lifetime.
+
+**One change to the IR this forced.** `release p` now leaves `p` `nil`, so that release
+is idempotent (`ir.md` §3.2). A short-circuit `and` leaves one branch's temporary
+unwritten, so the release at the end of the statement reaches a place that an earlier
+pass through the same block filled; without the emptying that is a double free, and
+ruling it out would need lowering to prove which paths wrote which temporary.
+
+**Implemented in.** `almc0::lower::{temp, temps_mark, release_temps}`, with the scope
+opened per leaf statement in `lower::stmt`, inside `condition`, and inside `return_stmt`
+after the result slot is allocated — the result must outlive the release of the
+expression that produced it.
+
+## A-012 — a reference names a record or a fixed-length array
+
+**Where.** [3.2], "References never point to `int`, `bool`, `char`, `byte` or `fixed`
+values", read beside `ir.md` §8.1, "a reference names a record or an array, never another
+reference".
+
+**The gap.** [3.2] names the five scalar types and stops. It does not say that a `ref` or
+a `tap` may not name *another reference*, and it does not say what happens with the other
+one-unit types either — a `mailbox`, a `task`, a `view`, a `File`.
+
+The grammar hides the gap, which is why it survived into Phase 3: `type = ... | "ref"
+ident | "tap" ident`, so `ref int` is a syntax error and there is nothing to check. But a
+*name* reaches anything:
+
+```
+type N is int;                  # `ref N` is a reference to an `int`
+type Buf is ref array of int;   # `tap Buf` is a reference to a reference
+```
+
+Both compiled. Neither can ever hold anything: `new` takes a record or an `array of T`, so
+no expression in the language yields a value of either type, and the only inhabitant is
+`nil`.
+
+**Why it is not merely useless.** §8.1's rule is what the acyclicity argument rests on —
+"a `ref` costs one unit and never reaches its referent's layout", which is what lets a
+record hold itself by reference while holding itself by value is refused. `Ref(RefArray)`
+is a reference whose referent is a reference, and the IR verifier accepted it: the match
+in `referents()` had an arm for `RefArray`/`TapArray` beside the record-and-array arm, so
+the one rule the function exists to enforce could be violated without a fault. A crafted
+artifact could therefore carry a reference chain the type rules say is impossible.
+
+**The ruling.** A `ref` or a `tap` names a record or a fixed-length array. Anything else
+— a scalar, another reference, a `mailbox`, a `task`, a `view`, an opaque type — is a
+compile error where the type is written. A type parameter is accepted inside a generic
+module, since it is opaque there [4.4] and the instance is checked separately.
+
+**What it costs.** Nothing that could be written usefully. Nothing in the corpus, the
+documents or `lib/` changed.
+
+**Implemented in.** `almc0::check::type_rules`, which every written type passes through —
+a `type` declaration, a `share`, a parameter, a result and a `var`. The verifier's
+`referents()` lost the arm that let the same shape through.
