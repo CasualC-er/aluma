@@ -269,20 +269,70 @@ impl Emitter<'_> {
                         )));
                     }
                 };
-                if types.owns_references(element) {
-                    return Err(NotYet(
-                        "a type descriptor for an array whose elements own references (abi §13 kind 2)"
-                            .to_owned(),
-                    ));
-                }
                 let bytes = element_bytes(types, element)?;
-                format!("{{ i32 0, i32 {bytes}, i32 0, i32 0, ptr null }}")
+                // [8.4] prices a `ref array of T` at `1 + n × size(T)`, so the element's
+                // unit count has to travel with the descriptor: the length is not in the
+                // type, and `alm_new` has only the length. Without it an array of
+                // three-unit records is priced as an array of words, and the compiler's
+                // charge and the runtime's live size disagree about the same object.
+                let units = types.units(element);
+                if !types.owns_references(element) {
+                    format!("{{ i32 0, i32 {bytes}, i32 {units}, i32 0, ptr null }}")
+                } else {
+                    // Kind 2 (abi §13): `members` is one row describing the element and
+                    // `count` is its words, so the release walk treats an element exactly
+                    // as it treats a field.
+                    let words = slot_words(&self.program.types, element)?;
+                    let row = self.member_row(0, element)?;
+                    let table = format!("{name}.element");
+                    self.m.global(format!(
+                        "{table} = private unnamed_addr constant [1 x {{ i32, i32, ptr }}] [{row}]"
+                    ));
+                    format!("{{ i32 2, i32 {bytes}, i32 {units}, i32 {words}, ptr {table} }}")
+                }
             }
         };
         self.m.global(format!(
             "{name} = private unnamed_addr constant {{ i32, i32, i32, i32, ptr }} {body}"
         ));
         Ok(name)
+    }
+
+    /// One row of a member table: a field, or the single element of a kind-2 array.
+    ///
+    /// Shared because the question is the same one. A member that *is* a reference is
+    /// released; one that *contains* references is walked where it lies, since its
+    /// storage belongs to the object around it; a `tap` owns nothing [7.6] and is never
+    /// released, which is kind 2 of §4 and the number a borrowing frame slot gets.
+    fn member_row(&mut self, word: u64, ty: TypeId) -> Result<String, NotYet> {
+        let types = &self.program.types;
+        let owns = types.owns_references(ty);
+        let aggregate = matches!(
+            types.get(types.underlying(ty)),
+            IrType::Record { .. } | IrType::Array { .. }
+        );
+        let tap = matches!(
+            types.get(types.underlying(ty)),
+            IrType::Tap(_) | IrType::TapArray(_)
+        );
+        let kind = if tap {
+            abi::SlotKind::Borrows
+        } else if aggregate && owns {
+            abi::SlotKind::Aggregate
+        } else if owns {
+            abi::SlotKind::Owns
+        } else {
+            abi::SlotKind::Plain
+        };
+        let described = if kind == abi::SlotKind::Plain {
+            "ptr null".to_owned()
+        } else {
+            format!("ptr {}", self.descriptor_of(ty)?)
+        };
+        Ok(format!(
+            "{{ i32, i32, ptr }} {{ i32 {word}, i32 {}, {described} }}",
+            kind as i32
+        ))
     }
 
     /// The member table of a record descriptor: one row per field (abi §13).
@@ -299,37 +349,7 @@ impl Emitter<'_> {
     ) -> Result<String, NotYet> {
         let mut rows = Vec::with_capacity(fields.len());
         for (f, word) in fields.iter().zip(offsets) {
-            let types = &self.program.types;
-            let owns = types.owns_references(f.ty);
-            let aggregate = matches!(
-                types.get(types.underlying(f.ty)),
-                IrType::Record { .. } | IrType::Array { .. }
-            );
-            // A field that is a `tap` owns nothing [7.6], so it is kind 2 and is never
-            // released — the same number a borrowing frame slot gets, for the same
-            // reason (abi §4).
-            let tap = matches!(
-                types.get(types.underlying(f.ty)),
-                IrType::Tap(_) | IrType::TapArray(_)
-            );
-            let kind = if tap {
-                abi::SlotKind::Borrows
-            } else if aggregate && owns {
-                abi::SlotKind::Aggregate
-            } else if owns {
-                abi::SlotKind::Owns
-            } else {
-                abi::SlotKind::Plain
-            };
-            let ty = if kind == abi::SlotKind::Plain {
-                "ptr null".to_owned()
-            } else {
-                format!("ptr {}", self.descriptor_of(f.ty)?)
-            };
-            rows.push(format!(
-                "{{ i32, i32, ptr }} {{ i32 {word}, i32 {}, {ty} }}",
-                kind as i32
-            ));
+            rows.push(self.member_row(*word, f.ty)?);
         }
         let name = format!("{owner}.members");
         self.m.global(format!(

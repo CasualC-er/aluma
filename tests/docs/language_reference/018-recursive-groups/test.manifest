@@ -3,6 +3,8 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = RecursiveGroups.alm
-exit = 0
+# The reference states no status for this example; three nodes is odd, so `isEven`
+# answers false and `start` returns 1.
+exit = 1
 
 [stdout] ignore

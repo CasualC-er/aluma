@@ -1,5 +1,5 @@
 program main=Deep
-options depth=10000
+options depth=2
 grace-time=5000
 grace=100
 handles=1024

@@ -37,8 +37,14 @@ fn field(text: &str, name: &str) -> Option<String> {
     })
 }
 
-/// Every corpus directory whose manifest expects the program to compile, in path order.
-fn compiling_cases(root: &Path) -> Vec<(PathBuf, String)> {
+/// Every corpus directory whose manifest expects the program to compile, in path order,
+/// with the compiler options the manifest states.
+///
+/// The options matter to the snapshot: they are a section of the artifact (ir §2) and
+/// they fold into the identity string [9.3], so a case compiled with the defaults is not
+/// the artifact anyone runs. Omitting them left every snapshot claiming the default
+/// limits, `--memory 9` cases included.
+fn compiling_cases(root: &Path) -> Vec<(PathBuf, String, Vec<String>)> {
     let mut out = Vec::new();
     let mut stack = vec![root.join("tests")];
     while let Some(dir) = stack.pop() {
@@ -60,7 +66,10 @@ fn compiling_cases(root: &Path) -> Vec<(PathBuf, String)> {
             field(&text, "mode").as_deref(),
             Some("compile-ok") | Some("run")
         ) {
-            out.push((dir.clone(), main));
+            let options = almtest::manifest::load(&dir)
+                .map(|m| m.options)
+                .unwrap_or_default();
+            out.push((dir.clone(), main, options));
         }
     }
     out.sort();
@@ -95,9 +104,10 @@ fn the_ir_of_every_corpus_program_matches_its_snapshot() {
     let mut live: Vec<String> = Vec::new();
     let mut differ: Vec<String> = Vec::new();
 
-    for (dir, main) in &cases {
+    for (dir, main, options) in &cases {
         let out = Command::new(&compiler)
             .arg("--emit-ir")
+            .args(options)
             .arg("--path")
             .arg(dir)
             .arg(dir.join(main))

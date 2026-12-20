@@ -11,7 +11,7 @@
 //! Unsafe is unavoidable: this is the code that owns the representation compiled code
 //! addresses by offset. Each block says which part of `abi.md` makes it sound.
 
-use std::alloc::{Layout, alloc, dealloc};
+use std::alloc::{Layout, alloc_zeroed, dealloc};
 use std::cell::UnsafeCell;
 #[cfg(not(test))]
 use std::io::Write;
@@ -258,7 +258,12 @@ unsafe fn shape(ty: *const TypeDesc, n: i64) -> (usize, i64) {
     let payload = if element == 1 {
         elements.div_ceil(8)
     } else {
-        elements
+        // "`ref array of T`: 1 + n × size(T)" [8.4]. The element's unit count is in the
+        // descriptor because the length is not in the type; it used to be assumed 1,
+        // which priced an array of three-unit records as an array of words and put the
+        // runtime's live size at odds with the charge the compiler had already emitted.
+        let per = i64::from(unsafe { (*ty).units }).max(1) as u64;
+        elements.saturating_mul(per)
     };
     (n as usize * element, 1 + payload as i64)
 }
@@ -410,8 +415,14 @@ pub unsafe extern "C" fn alm_new(ty: *const TypeDesc, n: i64) -> *mut u8 {
     let bytes = PREFIX + payload;
     let align = 8;
     let layout = Layout::from_size_align(bytes, align).expect("a valid layout");
+    // **Zeroed**, not merely allocated. Nothing initializes a fresh object: the compiler
+    // emits the allocation and then the program's own assignments, so an `int` field
+    // reads 0 and a `ref` field reads `nil` only because the storage came back zeroed
+    // ([7.6], abi §11). Plain `alloc` is wrong here in a way that stays hidden until the
+    // allocator reuses storage whose stale bytes are not zero -- a stale word in a `ref`
+    // field is then released as if it were an object.
     // Sound: a non-zero size, a power-of-two alignment, and the result is checked.
-    let base = unsafe { alloc(layout) };
+    let base = unsafe { alloc_zeroed(layout) };
     if base.is_null() {
         raise(alm_core::Predefined::OutOfMemory);
         return std::ptr::null_mut();
@@ -474,6 +485,27 @@ pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -
         return 0;
     }
     let mut freed = 0;
+    // An array whose elements hold references: one row describes the element, and every
+    // element is walked by it (abi §13 kind 2). The length is in the object's own prefix,
+    // which is the only place it is — the descriptor describes the type and the type does
+    // not carry it.
+    if !ty.is_null() && unsafe { (*ty).kind } == 2 {
+        let row = unsafe { (*ty).members.read() };
+        let stride = unsafe { (*ty).count }.max(1) as usize * abi::WORD as usize;
+        let length = unsafe { payload.sub(PREFIX).cast::<i64>().read() };
+        for i in 0..length.max(0) as usize {
+            let at = unsafe { payload.add(i * stride) };
+            match row.kind {
+                k if k == abi::SlotKind::Owns as i32 => {
+                    freed += unsafe { alm_release(at.cast::<*mut u8>(), row.ty) };
+                }
+                k if k == abi::SlotKind::Aggregate as i32 => {
+                    freed += unsafe { release_inline(at, row.ty) };
+                }
+                _ => {}
+            }
+        }
+    }
     // Depth first, in field order [7.6], and **before** the object itself: the fields
     // live in the storage that is about to be given back.
     if !ty.is_null() && unsafe { (*ty).kind } == 1 {
@@ -745,6 +777,70 @@ mod tests {
         assert_eq!(unsafe { alm_release(&mut head, ty) }, 0);
     }
 
+    /// A fresh object comes back zeroed, so an `int` field reads 0 and a `ref` field
+    /// reads `nil` [7.6].
+    ///
+    /// Nothing else initializes one: the compiler emits the allocation and then the
+    /// program's own assignments, so `new(Tree)` followed by `t.left := new(Tree)`
+    /// releases whatever `left` holds **before** storing, and what it holds is whatever
+    /// the allocator handed back. The reuse is deliberate (abi §11), so the storage is
+    /// a released object's, and a stale word there is released as if it were an object:
+    /// the first symptom is a misaligned dereference deep in a walk, with no hint that
+    /// the allocation was the cause.
+    ///
+    /// A batch, not one object: the system allocator decides which block to hand back,
+    /// so a single allocate-release-allocate need not reuse anything. Thirty-two of the
+    /// same shape, all released and all taken again, do -- the test asserts that it saw
+    /// reuse, so it cannot pass by never having tried.
+    #[test]
+    fn a_fresh_object_is_zeroed() {
+        let _held = alone();
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 4096;
+        const N: usize = 32;
+        const WORDS: usize = 2;
+
+        let mut first = [std::ptr::null_mut::<u8>(); N];
+        for p in &mut first {
+            *p = unsafe { alm_new(ty, 0) };
+            assert!(!p.is_null(), "the limit is generous enough");
+            // A pattern in every word, the reference field included. `0x1` is the value
+            // that turned up in practice: small enough to be mistaken for a pointer, odd
+            // enough to fault the moment a walk adds a field offset to it.
+            for w in 0..WORDS {
+                unsafe { p.add(w * abi::WORD as usize).cast::<i64>().write(1) };
+            }
+        }
+        // Kept, because `alm_release` empties the place it is given (ir §3.4) and the
+        // addresses are what tells reuse from a fresh block further along.
+        let were = first;
+        // Emptied before the release, because `tail` holds 1 and not an object: the
+        // pattern is what a later allocation must not see, not a graph to walk.
+        for p in &mut first {
+            unsafe { p.add(abi::WORD as usize).cast::<i64>().write(0) };
+            unsafe { alm_release(p, ty) };
+        }
+
+        let mut again = [std::ptr::null_mut::<u8>(); N];
+        for (i, p) in again.iter_mut().enumerate() {
+            *p = unsafe { alm_new(ty, 0) };
+            assert!(!p.is_null(), "the limit is generous enough");
+            for w in 0..WORDS {
+                let got = unsafe { p.add(w * abi::WORD as usize).cast::<i64>().read() };
+                assert_eq!(got, 0, "word {w} of fresh object {i}");
+            }
+        }
+        let reused = again.iter().filter(|p| were.contains(p)).count();
+        assert!(
+            reused > 0,
+            "at least one block came back, so zeroing was exercised"
+        );
+        for p in &mut again {
+            unsafe { alm_release(p, ty) };
+        }
+    }
+
     /// A borrowing member is never released: freeing it would free an object its owner
     /// still holds, which is the worst single mistake available here (abi §4, [7.6]).
     #[test]
@@ -874,5 +970,78 @@ mod tests {
         assert_eq!(unsafe { shape(&BYTES.0, 1) }, (1, 2));
         // A `char` is four bytes of storage and a whole unit.
         assert_eq!(unsafe { shape(&WORDS.0, 10) }, (40, 11));
+        // An element worth more than a unit: "`ref array of T`: 1 + n × size(T)" [8.4].
+        // The descriptor carries the element's units because the length is not in the
+        // type; assuming 1 priced an array of three-unit records as an array of words
+        // and put the live size at odds with the charge the compiler had emitted.
+        static RECORDS: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 24,
+            units: 3,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        assert_eq!(unsafe { shape(&RECORDS.0, 4) }, (96, 13));
+    }
+
+    /// Releasing a `ref array` whose elements own references frees every element, by the
+    /// descriptor's one-row element table (abi §13 kind 2).
+    ///
+    /// The length is read from the object's own prefix, which is the only place it is:
+    /// the descriptor describes the *type*, and the type does not carry a length. The
+    /// count is the assertion, for the reason [8.4] gives — a walk that frees the array
+    /// and not its elements both leaks and charges the program too little, and nothing
+    /// about the program's answer says so.
+    #[test]
+    fn releasing_an_array_of_owners_frees_every_element() {
+        let _held = alone();
+        // Leaked rather than `static`, because the element row names the node
+        // descriptor, which a `static` initializer cannot: a program's descriptors are
+        // immutable data `almbe` emits as globals, and this builds the same thing at
+        // run time. Leaked, not stack, so the pointers outlive the call.
+        let node: *const TypeDesc = node_descriptor();
+        let element: &'static [Member; 1] = Box::leak(Box::new([Member {
+            word: 0,
+            kind: abi::SlotKind::Owns as i32,
+            ty: node,
+        }]));
+        // `ref array of ref Node`: one word an element, one unit an element -- the
+        // objects the elements reach are counted when they are allocated, not here.
+        let array_ty: &'static TypeDesc = Box::leak(Box::new(TypeDesc {
+            kind: 2,
+            element_bytes: abi::WORD as i32,
+            units: 1,
+            count: 1,
+            members: element.as_ptr(),
+        }));
+
+        let t = task();
+        t.limit = 1024;
+        let base = t.live;
+
+        const N: i64 = 3;
+        let array = unsafe { alm_new(array_ty, N) };
+        assert!(!array.is_null(), "the limit is generous enough");
+        for i in 0..N as usize {
+            let child = unsafe { alm_new(node, 0) };
+            assert!(!child.is_null());
+            unsafe {
+                array
+                    .add(i * abi::WORD as usize)
+                    .cast::<*mut u8>()
+                    .write(child)
+            };
+        }
+        assert_eq!(
+            task().live,
+            base + 4 + 9,
+            "the array is 1 + 3 units, each node 3"
+        );
+
+        let mut place = array;
+        let freed = unsafe { alm_release(&mut place, array_ty) };
+        assert_eq!(freed, 4, "the array and the three it reaches");
+        assert_eq!(task().live, base, "the live size is back where it started");
+        assert!(place.is_null(), "release empties its place (ir §3.4)");
     }
 }

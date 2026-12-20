@@ -372,6 +372,7 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the deferred calls run in reverse order of recording, on every exit, before the owners are released [5.1] | `tests/conformance/run-defer` | tested |
 | a variable argument of a deferred call is bound by reference, so the call sees its value when it runs [5.1] | `tests/conformance/run-defer` | tested |
 | a `defer` that was never reached records nothing and runs nothing [5.1] | `tests/conformance/run-defer` | tested |
+| a case's `options` are part of its artifact, so the IR snapshot is taken with them, not with the defaults (ir §2, [9.3]) | `almc0 golden::the_ir_of_every_corpus_program_matches_its_snapshot` | tested |
 | the exception numbering is predefined-then-declared, in module and declaration order (§6.1) | `abi::tests::exception_ids_are_the_predefined_table_then_the_declared_ones_in_order` | tested |
 | `div` and `mod` are Euclidean, with `DivideByZero` checked first [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
 | the smallest `int` divided by `_1` raises `Overflow`; `mod` there is 0, not an overflow [7.3] | — | todo |
@@ -399,8 +400,11 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a release frees the object, moves its generation on and uncounts its units [7.6] | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | partial (the generation needs `StaleTap`) |
 | releasing a record frees what it owns, depth first and in field order, and answers how many [7.6], [8.4] | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
 | a borrowing member is never released: freeing it would free an object its owner still holds [7.2, 7.6] | `almrt::tests::a_borrowing_member_is_not_released` | tested |
+| a fresh object's payload comes back zeroed, so an `int` field reads 0 and a `ref` field reads `nil` [7.6] (abi §11) | `almrt::tests::a_fresh_object_is_zeroed`, `tests/conformance/run-array-of-refs` | tested |
+| releasing a `ref array` whose elements own references walks every element by the one-row element table, in index order [7.6] (abi §13 kind 2) | `almrt::tests::releasing_an_array_of_owners_frees_every_element`, `tests/conformance/run-array-of-refs` | tested |
 | `release` empties its place and releasing `nil` frees nothing, so release is idempotent (ir §3.4) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
 | an object's payload in bytes and its size in units are different questions; a `byte` is an eighth of a unit [8.4] | `almrt::tests::an_arrays_shape_follows_the_unit_table` | tested |
+| an array's `units` in its descriptor is the units of **one** element, so `1 + n × size(T)` prices an array of records as records [8.4] (§13) | `almrt::tests::an_arrays_shape_follows_the_unit_table`, `tests/conformance/run-array-of-refs` | tested |
 | a record's size is a property of its type, so the descriptor carries it and the length at the call site is 0 (§13) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
 | a `tap` does not keep its object alive, and reaching through it after the release raises `StaleTap` [7.6] | `tests/conformance/run-stale-tap`, `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on` | tested |
 | a released handle is reused, so the generation is what separates its occupants (§11) | `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on`, `tests/conformance/run-stale-tap` | tested |

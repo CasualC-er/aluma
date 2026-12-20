@@ -1,0 +1,44 @@
+# An array whose elements own references: abi §13's kind 2.
+
+type Tree is record
+  value: int;
+  left: ref Tree;
+end;
+
+proc start(): int
+  var trees: ref array of ref Tree;
+  var i: int;
+  var total: int;
+begin
+  trees := new(array of ref Tree, 4);
+  i := 0;
+  while i < len(trees) do
+    trees[i] := new(Tree);
+    trees[i].value := i + 1;
+    trees[i].left := new(Tree);
+    trees[i].left.value := 10;
+    i := i + 1;
+  end;
+
+  total := 0;
+  i := 0;
+  while i < len(trees) do
+    total := total + trees[i].value + trees[i].left.value;
+    i := i + 1;
+  end;
+  writeLine(intStr(total));
+
+  # Overwriting the owner releases the array, every element and what each element owns,
+  # depth first and in index order [7.6]. Nine objects: the array, four trees, four
+  # children. With a limit this tight, missing any of them is `OutOfMemory` below.
+  trees := nil;
+  trees := new(array of ref Tree, 4);
+  i := 0;
+  while i < len(trees) do
+    trees[i] := new(Tree);
+    trees[i].left := new(Tree);
+    i := i + 1;
+  end;
+  writeLine(intStr(len(trees)));
+  return total;
+end;

@@ -88,6 +88,15 @@ struct Outcome {
 
 /// Compile, link and run one case. `Err` is "not buildable yet", not a failure.
 fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, Trouble> {
+    build_and_run_at(m, work, "-O0")
+}
+
+/// The same, at a named optimisation level.
+///
+/// The level is the backend's only argument that is not a path: ADR-013.2 requires the
+/// two pipelines to agree on every corpus program, so the harness that checks it builds
+/// each one twice through exactly this function.
+fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<Outcome, Trouble> {
     let artifact = work.join("program.almir");
     // `CARGO_BIN_EXE_*` exists only for the crate that declares the binary, so `almc0`
     // is found beside `almbe` instead. Same directory, same profile.
@@ -109,6 +118,7 @@ fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, Trouble>
     let runtime = runtime_archive();
     let out = Command::new(env!("CARGO_BIN_EXE_almbe"))
         .arg(&artifact)
+        .arg(level)
         .arg("-o")
         .arg(&binary)
         .arg("--runtime")
@@ -236,10 +246,11 @@ fn every_program_that_builds_gives_the_answer_its_manifest_states() {
             Err(Trouble::Failed(why)) => wrong.push(format!("{shown}: {why}")),
             Ok(got) => {
                 ran += 1;
-                if got.status != m.exit {
+                if m.exit.is_some_and(|want| got.status != want) {
                     wrong.push(format!(
                         "{shown}: exit {} where the manifest says {}",
-                        got.status, m.exit
+                        got.status,
+                        m.exit.unwrap_or_default()
                     ));
                 }
                 if !m.stdout.matches(&got.stdout) {
@@ -272,4 +283,87 @@ fn every_program_that_builds_gives_the_answer_its_manifest_states() {
     }
     assert!(wrong.is_empty(), "wrong answers:\n  {}", wrong.join("\n  "));
     assert!(ran > 0, "nothing ran at all");
+}
+
+/// ADR-013.2: `-O0` and `-O2` must give the same answer, byte for byte.
+///
+/// This is what checks abi §8's attribute list. Every rule there is a way to make an
+/// observable behaviour disappear — a hoisted step counter charges once instead of "each
+/// time" [8.4], a sunk frame store releases the wrong graph, a hoisted site update names
+/// the wrong expression in a report — and every one of them shows up here and almost
+/// nowhere else, because at `-O0` nothing moves.
+///
+/// Expecting *identical* output rather than merely two passing runs is what [8.7.2]
+/// permits: the language is deterministic given the same outside events. Nothing in the
+/// corpus yet draws on time or randomness; when something does it will need `--seed` and
+/// a replay log, or to be left out of this harness by name.
+#[test]
+fn the_two_optimisation_levels_give_the_same_answer() {
+    let root = repo_root();
+    let cases = running_cases(&root);
+    assert!(!cases.is_empty(), "no `mode = run` cases found");
+    let work = std::env::temp_dir().join(format!("almbe-diff-{}", std::process::id()));
+    std::fs::create_dir_all(&work).expect("a scratch directory");
+
+    let mut compared = 0;
+    let mut differ: Vec<String> = Vec::new();
+    for dir in &cases {
+        let shown = dir
+            .strip_prefix(root.join("tests"))
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .into_owned();
+        let Ok(m) = almtest::manifest::load(dir) else {
+            // Reported by the gate above; not this harness's business.
+            continue;
+        };
+        let mut answers = Vec::new();
+        for level in ["-O0", "-O2"] {
+            let case = work.join(format!("{}{level}", shown.replace(['/', '\\'], "__")));
+            std::fs::create_dir_all(&case).expect("a case directory");
+            match build_and_run_at(&m, &case, level) {
+                Ok(got) => answers.push(got),
+                // A case neither level can build is the other gate's pending list. One
+                // that *one* level cannot build is a difference of its own.
+                Err(Trouble::Pending(_)) => break,
+                Err(Trouble::Failed(why)) => {
+                    differ.push(format!("{shown}: at {level}, {why}"));
+                    break;
+                }
+            }
+        }
+        let [zero, two] = answers.as_slice() else {
+            continue;
+        };
+        compared += 1;
+        if zero.status != two.status {
+            differ.push(format!(
+                "{shown}: exit {} at -O0, {} at -O2",
+                zero.status, two.status
+            ));
+        }
+        if zero.stdout != two.stdout {
+            differ.push(format!(
+                "{shown}: stdout {:?} at -O0, {:?} at -O2",
+                zero.stdout, two.stdout
+            ));
+        }
+        if zero.stderr != two.stderr {
+            differ.push(format!(
+                "{shown}: stderr {:?} at -O0, {:?} at -O2",
+                zero.stderr, two.stderr
+            ));
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    eprintln!(
+        "differential: {compared} programs compared at -O0 and -O2, {} differ",
+        differ.len()
+    );
+    assert!(
+        differ.is_empty(),
+        "the two pipelines disagree:\n  {}",
+        differ.join("\n  ")
+    );
+    assert!(compared > 0, "nothing was compared at all");
 }

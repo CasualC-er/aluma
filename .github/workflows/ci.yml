@@ -44,10 +44,23 @@ jobs:
         run: |
           wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/trusted.gpg.d/apt.llvm.org.asc
           sudo add-apt-repository -y "deb http://apt.llvm.org/noble/ llvm-toolchain-noble-${{ matrix.llvm }} main"
-          sudo apt-get install -y clang-${{ matrix.llvm }} lld-${{ matrix.llvm }}
+          sudo apt-get install -y clang-${{ matrix.llvm }} lld-${{ matrix.llvm }} llvm-${{ matrix.llvm }}
+      - uses: Swatinem/rust-cache@v2
       - run: clang-${{ matrix.llvm }} --version
-      # Phase 3b: build the toolchain, compile the corpus, and run the `-O0` vs `-O2`
-      # differential (ADR-013.2) over the programs with no outside events.
+      # `almbe` finds the assembler through `--cc`, so the matrix is honoured by naming
+      # this version's clang rather than by whatever `cc` happens to be.
+      - name: Point the backend and the assembler at this version
+        run: |
+          echo "ALM_CC=clang-${{ matrix.llvm }}" >> "$GITHUB_ENV"
+          echo "ALM_LLVM_AS=llvm-as-${{ matrix.llvm }}" >> "$GITHUB_ENV"
+      # The emission gate on this version: textual `.ll` is version-sensitive at the
+      # edges, and `llvm-as` is the grammar (ADR-001).
+      - run: cargo test -p almbe --test emit -- --nocapture
+      # The whole corpus compiled, linked and run on this version, and then the `-O0` vs
+      # `-O2` differential (ADR-013.2). The differential is what checks abi §8's attribute
+      # list: every rule there is a way to make an observable behaviour disappear, and at
+      # `-O0` nothing moves, so the two levels disagreeing is how it shows.
+      - run: cargo test -p almbe --test run -- --nocapture
 
   # The conformance suite is the primary check (ADR-013.4), so its state is reported on
   # every run even while most of it is `pending`: a pending count that stops falling is

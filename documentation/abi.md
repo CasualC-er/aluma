@@ -249,7 +249,7 @@ the amendment exists to preserve.
 | `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
 | `alm_charge` | `(i64 steps) -> i32` | subtract and test; a **status** [8.4] |
 | `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
-| `alm_new` | `(ptr type, i64 n) -> ptr` | allocate; `n` is the length, 0 for a record |
+| `alm_new` | `(ptr type, i64 n) -> ptr` | allocate, payload zeroed; `n` is the length, 0 for a record |
 | `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
 | `alm_raise` | `(i32 exception, ptr module, ptr name) -> void` | capture the record, set in flight |
 | `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
@@ -407,6 +407,16 @@ prefix followed by its payload, and a `ref` or a `tap` resolves to the **payload
   only in the table, so that *taking* a tap from a `ref` is one load: a `ref` is a bare
   payload pointer and has no other way to name its object.
 
+**The payload comes back zeroed.** `alm_new` zeroes it, and nothing else initializes an
+object: the compiler emits the allocation and then whatever the program assigns, so an
+`int` field reads 0 and a `ref` field reads `nil` [7.6] only because the storage arrived
+that way. This is not a courtesy. An assignment into an owning field releases what the
+field held *before* storing (ir §3.4), so the very first `t.left := new(Tree)` after
+`t := new(Tree)` hands `alm_release` whatever word was in `left` — and because reuse is
+deliberate here, that word is a released object's. A stale non-zero word is then walked
+as an object. The symptom is a fault deep inside a release, naming neither the
+allocation nor the assignment; `almrt`'s `a_fresh_object_is_zeroed` is what holds this.
+
 The task's **object table** holds what must outlive the object:
 
 ```
@@ -561,15 +571,23 @@ descriptor** per type that reaches either:
 |---|---|
 | 0 | holds no references — releasing it is freeing the object and nothing else |
 | 1 | a record — `members` is `count` × `{ i32 word, i32 slot_kind, ptr type }` |
-| 2 | a `ref array` whose elements hold references — `members` is the element's descriptor, `count` its words |
+| 2 | a `ref array` whose elements hold references — `members` is a **one-row** member table describing one element, and `count` is the element's words |
 
 - **`element_bytes`** is the size of one element of a `ref array`, and 0 for a record.
   It is here because `alm_new` is given a *length* and has to turn it into bytes, and the
   length is the only thing the call site knows.
-- **`units`** is what [8.4] prices the whole object at, for a record, where it is a
-  constant. For an array it is 0, meaning "one for the header plus one per element" —
-  except for `byte`, which [8.4] counts as an eighth of a unit and which is exactly the
-  case `element_bytes == 1` identifies.
+- **`units`** is what [8.4] prices the object at: for a record, the whole of it, which is
+  a constant of the type. For an array it is the units of **one element**, because the
+  length is not in the type — [8.4] prices a `ref array of T` at `1 + n × size(T)`, and an
+  array of three-unit records is not an array of words. `byte` is the exception [8.4]
+  states separately, `1 + ⌈n / 8⌉`, and `element_bytes == 1` is exactly that case [7.3].
+
+A kind-2 element is described the way a record's field is, with §4's `slot_kind`, and for
+the same reason: an element that *is* a reference is released and an element that
+*contains* one is walked in place, which is the same distinction a field draws. One row
+rather than a descriptor pointer alone, because a pointer alone cannot tell the two apart —
+an element of type `ref Node` and an inline `Node` element would both carry `Node`'s
+descriptor.
 
 `slot_kind` is §4's, so a field holding a borrow or a tap is kind 2 there and is **never**
 released, exactly as for a frame slot. One numbering for both because the mistake is the

@@ -111,8 +111,11 @@ pub struct Manifest {
     /// Text fed to the program's standard input. `readLine()` returns `nil` once it is
     /// exhausted [9.2], so an absent `[stdin]` section means "end of input at once".
     pub stdin: String,
-    /// Expected process exit status, for `mode = run`.
-    pub exit: i32,
+    /// Expected process exit status, for `mode = run`. `None` is `exit = any`: the
+    /// status is not checked, because the document the case came from states none.
+    /// A default of 0 would have the case assert something no document claims, which
+    /// is how four extracted manifests came to pin a status their programs do not have.
+    pub exit: Option<i32>,
     pub stdout: Expect,
     pub stderr: Expect,
     /// Expected whole diagnostic text, for `mode = compile-error`.
@@ -306,14 +309,15 @@ impl Manifest {
             keys.get(k).map(|(_, v)| split_args(v)).unwrap_or_default()
         };
         let exit = match keys.get("exit") {
-            Some((line, v)) => v.parse().map_err(|_| ParseError::BadValue {
+            Some((_, v)) if v == "any" => None,
+            Some((line, v)) => Some(v.parse().map_err(|_| ParseError::BadValue {
                 line: *line,
                 key: "exit",
                 value: v.clone(),
-            })?,
+            })?),
             // A `run` test with no `exit` expects success; a compile-error test does
             // not run at all, and the compiler's own status is checked instead.
-            None => 0,
+            None => Some(0),
         };
         // Input is given, not matched, so the body is taken as written. `[stdin]` ends
         // with a newline unless written `[stdin] exact` without a trailing blank line,
@@ -641,7 +645,7 @@ mod tests {
         assert_eq!(m.mode, Mode::Run);
         assert_eq!(m.main, "Main.alm");
         assert_eq!(m.options, ["--steps", "10", "--strict-steps"]);
-        assert_eq!(m.exit, 0);
+        assert_eq!(m.exit, Some(0));
         assert_eq!(m.stdout, Expect::Exact("Hello, world!".to_owned()));
         // An absent section means empty, not unchecked.
         assert_eq!(m.stderr, Expect::Exact(String::new()));
@@ -672,7 +676,7 @@ mod tests {
             "uncaught Overflow in Stats::sum (task 1)\n  evaluating: total + x\n  \
              called from: App::start"
         );
-        assert_eq!(m.exit, 1);
+        assert_eq!(m.exit, Some(1));
     }
 
     #[test]

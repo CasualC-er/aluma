@@ -9,8 +9,8 @@ memory=16777216
 seed=os
 shared-memory=268435456
 socket-buffer=65536
-steps=1000000
-strict-steps=false
+steps=60
+strict-steps=true
 tasks=4096
 total-memory=1073741824
 

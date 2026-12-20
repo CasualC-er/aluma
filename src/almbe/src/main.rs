@@ -17,7 +17,10 @@ fn main() -> ExitCode {
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
     let mut runtime: Option<PathBuf> = None;
-    let mut cc = "clang".to_owned();
+    // `ALM_CC` so that a build can be pinned to one clang without every caller passing
+    // `--cc`: the CI matrix tests two LLVM versions (ADR-001), and the gates invoke
+    // `almbe` themselves. An explicit `--cc` still wins.
+    let mut cc = std::env::var("ALM_CC").unwrap_or_else(|_| "clang".to_owned());
     let mut opt = "0".to_owned();
     let mut emit_ll = false;
 

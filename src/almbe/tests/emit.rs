@@ -19,6 +19,20 @@ fn repo_root() -> PathBuf {
 }
 
 fn llvm_as() -> Option<PathBuf> {
+    // `ALM_LLVM_AS` first, so a build pinned to one LLVM version assembles against that
+    // version's grammar and not against whatever else is installed. The CI matrix sets
+    // it; locally it is unset and the search below finds what there is.
+    if let Ok(pinned) = std::env::var("ALM_LLVM_AS") {
+        let works = Command::new(&pinned)
+            .arg("--version")
+            .output()
+            .is_ok_and(|out| out.status.success());
+        // Pinned and absent is an error, not a reason to look elsewhere: falling back
+        // would assemble against a version nobody asked for and report success, which is
+        // exactly the "the pinning broke" case this is here to catch.
+        assert!(works, "ALM_LLVM_AS names `{pinned}`, which will not run");
+        return Some(PathBuf::from(pinned));
+    }
     for name in ["llvm-as", "llvm-as-22", "llvm-as-21"] {
         if let Ok(out) = Command::new(name).arg("--version").output()
             && out.status.success()
@@ -284,4 +298,59 @@ fn every_program_almbe_emits_assembles() {
         rejected.join("\n  ")
     );
     assert!(emitted > 0, "almbe emitted nothing at all");
+}
+
+/// abi §8's prohibitions, checked where they can be checked: on the text.
+///
+/// The `-O0`-vs-`-O2` differential is what *proves* this list matters — it catches a
+/// hoisted charge or a sunk store wherever it comes from — but it cannot say which
+/// attribute did it, and it only fires once the program in question runs. A forbidden
+/// word in the emitted text is a defect whether or not a corpus program happens to
+/// expose it, so it is named here as well.
+///
+/// The words are prohibitions, not a grammar: `nounwind` is required and correct
+/// ("nothing unwinds in this design"), and nothing here objects to it.
+#[test]
+fn nothing_emitted_carries_an_attribute_section_eight_forbids() {
+    let root = repo_root();
+    let cases = compiling_cases(&root);
+    assert!(!cases.is_empty(), "no compiling cases found");
+    // `memory(none)` and `memory(read)` are how current LLVM spells `readnone` and
+    // `readonly`; both spellings are refused, since `almbe` writes the text by hand and
+    // could use either.
+    const FORBIDDEN: [&str; 6] = [
+        "readnone",
+        "readonly",
+        "willreturn",
+        "speculatable",
+        "memory(none)",
+        "memory(read)",
+    ];
+    let mut checked = 0;
+    let mut found: Vec<String> = Vec::new();
+    for (dir, main) in &cases {
+        let Ok(text) = emit_case(dir, main) else {
+            continue;
+        };
+        checked += 1;
+        let shown = dir
+            .strip_prefix(root.join("tests"))
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .into_owned();
+        for (n, line) in text.lines().enumerate() {
+            for word in FORBIDDEN {
+                if line.contains(word) {
+                    found.push(format!("{shown}:{}: `{word}` in `{}`", n + 1, line.trim()));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "abi §8 forbids these on anything that can raise, release or yield:\n  {}",
+        found.join("\n  ")
+    );
+    assert!(checked > 0, "nothing was checked at all");
+    eprintln!("attributes: {checked} programs carry none of {FORBIDDEN:?}");
 }
