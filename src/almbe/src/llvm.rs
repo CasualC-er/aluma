@@ -55,6 +55,7 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
         }
     }
     e.options();
+    e.exceptions();
 
     for module in &p.modules {
         for proc in &module.procedures {
@@ -115,6 +116,8 @@ impl Emitter<'_> {
             (abi::sym::RELEASE, "i64 @alm_release(ptr, ptr)"),
             (abi::sym::RAISE, "void @alm_raise(i32, ptr, ptr)"),
             (abi::sym::REPORT, "void @alm_report()"),
+            (abi::sym::TAP, "i64 @alm_tap(ptr)"),
+            (abi::sym::DEREF, "ptr @alm_deref(i64)"),
         ] {
             debug_assert!(abi::sym::ALL.contains(&sym));
             self.m.global(format!("declare {sig} nounwind"));
@@ -164,10 +167,12 @@ impl Emitter<'_> {
             // A decimal is heap-allocated and unbounded in precision [7.4], so a slot
             // holds a pointer to it (abi §3.1).
             IrType::Fixed { .. } => "ptr".to_owned(),
+            // A tap is one word, `(handle << 32) | generation`, and not a pointer: the
+            // generation has to outlive the object, so it is in the table and the tap
+            // names a table entry rather than storage (abi §11).
+            IrType::Tap(_) | IrType::TapArray(_) => "i64".to_owned(),
             IrType::Ref(_)
-            | IrType::Tap(_)
             | IrType::RefArray(_)
-            | IrType::TapArray(_)
             | IrType::Task
             | IrType::File
             | IrType::Listener
@@ -374,6 +379,47 @@ impl Emitter<'_> {
         self.m.global("");
     }
 
+    /// The declared exceptions' qualified names, for the report (abi §6.1).
+    ///
+    /// [7.5] writes a declared exception with its module name and a predefined one
+    /// without, so the names have to reach run time; the handler comparison needs only
+    /// the id. Indexed from the first declared id, because the predefined names are
+    /// [7.5]'s own table and the runtime already holds it.
+    fn exceptions(&mut self) {
+        let names: Vec<String> = self
+            .program
+            .modules
+            .iter()
+            .flat_map(|m| m.exceptions.iter().map(|e| format!("{}::{e}", m.name)))
+            .collect();
+        self.m.global(format!(
+            "@{} = constant i64 {}",
+            abi::sym::EXCEPTION_COUNT,
+            names.len()
+        ));
+        // Always emitted, empty array and all: `almrt` declares the symbol
+        // unconditionally, and a program that happens to declare no exceptions would
+        // otherwise fail to link.
+        if names.is_empty() {
+            self.m.global(format!(
+                "@{} = constant [0 x ptr] zeroinitializer",
+                abi::sym::EXCEPTIONS
+            ));
+        } else {
+            let refs: Vec<String> = names
+                .iter()
+                .map(|n| format!("ptr {}", self.string(n)))
+                .collect();
+            self.m.global(format!(
+                "@{} = constant [{} x ptr] [{}]",
+                abi::sym::EXCEPTIONS,
+                refs.len(),
+                refs.join(", ")
+            ));
+        }
+        self.m.global("");
+    }
+
     /// `alm_start`, the one symbol that goes the other way (abi §10).
     ///
     /// [9.1] gives `start` four forms and the mangled name carries the *module*, which
@@ -443,6 +489,20 @@ impl Emitter<'_> {
     }
 }
 
+/// One `defer` record's storage in a frame (ir §3.7).
+struct DeferSite {
+    /// Zero until the `defer` statement runs. Records are built in program order and run
+    /// in reverse, and a `defer` inside an `if` may never be reached at all.
+    recorded: Reg,
+    /// `[argc x ptr]`: the places [5.1]'s two rules resolved to — a variable argument is
+    /// the place it names, anything else a temporary written at the `deferrec`. Pointers,
+    /// because a computed place has no name of its own that outlives the statement.
+    args: Reg,
+    module: String,
+    name: String,
+    argc: usize,
+}
+
 /// One procedure's emission.
 ///
 /// The frame is a single `alloca` (abi §3): the release walk and the report chain both
@@ -479,6 +539,19 @@ struct Function<'p, 'e, 'a> {
     /// Whether anything branched to the shared exception exit, so it is emitted only
     /// when a procedure can actually fail.
     unwinds: bool,
+    /// One entry per `defer` statement, in recording order (ir §3.7).
+    ///
+    /// The count is a property of the text — `defer` cannot appear in a `while` — so the
+    /// storage is allocated in the entry block and the exit paths are straight-line code
+    /// over a known list, with no loop and no closure.
+    defers: Vec<DeferSite>,
+    /// The status the frame will leave with, while the deferred calls are running.
+    ///
+    /// [5.1] lets a deferred call *replace* the exception on its way out, so the status
+    /// is not known until the last record has run. An `alloca` rather than SSA values,
+    /// because the exit path is emitted as straight-line text and each record writes it
+    /// conditionally.
+    exit_status: Option<Reg>,
 }
 
 impl<'p, 'a> Function<'p, '_, 'a> {
@@ -587,6 +660,8 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             regions,
             here: Vec::new(),
             unwinds: false,
+            defers: Vec::new(),
+            exit_status: None,
         };
         f.body()
     }
@@ -625,6 +700,43 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         self.e
             .m
             .line(format!("{} = call ptr @{}()", self.task, abi::sym::TASK));
+        // The `defer` records (ir §3.7), allocated here because `defer` cannot appear
+        // in a `while`: the count is a property of the text, so the exit paths are
+        // straight-line code over a list known before a block is walked.
+        let records: Vec<(String, String, usize)> = self
+            .proc
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instrs)
+            .filter_map(|i| match i {
+                Instr::DeferRec {
+                    module, name, args, ..
+                } => Some((module.clone(), name.clone(), args.len())),
+                _ => None,
+            })
+            .collect();
+        if !records.is_empty() {
+            let status = self.e.m.reg();
+            self.e.m.line(format!("{status} = alloca i32, align 4"));
+            self.exit_status = Some(status);
+        }
+        for (module, name, argc) in records {
+            let recorded = self.e.m.reg();
+            self.e.m.line(format!("{recorded} = alloca i8, align 1"));
+            self.e.m.line(format!("store i8 0, ptr {recorded}"));
+            let args = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{args} = alloca [{} x ptr], align 8", argc.max(1)));
+            self.defers.push(DeferSite {
+                recorded,
+                args,
+                module,
+                name,
+                argc,
+            });
+        }
+
         let desc = self.descriptor()?;
         let prev_field = self.e.m.reg();
         self.e.m.line(format!(
@@ -668,8 +780,11 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         for block in &self.proc.blocks {
             self.e.m.flush_left(format!("{}:", self.label(block.label)));
             self.here = self.regions.open_at(block.label).to_vec();
-            for instr in &block.instrs {
-                self.instr(instr)?;
+            for (k, instr) in block.instrs.iter().enumerate() {
+                // The next instruction, for the one charge that needs it: ir §3.8 puts
+                // the element type of a computed-length allocation on the `newarray`
+                // the charge pays for, and requires the two adjacent.
+                self.instr(instr, block.instrs.get(k + 1))?;
                 match instr {
                     Instr::TryEnter { region } => self.here.push(*region),
                     Instr::TryLeave { .. } => {
@@ -682,6 +797,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         self.dispatches()?;
         if self.unwinds {
             self.e.m.flush_left("unwind:");
+            self.run_defers(abi::status::RAISED)?;
             self.release_owners(None)?;
             self.leave(abi::status::RAISED)?;
         }
@@ -807,7 +923,7 @@ fn element_bytes(types: &ir::Types, element: TypeId) -> Result<u64, NotYet> {
 }
 
 impl Function<'_, '_, '_> {
-    fn instr(&mut self, i: &Instr) -> Result<(), NotYet> {
+    fn instr(&mut self, i: &Instr, next: Option<&Instr>) -> Result<(), NotYet> {
         match i {
             // -- §3.2 Constants and data movement --------------------------
             Instr::Load { dst, constant } => {
@@ -838,9 +954,56 @@ impl Function<'_, '_, '_> {
                 self.store(*src, &ty, "null")
             }
             Instr::Taken { dst, src } => {
-                // Taking a tap of a reference: the same word, and the source keeps it.
+                // Not a copy where the source is a `ref`: a tap is
+                // `(handle << 32) | generation` and a `ref` is a pointer (abi §11).
+                // Where the source is already a tap it *is* a copy — the same object and
+                // the same generation — and converting again would be a dereference, so
+                // a tap of a released object would raise here instead of at the reach.
                 let (v, ty) = self.load(*src)?;
-                self.store(*dst, &ty, &v.to_string())
+                if ty == "i64" {
+                    return self.store(*dst, "i64", &v.to_string());
+                }
+                let word = self.e.m.reg();
+                self.e
+                    .m
+                    .line(format!("{word} = call i64 @{}(ptr {v})", abi::sym::TAP));
+                self.store(*dst, "i64", &word.to_string())
+            }
+            Instr::Borrow { dst, src, site } => {
+                // The one place a `StaleTap` is raised without a dereference: A-010
+                // makes the parameter position non-owning in both directions, so a `tap`
+                // argument is checked once here and the callee dereferences a borrow for
+                // free. Charged as a conversion, not as a reach [8.4].
+                self.charge("1", steps::Event::TapConvert)?;
+                let (v, _) = self.load(*src)?;
+                self.store_site(*site);
+                let object = self.e.m.reg();
+                self.e
+                    .m
+                    .line(format!("{object} = call ptr @{}(i64 {v})", abi::sym::DEREF));
+                // A `nil` tap borrows as `nil` and raises nothing: [7.6] makes every
+                // reference nullable, and the callee's own dereference is where a `nil`
+                // is caught. `alm_deref` answers null for both, so the two are told apart
+                // by whether it raised.
+                let empty = self.e.m.reg();
+                let failed = self.e.m.reg();
+                let held = self.e.m.reg();
+                let raised = self.e.m.reg();
+                self.e.m.line(format!("{empty} = icmp eq i64 {v}, 0"));
+                self.e
+                    .m
+                    .line(format!("{failed} = icmp eq ptr {object}, null"));
+                self.e.m.line(format!("{held} = xor i1 {empty}, true"));
+                self.e.m.line(format!("{raised} = and i1 {failed}, {held}"));
+                let good = self.e.m.reg();
+                self.e.m.line(format!(
+                    "br i1 {raised}, label %w{}, label %w{}",
+                    raised.0, good.0
+                ));
+                self.e.m.flush_left(format!("w{}:", raised.0));
+                self.fail_to()?;
+                self.e.m.flush_left(format!("w{}:", good.0));
+                self.store(*dst, "ptr", &object.to_string())
             }
             Instr::Nil { dst } => {
                 let ty = self.place_ty(*dst)?;
@@ -883,10 +1046,10 @@ impl Function<'_, '_, '_> {
             }
             Instr::Same { dst, left, right } => {
                 // `~` is reference identity [7.1]: the pointers, not what they point at.
-                let (l, _) = self.load(*left)?;
+                let (l, ty) = self.load(*left)?;
                 let (r, _) = self.load(*right)?;
                 let out = self.e.m.reg();
-                self.e.m.line(format!("{out} = icmp eq ptr {l}, {r}"));
+                self.e.m.line(format!("{out} = icmp eq {ty} {l}, {r}"));
                 self.store(*dst, "i1", &out.to_string())
             }
             Instr::Not { dst, src } => {
@@ -894,6 +1057,27 @@ impl Function<'_, '_, '_> {
                 let out = self.e.m.reg();
                 self.e.m.line(format!("{out} = xor i1 {v}, true"));
                 self.store(*dst, "i1", &out.to_string())
+            }
+
+            // [7.3]: "the operation is carried out on `int` values, and assigning the
+            // result to a `byte` raises `Overflow` outside 0 to 255". The check is at the
+            // write, so one expression narrows once however many operations built it.
+            Instr::ByteCheck { place, site } => {
+                let (v, ty) = self.load(*place)?;
+                let low = self.e.m.reg();
+                let high = self.e.m.reg();
+                let ok = self.e.m.reg();
+                self.e.m.line(format!("{low} = icmp sge {ty} {v}, 0"));
+                self.e.m.line(format!("{high} = icmp sle {ty} {v}, 255"));
+                self.e.m.line(format!("{ok} = and i1 {low}, {high}"));
+                let good = self.e.m.reg();
+                self.e
+                    .m
+                    .line(format!("br i1 {ok}, label %b{}, label %b{}", good.0, ok.0));
+                self.e.m.flush_left(format!("b{}:", ok.0));
+                self.raise_predefined(alm_core::Predefined::Overflow, *site)?;
+                self.e.m.flush_left(format!("b{}:", good.0));
+                Ok(())
             }
 
             // -- §3.5 Control ----------------------------------------------
@@ -926,6 +1110,13 @@ impl Function<'_, '_, '_> {
                 through,
                 site,
             } => self.field(*dst, *base, *index, *through, *site),
+            Instr::Elem {
+                dst,
+                base,
+                index,
+                through,
+                site,
+            } => self.elem(*dst, *base, *index, *through, *site),
 
             // -- §3.4 Allocation ------------------------------------------
             Instr::New { dst, ty, site } => {
@@ -936,6 +1127,29 @@ impl Function<'_, '_, '_> {
                 // property of the type and not of the call site (abi §13).
                 self.e.m.line(format!(
                     "{object} = call ptr @{}(ptr {descriptor}, i64 0)",
+                    abi::sym::NEW
+                ));
+                self.allocated(object, *dst)
+            }
+            Instr::NewArray {
+                dst,
+                element,
+                length,
+                site,
+            } => {
+                let ty = self.slot_or_place_type(*dst)?;
+                let descriptor = self.e.descriptor_of(ty)?;
+                let _ = element;
+                let (n, _) = self.load(*length)?;
+                self.store_site(*site);
+                let object = self.e.m.reg();
+                // The length goes to the runtime, not a byte size: [8.4] prices an array
+                // by its elements and `byte` at an eighth of a unit each, so only the
+                // descriptor and the length together give either number (abi §13).
+                // A negative length raises `NegativeSize` there, for the same reason
+                // `OutOfMemory` does — both answer null and neither has a status.
+                self.e.m.line(format!(
+                    "{object} = call ptr @{}(ptr {descriptor}, i64 {n})",
                     abi::sym::NEW
                 ));
                 self.allocated(object, *dst)
@@ -1027,6 +1241,38 @@ impl Function<'_, '_, '_> {
             Instr::Reraise => self.fail_to(),
             Instr::Ret { value } => self.ret(*value),
 
+            // -- §3.7 Deferred calls ---------------------------------------
+            Instr::DeferRec {
+                record, args, site, ..
+            } => {
+                let site_of = *site;
+                let index = *record as usize;
+                let pointers: Vec<Reg> = args
+                    .iter()
+                    .map(|a| self.place_ptr(*a))
+                    .collect::<Result<_, _>>()?;
+                let Some(d) = self.defers.get(index) else {
+                    return Err(NotYet(format!(
+                        "defer record {index}, which the procedure does not declare"
+                    )));
+                };
+                let (slot, recorded) = (d.args, d.recorded);
+                // The site is stored even though nothing here can fail: the record runs
+                // on the exit path, where the frame's own `site` is whatever the last
+                // instruction left, and [7.5] would then name an expression that had
+                // already finished.
+                self.store_site(site_of);
+                for (k, p) in pointers.iter().enumerate() {
+                    let at = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{at} = getelementptr inbounds ptr, ptr {slot}, i64 {k}"
+                    ));
+                    self.e.m.line(format!("store ptr {p}, ptr {at}"));
+                }
+                self.e.m.line(format!("store i8 1, ptr {recorded}"));
+                Ok(())
+            }
+
             // -- §3.8 Accounting -------------------------------------------
             Instr::Charge { steps, event } => self.charge(&steps.to_string(), *event),
             // `chargedyn release` emits nothing: the count it prices by is the walk's
@@ -1035,6 +1281,50 @@ impl Function<'_, '_, '_> {
                 event: steps::Event::Release,
                 ..
             } => Ok(()),
+            // The copy price of an array whose length the run decides [8.4]. The
+            // element type comes from the `newarray` this pays for, which ir §3.8 puts on
+            // the next line and the verifier requires to be there — the object does not
+            // exist yet, so there is nothing for an operand to reach.
+            Instr::ChargeDyn {
+                event: event @ steps::Event::CopyPrice,
+                operand,
+                ..
+            } => {
+                let Some(Instr::NewArray { element, .. }) = next else {
+                    return Err(NotYet(
+                        "a run-time allocation charge with no `newarray` after it (ir §3.8)"
+                            .to_owned(),
+                    ));
+                };
+                let per = element_bytes(&self.e.program.types, *element)?;
+                let (n, _) = self.load(*operand)?;
+                // Unchecked throughout: this is the runtime's own bookkeeping, not the
+                // program's arithmetic, and a length so large that it overflows here is
+                // one [8.5] wants `OutOfMemory` for, which `alm_new` raises.
+                let payload = if per == 1 {
+                    // [8.4]: "an array of `n` bytes is ⌈n / 8⌉".
+                    let up = self.e.m.reg();
+                    let eighth = self.e.m.reg();
+                    self.e.m.line(format!("{up} = add i64 {n}, 7"));
+                    self.e.m.line(format!("{eighth} = sdiv i64 {up}, 8"));
+                    eighth.to_string()
+                } else {
+                    n.to_string()
+                };
+                // One unit of header, then the elements; the copy price is one step per
+                // object plus one per 16 units, rounded up.
+                let units = self.e.m.reg();
+                let rounded = self.e.m.reg();
+                let sixteenths = self.e.m.reg();
+                let price = self.e.m.reg();
+                self.e.m.line(format!("{units} = add i64 {payload}, 1"));
+                self.e.m.line(format!("{rounded} = add i64 {units}, 15"));
+                self.e
+                    .m
+                    .line(format!("{sixteenths} = sdiv i64 {rounded}, 16"));
+                self.e.m.line(format!("{price} = add i64 {sixteenths}, 1"));
+                self.charge(&price.to_string(), *event)
+            }
             Instr::ChargeDyn { event, .. } => Err(NotYet(format!(
                 "a run-time charge for \"{}\"",
                 event.describe()
@@ -1358,12 +1648,6 @@ impl Function<'_, '_, '_> {
         through: ir::Through,
         site: ir::Site,
     ) -> Result<(), NotYet> {
-        if through == ir::Through::Tap {
-            // [7.6]: a generation compare against the object table, charged one step
-            // [8.4]. Arrives with the tap slice; emitting the access without the check
-            // would be a read of released storage.
-            return Err(NotYet("reaching a field through a `tap` [7.6]".to_owned()));
-        }
         let base_ty = self.slot_or_place_type(base)?;
         let types = &self.e.program.types;
         let object = match types.get(types.underlying(base_ty)) {
@@ -1390,8 +1674,13 @@ impl Function<'_, '_, '_> {
         let mut at = self.place_ptr(base)?;
         if object.is_some() {
             self.store_site(site);
-            let loaded = self.e.m.reg();
-            self.e.m.line(format!("{loaded} = load ptr, ptr {at}"));
+            let loaded = if through == ir::Through::Tap {
+                self.tap_deref(at, site)?
+            } else {
+                let r = self.e.m.reg();
+                self.e.m.line(format!("{r} = load ptr, ptr {at}"));
+                r
+            };
             self.nil_check(loaded, site)?;
             at = loaded;
         }
@@ -1408,6 +1697,132 @@ impl Function<'_, '_, '_> {
         self.places.insert(dst, place);
         self.place_tys.insert(dst, field_ty);
         Ok(())
+    }
+
+    /// `elem p i`: the place of element `i`, after the bounds check [7.3] requires.
+    ///
+    /// The length is the first word of the object's prefix, which is why it is there:
+    /// abi §11 puts it before the handle "because the bounds check of [7.3] reads it on
+    /// every index". An out-of-range index raises `IndexRange`, and reaching through
+    /// `nil` raises `NilReference` — in that order, since the length cannot be read
+    /// until there is an object to read it from.
+    fn elem(
+        &mut self,
+        dst: u32,
+        base: Place,
+        index: Place,
+        through: ir::Through,
+        site: ir::Site,
+    ) -> Result<(), NotYet> {
+        let base_ty = self.slot_or_place_type(base)?;
+        let types = &self.e.program.types;
+        let element = match types.get(types.underlying(base_ty)) {
+            IrType::RefArray(e) | IrType::TapArray(e) => *e,
+            // A fixed-length array is storage, so its length is in its type and the
+            // check folds. Nothing declares one that reaches here yet.
+            IrType::Array { .. } => {
+                return Err(NotYet("an index into a fixed-length array".to_owned()));
+            }
+            other => {
+                return Err(NotYet(format!(
+                    "an index into {other:?}, which is not an array"
+                )));
+            }
+        };
+        let bytes = element_bytes(&self.e.program.types, element)?;
+
+        let at = self.place_ptr(base)?;
+        self.store_site(site);
+        let object = if through == ir::Through::Tap {
+            self.tap_deref(at, site)?
+        } else {
+            let r = self.e.m.reg();
+            self.e.m.line(format!("{r} = load ptr, ptr {at}"));
+            r
+        };
+        self.nil_check(object, site)?;
+
+        let header = self.e.m.reg();
+        self.e.m.line(format!(
+            "{header} = getelementptr inbounds i8, ptr {object}, i64 -{}",
+            abi::object::PREFIX
+        ));
+        let length = self.e.m.reg();
+        self.e.m.line(format!("{length} = load i64, ptr {header}"));
+        let (i, _) = self.load(index)?;
+        let low = self.e.m.reg();
+        let high = self.e.m.reg();
+        let ok = self.e.m.reg();
+        self.e.m.line(format!("{low} = icmp sge i64 {i}, 0"));
+        self.e
+            .m
+            .line(format!("{high} = icmp slt i64 {i}, {length}"));
+        self.e.m.line(format!("{ok} = and i1 {low}, {high}"));
+        let good = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("br i1 {ok}, label %x{}, label %x{}", good.0, ok.0));
+        self.e.m.flush_left(format!("x{}:", ok.0));
+        self.raise_predefined(alm_core::Predefined::IndexRange, site)?;
+        self.e.m.flush_left(format!("x{}:", good.0));
+
+        // One byte an element needs no scaling, and [7.3] makes that the `byte` case.
+        let offset = if bytes == 1 {
+            i.to_string()
+        } else {
+            let off = self.e.m.reg();
+            self.e.m.line(format!("{off} = mul nsw i64 {i}, {bytes}"));
+            off.to_string()
+        };
+        let place = self.e.m.reg();
+        self.e.m.line(format!(
+            "{place} = getelementptr inbounds i8, ptr {object}, i64 {offset}"
+        ));
+        self.places.insert(dst, place);
+        self.place_tys.insert(dst, element);
+        Ok(())
+    }
+
+    /// Reach through a `tap`: the payload it names, or the failure path [7.6].
+    ///
+    /// The generation is in the object *table*, not the object: a released object's
+    /// storage is exactly what the next allocation reuses, so a header word could not
+    /// answer the question after the release this check exists to catch (abi §11).
+    /// Charged one step [8.4], which is the difference the step table prices between a
+    /// `tap` and a `ref`.
+    ///
+    /// A `nil` tap dereferences to null and raises nothing — that is `NilReference`,
+    /// which the caller checks next. Only a *stale* tap raises here, and the two are told
+    /// apart by whether the tap word itself was 0.
+    fn tap_deref(&mut self, at: Reg, site: ir::Site) -> Result<Reg, NotYet> {
+        self.charge("1", steps::Event::TapReach)?;
+        let word = self.e.m.reg();
+        self.e.m.line(format!("{word} = load i64, ptr {at}"));
+        self.store_site(site);
+        let object = self.e.m.reg();
+        self.e.m.line(format!(
+            "{object} = call ptr @{}(i64 {word})",
+            abi::sym::DEREF
+        ));
+        let empty = self.e.m.reg();
+        let failed = self.e.m.reg();
+        let held = self.e.m.reg();
+        let stale = self.e.m.reg();
+        self.e.m.line(format!("{empty} = icmp eq i64 {word}, 0"));
+        self.e
+            .m
+            .line(format!("{failed} = icmp eq ptr {object}, null"));
+        self.e.m.line(format!("{held} = xor i1 {empty}, true"));
+        self.e.m.line(format!("{stale} = and i1 {failed}, {held}"));
+        let good = self.e.m.reg();
+        self.e.m.line(format!(
+            "br i1 {stale}, label %t{}, label %t{}",
+            stale.0, good.0
+        ));
+        self.e.m.flush_left(format!("t{}:", stale.0));
+        self.fail_to()?;
+        self.e.m.flush_left(format!("t{}:", good.0));
+        Ok(object)
     }
 
     /// Raise `NilReference` if a reference is `nil` [7.5].
@@ -1550,12 +1965,6 @@ impl Function<'_, '_, '_> {
     /// *emptied* rather than released: the caller owns the object now, and releasing it
     /// would free what the caller is about to read.
     fn release_owners(&mut self, moved_out: Option<Place>) -> Result<(), NotYet> {
-        if self.proc.defers > 0 {
-            // [5.1] runs the records in reverse on every exit and *before* the owners
-            // are released: "objects the recorded call refers to stay reachable until it
-            // has run". Releasing without running them would free them first.
-            return Err(NotYet("a frame with deferred calls [5.1]".to_owned()));
-        }
         if let Some(Place::Slot(i)) = moved_out
             && self.proc.slots[i as usize].owns
         {
@@ -1581,6 +1990,74 @@ impl Function<'_, '_, '_> {
         Ok(())
     }
 
+    /// Run the frame's deferred calls, in reverse order of recording [5.1].
+    ///
+    /// On **every** exit — the return, the fallthrough and an exception leaving the
+    /// frame — and *before* the owners are released: "objects the recorded call refers to
+    /// stay reachable until it has run". The remaining records still run when one fails,
+    /// and the frame leaves with the exception from the last record that failed, in place
+    /// of any exception already on its way out, so the status is accumulated in memory
+    /// rather than carried in a value.
+    ///
+    /// Each record is guarded by its own flag: a `defer` inside an `if` may never run,
+    /// and running an unbuilt record would call with uninitialised argument pointers.
+    fn run_defers(&mut self, status: i32) -> Result<(), NotYet> {
+        let Some(slot) = self.exit_status else {
+            return Ok(());
+        };
+        self.e.m.line(format!("store i32 {status}, ptr {slot}"));
+        for index in (0..self.defers.len()).rev() {
+            let d = &self.defers[index];
+            let (recorded, args, argc) = (d.recorded, d.args, d.argc);
+            let callee = abi::mangle(&d.module, &d.name);
+            let flag = self.e.m.reg();
+            let built = self.e.m.reg();
+            self.e.m.line(format!("{flag} = load i8, ptr {recorded}"));
+            self.e.m.line(format!("{built} = icmp ne i8 {flag}, 0"));
+            let after = self.e.m.reg();
+            self.e.m.line(format!(
+                "br i1 {built}, label %d{}, label %d{}",
+                built.0, after.0
+            ));
+            self.e.m.flush_left(format!("d{}:", built.0));
+            let mut operands = vec!["ptr null".to_owned()];
+            for k in 0..argc {
+                let at = self.e.m.reg();
+                let p = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{at} = getelementptr inbounds ptr, ptr {args}, i64 {k}"
+                ));
+                self.e.m.line(format!("{p} = load ptr, ptr {at}"));
+                operands.push(format!("ptr {p}"));
+            }
+            // A deferred call has no result: [5.1] defers a *statement*, so `%out` is
+            // null the way it is for any procedure with nothing to write.
+            let got = self.e.m.reg();
+            self.e.m.line(format!(
+                "{got} = call i32 @\"{callee}\"({})",
+                operands.join(", ")
+            ));
+            let failed = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{failed} = icmp ne i32 {got}, {}", abi::status::OK));
+            let keep = self.e.m.reg();
+            self.e.m.line(format!(
+                "br i1 {failed}, label %d{}, label %d{}",
+                failed.0, keep.0
+            ));
+            self.e.m.flush_left(format!("d{}:", failed.0));
+            self.e
+                .m
+                .line(format!("store i32 {}, ptr {slot}", abi::status::RAISED));
+            self.e.m.line(format!("br label %d{}", keep.0));
+            self.e.m.flush_left(format!("d{}:", keep.0));
+            self.e.m.line(format!("br label %d{}", after.0));
+            self.e.m.flush_left(format!("d{}:", after.0));
+        }
+        Ok(())
+    }
+
     /// Leave the frame with a status: pop it, then return (abi §5, §6).
     ///
     /// The frame's owners are released by `ret` in the IR (ir §3.5), after the deferred
@@ -1592,6 +2069,12 @@ impl Function<'_, '_, '_> {
             abi::sym::LEAVE,
             self.frame
         ));
+        if let Some(slot) = self.exit_status {
+            let got = self.e.m.reg();
+            self.e.m.line(format!("{got} = load i32, ptr {slot}"));
+            self.e.m.line(format!("ret i32 {got}"));
+            return Ok(());
+        }
         self.e.m.line(format!("ret i32 {status}"));
         Ok(())
     }
@@ -1603,6 +2086,7 @@ impl Function<'_, '_, '_> {
             let (r, ty) = self.load(v)?;
             self.e.m.line(format!("store {ty} {r}, ptr %out"));
         }
+        self.run_defers(abi::status::OK)?;
         self.release_owners(value)?;
         self.leave(abi::status::OK)
     }

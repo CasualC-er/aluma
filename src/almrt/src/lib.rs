@@ -118,6 +118,17 @@ pub struct Member {
 unsafe extern "C" {
     #[link_name = "alm_options"]
     static ALM_OPTIONS: [i64; abi::options::FIELDS.len()];
+    /// The declared exceptions' qualified names, for the report (`abi.md` §6.1).
+    ///
+    /// Zero-length because the real length is the program's: what is wanted is the
+    /// symbol's *address*, and a static of pointer type would instead read the first
+    /// pointer in the array and treat that as the base.
+    #[link_name = "alm_exceptions"]
+    pub(crate) static ALM_EXCEPTIONS: [*const u8; 0];
+    /// How many names `ALM_EXCEPTIONS` holds. Declared separately because a program that
+    /// declares none emits the count and no array.
+    #[link_name = "alm_exception_count"]
+    pub(crate) static ALM_EXCEPTION_COUNT: i64;
     /// The program's `start`, in one signature whatever form [9.1] gave it (§10).
     #[link_name = "alm_start"]
     safe fn alm_start(code: *mut i64) -> i32;
@@ -135,12 +146,17 @@ fn option(field: &str) -> i64 {
     unsafe { ALM_OPTIONS[index] }
 }
 
-/// In a test binary there is no compiled program and so no options section. The tests
-/// that need a limit set it on the task block themselves, which is what `alm_init` would
-/// have done.
+/// In a test binary there is no compiled program and so no options section, so the
+/// defaults [8.9] states are used — the same values `almbe` would have baked in for a
+/// program compiled with no switches. The tests that need a *different* limit set it on
+/// the task block themselves, which is what `alm_init` would have done.
 #[cfg(test)]
-fn option(_field: &str) -> i64 {
-    0
+fn option(field: &str) -> i64 {
+    let index = abi::options::FIELDS
+        .iter()
+        .position(|f| *f == field)
+        .expect("a field of the options section");
+    abi::options::values(&alm_core::options::Options::default())[index] as i64
 }
 
 // -- The task ------------------------------------------------------------------
@@ -189,13 +205,27 @@ struct Objects(UnsafeCell<Vec<Entry>>);
 unsafe impl Sync for Objects {}
 static OBJECTS: Objects = Objects(UnsafeCell::new(Vec::new()));
 
+/// Handles of released objects, newest first (abi §11's `free`).
+///
+/// Reuse is not an optimisation here: without it a loop that allocates and releases
+/// grows the table without bound, which `--handles` [8.9] exists to bound, and the
+/// generation never has to separate anything because no handle ever has two occupants.
+struct Free(UnsafeCell<Vec<usize>>);
+unsafe impl Sync for Free {}
+static FREE: Free = Free(UnsafeCell::new(Vec::new()));
+
+#[allow(clippy::mut_from_ref)]
+fn free_handles() -> &'static mut Vec<usize> {
+    unsafe { &mut *FREE.0.get() }
+}
+
 #[allow(clippy::mut_from_ref)]
 fn objects() -> &'static mut Vec<Entry> {
     unsafe { &mut *OBJECTS.0.get() }
 }
 
 /// The prefix every heap object carries: `{ i64 length, i64 handle }` (`abi.md` §11).
-const PREFIX: usize = 16;
+const PREFIX: usize = abi::object::PREFIX as usize;
 
 /// An object's payload in **bytes** and its size in **units** (`abi.md` §13).
 ///
@@ -344,13 +374,36 @@ pub unsafe extern "C" fn alm_new(ty: *const TypeDesc, n: i64) -> *mut u8 {
         return std::ptr::null_mut();
     }
     let table = objects();
-    let handle = table.len();
-    table.push(Entry {
-        payload: unsafe { base.add(PREFIX) },
-        generation: 1,
-        bytes,
-        align,
-    });
+    // A released handle before a fresh one, so the table is bounded by the objects live
+    // at once rather than by the objects ever allocated (abi §11). The generation moves
+    // on at the *release*, so the entry already names a generation no live tap holds.
+    let handle = match free_handles().pop() {
+        Some(h) => {
+            table[h] = Entry {
+                payload: unsafe { base.add(PREFIX) },
+                generation: table[h].generation,
+                bytes,
+                align,
+            };
+            h
+        }
+        None => {
+            if table.len() as i64 >= option("handles") {
+                // Sound: the storage was allocated and nothing else has it yet.
+                unsafe { dealloc(base, layout) };
+                raise(alm_core::Predefined::OutOfMemory);
+                return std::ptr::null_mut();
+            }
+            table.push(Entry {
+                payload: unsafe { base.add(PREFIX) },
+                // Generation 1, so that 0 is never a valid tap of anything.
+                generation: 1,
+                bytes,
+                align,
+            });
+            table.len() - 1
+        }
+    };
     // The prefix: length first, because the bounds check of [7.3] reads it on every
     // index, then the handle, so that taking a tap from a `ref` is one load (abi §11).
     unsafe {
@@ -409,10 +462,15 @@ pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -
     if let Some(entry) = table.get_mut(handle) {
         // The generation moves on before the storage is reused, which is what makes a
         // later tap dereference answer `StaleTap` instead of reading a new object.
-        entry.generation = entry.generation.wrapping_add(1);
+        // Never back to 0: 0 is the tap of `nil` and must not become a valid one.
+        entry.generation = match entry.generation.wrapping_add(1) {
+            0 => 1,
+            g => g,
+        };
         entry.payload = std::ptr::null_mut();
         let layout = Layout::from_size_align(entry.bytes, entry.align).expect("the layout it had");
         unsafe { dealloc(base, layout) };
+        free_handles().push(handle);
     }
     task().live -= unsafe { shape(ty, length) }.1;
     unsafe { *place = std::ptr::null_mut() };
@@ -445,6 +503,57 @@ unsafe fn release_inline(at: *mut u8, ty: *const TypeDesc) -> i64 {
         }
     }
     freed
+}
+
+/// `(ptr payload) -> i64` — the tap word for a reference (abi §11).
+///
+/// `(handle << 32) | generation`. The handle comes out of the object's own prefix, which
+/// is why it is there: a `ref` is a bare payload pointer and has no other way to name its
+/// object. A tap of `nil` is 0, and 0 is not a valid tap of anything — generation 0 is
+/// never issued.
+///
+/// # Safety
+/// `payload` is a reference to a live object, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tap(payload: *const u8) -> i64 {
+    if payload.is_null() {
+        return 0;
+    }
+    let handle = unsafe {
+        payload
+            .offset(abi::object::HANDLE as isize)
+            .cast::<i64>()
+            .read()
+    };
+    let generation = objects()
+        .get(handle as usize)
+        .map_or(0, |e| i64::from(e.generation));
+    (handle << abi::object::GENERATION_BITS) | generation
+}
+
+/// `(i64 tap) -> ptr` — the payload a tap names, or null having raised `StaleTap` [7.6].
+///
+/// Null is the answer for a `nil` tap too, and that is not a conflation: reaching through
+/// `nil` is `NilReference` and reaching through a stale tap is `StaleTap`, so the caller
+/// tells the two apart by whether the tap word was 0 and asks this only the second
+/// question. No status, for the same reason `alm_new` has none: the result is the object.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_deref(tap: i64) -> *mut u8 {
+    if tap == 0 {
+        return std::ptr::null_mut();
+    }
+    let handle = (tap >> abi::object::GENERATION_BITS) as usize;
+    let generation = (tap & ((1 << abi::object::GENERATION_BITS) - 1)) as u32;
+    match objects().get(handle) {
+        // A live object of the generation the tap was taken at. A handle is reused, so
+        // the generation is what separates its occupants; the null test catches the
+        // window where it has been released and not yet reissued.
+        Some(e) if e.generation == generation && !e.payload.is_null() => e.payload,
+        _ => {
+            raise(alm_core::Predefined::StaleTap);
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// `(i32 exception, ptr module, ptr name) -> void` (abi §7).
@@ -506,6 +615,19 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
 mod tests {
     use super::*;
 
+    /// The runtime's state — the task block, the object table, the free list — is one
+    /// global set, because a program has one of each. Rust's harness runs tests in
+    /// parallel, so each of these takes the lock first; without it they allocate into
+    /// each other's tables and the failure is a segfault in whichever got there second.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Hold the runtime for the duration of one test, poisoning and all: a test that
+    /// panicked has already reported, and blocking the rest behind it would turn one
+    /// failure into five.
+    fn alone() -> std::sync::MutexGuard<'static, ()> {
+        ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A descriptor or member table in a `static`, which needs `Sync` it cannot derive:
     /// it holds a raw pointer. Sound here for the same reason the task block is — these
     /// are immutable program data, read and never written.
@@ -547,6 +669,7 @@ mod tests {
     /// at the head would both leak the tail and charge the program too little.
     #[test]
     fn releasing_a_record_frees_what_it_owns_depth_first() {
+        let _held = alone();
         let ty: *const TypeDesc = node_descriptor();
         let t = task();
         t.limit = 1024;
@@ -583,6 +706,7 @@ mod tests {
     /// still holds, which is the worst single mistake available here (abi §4, [7.6]).
     #[test]
     fn a_borrowing_member_is_not_released() {
+        let _held = alone();
         static MEMBERS: Shared<[Member; 1]> = Shared([Member {
             word: 0,
             kind: abi::SlotKind::Borrows as i32,
@@ -608,6 +732,7 @@ mod tests {
         let base = t.live;
         let borrowed = unsafe { alm_new(&PLAIN.0, 0) };
         let holder = unsafe { alm_new(&HOLDER.0, 0) };
+        assert!(!borrowed.is_null() && !holder.is_null(), "both allocated");
         unsafe { holder.cast::<*mut u8>().write(borrowed) };
 
         let mut place = holder;
@@ -627,9 +752,65 @@ mod tests {
         assert_eq!(task().live, base);
     }
 
+    /// A handle is reused once its object is released, and the generation is what tells
+    /// a tap that the occupant changed (abi §11).
+    ///
+    /// Without reuse the table grows by one per allocation ever made, which is what
+    /// `--handles` [8.9] exists to bound — and no handle ever has two occupants, so the
+    /// generation is never what answers the question.
+    #[test]
+    fn a_released_handle_is_reused_and_its_generation_moves_on() {
+        let _held = alone();
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 1024;
+
+        let first = unsafe { alm_new(ty, 0) };
+        assert!(!first.is_null());
+        let before = unsafe { alm_tap(first) };
+        let handle = before >> abi::object::GENERATION_BITS;
+
+        let mut place = first;
+        assert_eq!(unsafe { alm_release(&mut place, ty) }, 1);
+
+        let second = unsafe { alm_new(ty, 0) };
+        let after = unsafe { alm_tap(second) };
+        assert_eq!(
+            after >> abi::object::GENERATION_BITS,
+            handle,
+            "the released handle came back"
+        );
+        assert_ne!(before, after, "and names a different occupant");
+
+        // The older tap is stale, and nothing but the generation says so: the handle is
+        // occupied again and its payload is not null.
+        assert!(alm_deref(before).is_null(), "the old tap is stale");
+        assert_eq!(
+            task().inflight,
+            alm_core::Predefined::StaleTap.index() as i32
+        );
+        assert_eq!(alm_deref(after), second, "the new one is not");
+
+        task().inflight = -1;
+        let mut place = second;
+        assert_eq!(unsafe { alm_release(&mut place, ty) }, 1);
+    }
+
+    /// A tap of `nil` is 0, and 0 dereferences to null without raising: that is
+    /// `NilReference`'s question, not `StaleTap`'s (abi §11).
+    #[test]
+    fn the_tap_of_nil_is_zero_and_raises_nothing() {
+        let _held = alone();
+        task().inflight = -1;
+        assert_eq!(unsafe { alm_tap(std::ptr::null()) }, 0);
+        assert!(alm_deref(0).is_null());
+        assert_eq!(task().inflight, -1, "no exception for a nil tap");
+    }
+
     /// [8.4] counts a `byte` as an eighth of a unit, rounded up; a word element as one.
     #[test]
     fn an_arrays_shape_follows_the_unit_table() {
+        let _held = alone();
         static BYTES: Shared<TypeDesc> = Shared(TypeDesc {
             kind: 0,
             element_bytes: 1,

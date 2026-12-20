@@ -1,0 +1,66 @@
+program main=Replaces
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+constants
+  0 text "quiet ran"
+module Replaces
+  exception First
+  exception Second
+  proc Replaces::boom params=0 result=- places=0 defers=0
+    site 0 "raise Second"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      raise Replaces::Second @0
+    L1:
+      ret
+  proc Replaces::quiet params=0 result=- places=0 defers=0
+    slot 0 : 1 owns
+    site 0 "\"quiet ran\""
+    site 1 "writeLine(\"quiet ran\")"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      newtext s0 k0 @0
+      call std::writeLine(s0) @1
+      chargedyn release s0
+      release s0 @1
+      ret
+  proc Replaces::both params=0 result=- places=0 defers=2
+    site 0 "defer quiet()"
+    site 1 "defer boom()"
+    site 2 "raise First"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      deferrec 0 Replaces::quiet() @0
+      charge 1 stmt
+      deferrec 1 Replaces::boom() @1
+      charge 1 stmt
+      raise Replaces::First @2
+    L1:
+      ret
+  proc Replaces::start params=0 result=- places=0 defers=0
+    site 0 "both()"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      call Replaces::both() @0
+      ret

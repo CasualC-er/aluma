@@ -1,0 +1,59 @@
+# Deferred calls [5.1]: recorded where the statement runs, run in reverse order on every
+# exit, with a variable argument bound by reference so the call sees its value then.
+exception Late;
+
+proc note(label: ref array of char)
+begin
+  writeLine(label);
+end;
+
+proc show(n: int)
+begin
+  if n = 1 then
+    writeLine("one");
+  end;
+  if n = 2 then
+    writeLine("two");
+  end;
+  if n = 3 then
+    writeLine("three");
+  end;
+end;
+
+proc reversed()
+  var n: int;
+begin
+  n := 1;
+  defer show(n);
+  defer note("second recorded, first to run");
+  n := 3;
+end;
+
+proc skipped(take: bool)
+begin
+  if take then
+    defer note("taken");
+  end;
+  note("body");
+end;
+
+proc fails()
+begin
+  defer note("still runs");
+  raise Late;
+end;
+
+proc start(): int
+  var caught: int;
+begin
+  reversed();
+  skipped(false);
+  skipped(true);
+  caught := 0;
+  try
+    fails();
+  catch Late do
+    caught := 7;
+  end;
+  return caught;
+end;

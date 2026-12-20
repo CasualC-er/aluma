@@ -154,6 +154,16 @@ pub enum ParseError {
         line: u32,
         what: &'static str,
     },
+    /// A `#` line inside an output section.
+    ///
+    /// `#` is a comment in the header and output elsewhere, and the two look identical.
+    /// Rejected rather than guessed at: a comment silently expected as output is a test
+    /// that cannot pass and says nothing about why, which cost one debugging round to
+    /// find.
+    CommentInSection {
+        line: u32,
+        text: String,
+    },
 }
 
 impl std::fmt::Display for ParseError {
@@ -174,6 +184,11 @@ impl std::fmt::Display for ParseError {
             ParseError::Duplicate { line, what } => {
                 write!(f, "line {line}: {what} is given twice")
             }
+            ParseError::CommentInSection { line, text } => write!(
+                f,
+                "line {line}: {text:?} is inside an output section, where `#` is output \
+                 and not a comment. Put the comment above the section header."
+            ),
         }
     }
 }
@@ -215,6 +230,14 @@ impl Manifest {
             }
 
             if let Some((_, lines, ..)) = current.as_mut() {
+                // A comment here would be indistinguishable from expected output that
+                // happens to start with `#`, so neither reading is guessed at.
+                if raw.trim_start().starts_with('#') {
+                    return Err(ParseError::CommentInSection {
+                        line: lineno,
+                        text: raw.trim().to_owned(),
+                    });
+                }
                 lines.push(raw);
                 continue;
             }
@@ -590,6 +613,20 @@ pub fn load(dir: &Path) -> Result<Manifest, Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `#` is a comment in the header and output inside a section, and the two look the
+    /// same. A manifest that puts one in the wrong place is rejected rather than quietly
+    /// expecting it as output — a test that cannot pass and says nothing about why.
+    #[test]
+    fn a_comment_inside_an_output_section_is_rejected() {
+        let text = "mode = run\nmain = M.alm\nexit = 0\n\n[stdout]\nhello\n# why\n";
+        let err = Manifest::parse("d", text).expect_err("rejected");
+        assert!(
+            matches!(err, ParseError::CommentInSection { line: 7, .. }),
+            "got {err}"
+        );
+        assert!(err.to_string().contains("above the section header"));
+    }
 
     #[test]
     fn parses_a_run_test() {

@@ -193,6 +193,10 @@ pub mod sym {
     pub const RAISE: &str = "alm_raise";
     /// `() -> void` — write the [7.5] report for the in-flight exception.
     pub const REPORT: &str = "alm_report";
+    /// `(ptr payload) -> i64` — the tap word for a reference (`abi.md` §11).
+    pub const TAP: &str = "alm_tap";
+    /// `(i64 tap) -> ptr` — the payload a tap names, or null having raised `StaleTap`.
+    pub const DEREF: &str = "alm_deref";
 
     /// `(ptr code) -> i32` — the program's `start`, in one signature whatever form
     /// [9.1] gave it (`abi.md` §10). **Emitted by `almbe`, called by `almrt`**: the one
@@ -200,11 +204,30 @@ pub mod sym {
     pub const START: &str = "alm_start";
     /// The options section of `abi.md` §9, likewise emitted and not called.
     pub const OPTIONS: &str = "alm_options";
+    /// The declared exceptions' qualified names, in id order from the first declared id
+    /// (`abi.md` §6.1). Emitted, not called: the report reads it.
+    pub const EXCEPTIONS: &str = "alm_exceptions";
+    /// How many names `alm_exceptions` holds, so the report can tell an id it has a name
+    /// for from one it does not.
+    pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 9] = [
-        TASK, ENTER, LEAVE, CHARGE, YIELD, NEW, RELEASE, RAISE, REPORT,
+    pub const ALL: [&str; 11] = [
+        TASK, ENTER, LEAVE, CHARGE, YIELD, NEW, RELEASE, RAISE, REPORT, TAP, DEREF,
     ];
+}
+
+/// A heap object's prefix, `abi.md` §11: `[length][handle]` before the payload.
+pub mod object {
+    /// Bytes of prefix before the payload a reference points at.
+    pub const PREFIX: u64 = 16;
+    /// Where the element count sits, relative to the payload. Immediately before it,
+    /// because [7.3]'s bounds check reads it on every index.
+    pub const LENGTH: i64 = -16;
+    /// Where the object's index in its task's table sits, relative to the payload.
+    pub const HANDLE: i64 = -8;
+    /// A tap is `(handle << 32) | generation`, so each gets half of a word.
+    pub const GENERATION_BITS: u32 = 32;
 }
 
 /// The options section of `abi.md` §9: `@alm_options`, one `i64` per field.

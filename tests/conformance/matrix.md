@@ -364,6 +364,15 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an unmatched exception chains to the enclosing region, then out of the frame (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | a handler naming no exception catches whatever is in flight and must be last [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
 | a bare `raise` is a branch and nothing else, keeping the original record [5.1], A-003 | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a `byte` write raises `Overflow` outside 0 to 255, and the check is at the write so one expression narrows once [7.3] | `tests/conformance/lower-byte-and-selectors` | tested |
+| an index is bounds-checked against the length in the object's prefix, raising `IndexRange` [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| a `tap` is one word, `(handle << 32) | generation`, and not a pointer (§11) | `tests/conformance/run-stale-tap` | tested |
+| taking a tap reads the handle out of the object's prefix; reaching through one is a table lookup and a compare, charged one step (§11, [8.4]) | `tests/conformance/run-stale-tap` | tested |
+| a `tap` argument given to a `ref` parameter is checked once, at the call (A-010, [8.4]) | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| a computed-length allocation is charged the copy price of the object it creates, over the length and the element type [8.4] | `tests/conformance/lower-allocation` | tested |
+| the deferred calls run in reverse order of recording, on every exit, before the owners are released [5.1] | `tests/conformance/run-defer` | tested |
+| a variable argument of a deferred call is bound by reference, so the call sees its value when it runs [5.1] | `tests/conformance/run-defer` | tested |
+| a `defer` that was never reached records nothing and runs nothing [5.1] | `tests/conformance/run-defer` | tested |
 | the exception numbering is predefined-then-declared, in module and declaration order (§6.1) | `abi::tests::exception_ids_are_the_predefined_table_then_the_declared_ones_in_order` | tested |
 | `div` and `mod` are Euclidean, with `DivideByZero` checked first [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
 | the smallest `int` divided by `_1` raises `Overflow`; `mod` there is 0, not an overflow [7.3] | — | todo |
@@ -395,6 +404,10 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `release` empties its place and releasing `nil` frees nothing, so release is idempotent (ir §3.4) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
 | an object's payload in bytes and its size in units are different questions; a `byte` is an eighth of a unit [8.4] | `almrt::tests::an_arrays_shape_follows_the_unit_table` | tested |
 | a record's size is a property of its type, so the descriptor carries it and the length at the call site is 0 (§13) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
+| a `tap` does not keep its object alive, and reaching through it after the release raises `StaleTap` [7.6] | `tests/conformance/run-stale-tap`, `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on` | tested |
+| a released handle is reused, so the generation is what separates its occupants (§11) | `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on`, `tests/conformance/run-stale-tap` | tested |
+| a tap of `nil` is 0 and dereferences to null without raising: that is `NilReference`'s question (§11) | `almrt::tests::the_tap_of_nil_is_zero_and_raises_nothing` | tested |
+| a deferred call that fails replaces the exception already on its way out, and the remaining records still run [5.1] | `tests/conformance/run-defer` | partial (the replacement is not pinned) |
 | a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward

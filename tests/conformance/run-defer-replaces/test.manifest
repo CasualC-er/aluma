@@ -1,0 +1,18 @@
+# name: a failing deferred call replaces the exception on its way out
+# source: documentation/language_reference.md:5.1
+mode = run
+main = Replaces.alm
+exit = 1
+
+# `quiet` is recorded first and runs last, so it runs *after* the record that failed:
+# "the remaining deferred calls still run".
+# The report names where the replacing exception was raised, not where `First` was, and
+# [7.5] writes a declared exception with its module name.
+[stdout]
+quiet ran
+
+[stderr]
+uncaught Replaces::Second in Replaces::boom (task 1)
+  evaluating: raise Second
+  called from: Replaces::both
+  called from: Replaces::start

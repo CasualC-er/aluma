@@ -50,14 +50,14 @@ unsafe fn cstr(p: *const u8) -> String {
 
 /// Capture the record for an exception being raised (ir §6.3).
 ///
-/// **A bare re-`raise` keeps the original.** [5.1] allows re-raising with a bare
-/// `raise`, and amendment A-003 names the original raise point in the report — which is
-/// where the fault happened. Generated code gets that for free by emitting a branch and
-/// no call, so nothing reaches here; this guard is for a runtime raise during an unwind.
+/// **The last raise wins, and that is not a weakening of A-003.** A bare re-`raise`
+/// keeps the original report record [5.1], and generated code gets that by emitting a
+/// branch and no call — nothing reaches here — so a guard here would not be what
+/// implements it. What a guard *would* break is the other half of [5.1]: a deferred call
+/// that fails while the frame is already unwinding leaves the frame with "the one from
+/// the last record that failed, in place of any exception already on its way out", and
+/// its report has to name where *that* failure happened.
 pub fn capture(exception: i32) {
-    if held().is_some() {
-        return;
-    }
     let t = task();
     let mut chain = Vec::new();
     let mut frame = t.frames.cast::<Frame>();
@@ -88,6 +88,29 @@ pub fn capture(exception: i32) {
     });
 }
 
+/// The qualified name of a declared exception, from the table `almbe` emitted.
+///
+/// An id past the end of the table cannot arise from a program this runtime is linked
+/// into — the ids and the table come from the same artifact — so the fallback is a
+/// statement that something is wrong rather than a name.
+#[cfg(not(test))]
+fn declared(id: i32) -> String {
+    let index = id as usize - alm_core::Predefined::ALL.len();
+    // Sound: both globals are constants of exactly this shape in the linked program
+    // (abi §6.1), and the count is what bounds the index.
+    let count = unsafe { crate::ALM_EXCEPTION_COUNT } as usize;
+    if index >= count {
+        return format!("exception #{id}");
+    }
+    unsafe { cstr(crate::ALM_EXCEPTIONS.as_ptr().add(index).read()) }
+}
+
+/// A test binary has no compiled program and so no table (abi §6.1).
+#[cfg(test)]
+fn declared(id: i32) -> String {
+    format!("exception #{id}")
+}
+
 /// Write the report [7.5] gives, verbatim in its shape:
 ///
 /// ```text
@@ -103,9 +126,10 @@ pub fn write() {
     let name = alm_core::Predefined::ALL
         .get(record.exception as usize)
         .map_or_else(
-            // A declared exception [4.1]. Its name is in the per-module table of ir
-            // §6.1, which arrives with the record slice; until then the id says which.
-            || format!("exception #{}", record.exception),
+            // A declared exception [4.1], written with its module name while a
+            // predefined one is not: the names are in the table `almbe` emitted (abi
+            // §6.1), indexed from the first declared id.
+            || declared(record.exception),
             |p| p.name().to_owned(),
         );
     let mut out = Vec::new();

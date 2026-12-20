@@ -196,6 +196,21 @@ still disagree about which handler runs.
 The *names* are not in the numbering. They are in the per-module table of ir §6.1, which
 the report reads, and nothing on the dispatch path needs them.
 
+**The declared exceptions' names are emitted as data.** [7.5] writes a declared
+exception with its module name (`IntList::Empty`) and a predefined one without, so the
+report needs the names at run time while the handler comparison needs only the id.
+`almbe` emits them in two globals, and `almrt` reads them the way it reads the options
+section (§9):
+
+```llvm
+@alm_exception_count = constant i64 2
+@alm_exceptions = constant [2 x ptr] [ptr @.s.0, ptr @.s.1]
+```
+
+Indexed by `id - 23`, the count of predefined exceptions: the first 23 names are [7.5]'s
+own table, which the runtime already holds, and repeating them in the artifact would be
+two lists to keep in step. A program that declares none emits a count of 0 and no array.
+
 ### 6.2 Handler dispatch
 
 A `try` region is not a run-time object: `tryenter` and `tryleave` emit **nothing**. ir
@@ -238,11 +253,22 @@ the amendment exists to preserve.
 | `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
 | `alm_raise` | `(i32 exception, ptr module, ptr name) -> void` | capture the record, set in flight |
 | `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
+| `alm_tap` | `(ptr payload) -> i64` | the tap word for a reference: `(handle << 32) | generation` |
+| `alm_deref` | `(i64 tap) -> ptr` | the payload a tap names, or null having raised `StaleTap` |
 
 **`alm_charge` returns rather than yielding itself.** The yield has to happen with the
 frame consistent — ir §3.8 puts the charge immediately before the event it prices, so at
 the charge the event has not happened yet — and a call that may or may not park is harder
 to constrain in LLVM than a call that only arithmetics. The caller branches.
+
+**`alm_tap` and `alm_deref` are a pair, and both are calls rather than inline code.**
+§11 makes a tap one word rather than a pointer, so taking one reads the handle out of the
+object's prefix and the generation out of the table, and reaching through one is a table
+lookup and a compare — the one step [8.4] charges for reaching through a tap. Inlining
+either would commit the generated code to the table's layout, which is runtime
+bookkeeping and outside live size, and `almbe` would then have to be rebuilt whenever the
+runtime's bookkeeping changed. `alm_deref` answers null having already raised, for the
+same reason `alm_new` does: its result is the object, so it has no status to return.
 
 **`alm_release` returns a count** because [8.4] prices a release per object and the count
 is not known until the walk is done; the charge before it is a `chargedyn`, and this is
