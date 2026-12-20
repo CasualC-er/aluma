@@ -1,0 +1,40 @@
+# The part of `std` the runtime supplies (abi §12): `len`, the number and character
+# conversions of [9.2], the hash of [9], and [9.5]'s bit and wrap operations.
+proc start(): int
+  var s: ref array of char;
+  var n: int;
+  var c: char;
+begin
+  s := "hello";
+  writeLine(intStr(len(s)));
+
+  # [9.2]: ASCII digits with an optional leading `-`, leading zeros accepted. Number text
+  # uses `-`, not the `_` the source language negates with.
+  n := strInt("00042");
+  writeLine(intStr(n));
+  writeLine(intStr(strInt("-17")));
+
+  # A code point round trip [9].
+  c := chr(65);
+  writeLine(charStr(c));
+  writeLine(intStr(ord(c)));
+
+  # [9.5]: the bit operations never overflow, and the wrap operations never raise.
+  writeLine(intStr(band(12, 10)));
+  writeLine(intStr(bor(12, 10)));
+  writeLine(intStr(bxor(12, 10)));
+  writeLine(intStr(bnot(0)));
+  writeLine(intStr(shl(1, 10)));
+  writeLine(intStr(shr(_1024, 10)));
+  writeLine(intStr(shl(1, 64)));
+  writeLine(intStr(rotl(1, 65)));
+  writeLine(intStr(gcd(_12, 18)));
+  writeLine(intStr(gcd(0, 0)));
+
+  # FNV-1a is fixed by [9], so these are the same on every run and implementation.
+  writeLine(intStr(hashInt(0)));
+  writeLine(intStr(hashString("hello")));
+
+  assert(len(s) = 5);
+  return n;
+end;

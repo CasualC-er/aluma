@@ -19,6 +19,7 @@ use std::io::Write;
 use alm_core::abi;
 
 mod report;
+mod stdlib;
 mod text;
 
 /// The task block of `abi.md` §2.

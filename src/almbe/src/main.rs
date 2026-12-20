@@ -137,6 +137,10 @@ fn run(
     std::fs::write(&ll, &text).map_err(|e| format!("almbe: cannot write {}: {e}", ll.display()))?;
     let status = Command::new(cc)
         .arg(format!("-O{opt}"))
+        // The module states its target triple (ADR-001 fixes one target), and the host
+        // `clang` may be configured for a vendor spelling of the same machine. The
+        // override is intended, so the warning about it is not news.
+        .arg("-Wno-override-module")
         .arg(&ll)
         .arg(runtime)
         .arg("-o")

@@ -1,0 +1,341 @@
+program main=RecursiveGroups
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record RecursiveGroups::Tree { label:2@1, kids:4@2 }
+  1 record RecursiveGroups::Forest { trees:7@1 }
+  2 int
+  3 named RecursiveGroups::Forest 1
+  4 ref 3
+  5 named RecursiveGroups::Tree 0
+  6 ref 5
+  7 refarray 6
+  8 bool
+constants
+  0 int 0
+  1 int 1
+  2 bool true
+  3 bool false
+  4 int 2
+  5 int 255
+module RecursiveGroups
+  proc RecursiveGroups::countNodes params=1 result=2 places=6 defers=0
+    slot 0 : 6 param
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 6 owns
+    slot 4 : 8
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 4 owns
+    slot 9 : 8
+    slot 10 : 8
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 8
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    site 0 "t ~ nil"
+    site 1 "0"
+    site 2 "1"
+    site 3 "t.kids"
+    site 4 "not t.kids ~ nil"
+    site 5 "t.kids.trees"
+    site 6 "len(t.kids.trees)"
+    site 7 "t.kids.trees[i]"
+    site 8 "countNodes(t.kids.trees[i])"
+    site 9 "total + countNodes(t.kids.trees[i])"
+    site 10 "i + 1"
+    site 11 "total"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      nil s3
+      same s4 s0 s3
+      chargedyn release s3
+      release s3 @0
+      brif s4 L2 L3
+    L2:
+      charge 1 stmt
+      load s6 k0
+      copy s5 s6
+      ret s5
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s7 k1
+      copy s1 s7
+      charge 1 cond
+      p0 = field s0 1 ref @3
+      nil s8
+      same s9 p0 s8
+      not s10 s9
+      chargedyn release s8
+      release s8 @4
+      brif s10 L6 L7
+    L6:
+      charge 1 stmt
+      load s11 k0
+      copy s2 s11
+      br L8
+    L8:
+      charge 1 cond
+      p1 = field s0 1 ref @5
+      p2 = field p1 0 ref @5
+      s12 = call std::len(p2) @6
+      lt s13 s2 s12
+      brif s13 L10 L9
+    L10:
+      charge 1 stmt
+      p3 = field s0 1 ref @7
+      p4 = field p3 0 ref @7
+      p5 = elem p4 s2 ref @7
+      s14 = call RecursiveGroups::countNodes(p5) @8
+      iadd s15 s1 s14 @9
+      copy s1 s15
+      charge 1 stmt
+      load s16 k1
+      iadd s17 s2 s16 @10
+      copy s2 s17
+      br L8
+    L9:
+      br L5
+    L7:
+      br L5
+    L5:
+      charge 1 stmt
+      copy s18 s1
+      ret s18
+    L11:
+      ret
+  proc RecursiveGroups::isEven params=1 result=8 places=0 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
+    slot 2 : 8
+    slot 3 : 8
+    slot 4 : 8
+    slot 5 : 8
+    slot 6 : 8
+    slot 7 : 2
+    slot 8 : 2
+    site 0 "true"
+    site 1 "n - 1"
+    site 2 "isOdd(n - 1)"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s1 k0
+      eq s2 s0 s1
+      brif s2 L2 L3
+    L2:
+      charge 1 stmt
+      load s4 k2
+      copy s3 s4
+      ret s3
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s7 k1
+      isub s8 s0 s7 @1
+      s6 = call RecursiveGroups::isOdd(s8) @2
+      copy s5 s6
+      ret s5
+    L5:
+      ret
+  proc RecursiveGroups::isOdd params=1 result=8 places=0 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
+    slot 2 : 8
+    slot 3 : 8
+    slot 4 : 8
+    slot 5 : 8
+    slot 6 : 8
+    slot 7 : 2
+    slot 8 : 2
+    site 0 "false"
+    site 1 "n - 1"
+    site 2 "isEven(n - 1)"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s1 k0
+      eq s2 s0 s1
+      brif s2 L2 L3
+    L2:
+      charge 1 stmt
+      load s4 k3
+      copy s3 s4
+      ret s3
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s7 k1
+      isub s8 s0 s7 @1
+      s6 = call RecursiveGroups::isEven(s8) @2
+      copy s5 s6
+      ret s5
+    L5:
+      ret
+  proc RecursiveGroups::start params=0 result=2 places=6 defers=0
+    slot 0 : 6 owns
+    slot 1 : 4 owns
+    slot 2 : 6 owns
+    slot 3 : 4 owns
+    slot 4 : 2
+    slot 5 : 7 owns
+    slot 6 : 2
+    slot 7 : 6 owns
+    slot 8 : 2
+    slot 9 : 6 owns
+    slot 10 : 8
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 8
+    slot 16 : 2
+    slot 17 : 8
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 8
+    slot 22 : 2
+    slot 23 : 8
+    site 0 "new(Tree)"
+    site 1 "root := new(Tree)"
+    site 2 "new(Forest)"
+    site 3 "forest := new(Forest)"
+    site 4 "forest.trees"
+    site 5 "new(array of ref Tree, 2)"
+    site 6 "forest.trees := new(array of ref Tree, 2)"
+    site 7 "forest.trees[0]"
+    site 8 "forest.trees[0] := new(Tree)"
+    site 9 "forest.trees[1]"
+    site 10 "forest.trees[1] := new(Tree)"
+    site 11 "root.kids"
+    site 12 "forest"
+    site 13 "countNodes(root)"
+    site 14 "isEven(countNodes(root))"
+    site 15 "0"
+    site 16 "1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s2 5 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s2
+      chargedyn release s2
+      release s2 @1
+      charge 1 stmt
+      charge 2 copy
+      new s3 3 @2
+      chargedyn release s1
+      release s1 @2
+      move s1 s3
+      chargedyn release s3
+      release s3 @3
+      charge 1 stmt
+      p0 = field s1 0 ref @4
+      load s4 k4
+      charge 2 copy
+      newarray s5 6 s4 @5
+      chargedyn release p0
+      release p0 @5
+      move p0 s5
+      chargedyn release s5
+      release s5 @6
+      charge 1 stmt
+      p1 = field s1 0 ref @7
+      load s6 k0
+      p2 = elem p1 s6 ref @7
+      charge 2 copy
+      new s7 5 @0
+      chargedyn release p2
+      release p2 @0
+      move p2 s7
+      chargedyn release s7
+      release s7 @8
+      charge 1 stmt
+      p3 = field s1 0 ref @9
+      load s8 k1
+      p4 = elem p3 s8 ref @9
+      charge 2 copy
+      new s9 5 @0
+      chargedyn release p4
+      release p4 @0
+      move p4 s9
+      chargedyn release s9
+      release s9 @10
+      charge 1 stmt
+      p5 = field s0 1 ref @11
+      chargedyn release p5
+      release p5 @12
+      move p5 s1
+      charge 1 cond
+      s11 = call RecursiveGroups::countNodes(s0) @13
+      s10 = call RecursiveGroups::isEven(s11) @14
+      brif s10 L2 L3
+    L2:
+      charge 1 stmt
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L4 L5
+    L4:
+      load s16 k5
+      le s17 s12 s16
+      brif s17 L6 L5
+    L5:
+      raise ::Overflow @15
+    L6:
+      ret s12
+    L7:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s19 k1
+      copy s18 s19
+      load s20 k0
+      le s21 s20 s18
+      brif s21 L8 L9
+    L8:
+      load s22 k5
+      le s23 s18 s22
+      brif s23 L10 L9
+    L9:
+      raise ::Overflow @16
+    L10:
+      ret s18
+    L11:
+      ret

@@ -34,11 +34,36 @@ const fn p(name: &'static str, params: u32, result: bool) -> InRuntime {
 /// Grows as the phases do; a name absent here is either written in Alúma or not
 /// implemented yet, and `almbe` says so rather than emitting a call to nothing.
 pub const IN_RUNTIME: &[InRuntime] = &[
+    // [9] The overview table.
+    p("len", 1, true),
+    p("ord", 1, true),
+    p("chr", 1, true),
+    p("hashInt", 1, true),
+    p("hashString", 1, true),
+    p("assert", 1, false),
     // [9.2] Text and standard streams.
     p("write", 1, false),
     p("writeLine", 1, false),
     p("writeErr", 1, false),
     p("writeErrLine", 1, false),
+    p("readLine", 0, true),
+    p("intStr", 1, true),
+    p("charStr", 1, true),
+    p("strInt", 1, true),
+    // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
+    // table, so none of them is one of [9]'s polymorphic built-ins.
+    p("band", 2, true),
+    p("bor", 2, true),
+    p("bxor", 2, true),
+    p("bnot", 1, true),
+    p("shl", 2, true),
+    p("shr", 2, true),
+    p("rotl", 2, true),
+    p("rotr", 2, true),
+    p("wrapAdd", 2, true),
+    p("wrapSub", 2, true),
+    p("wrapMul", 2, true),
+    p("gcd", 2, true),
 ];
 
 /// Is this a `std` procedure the runtime supplies?

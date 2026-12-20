@@ -1,0 +1,28 @@
+# name: the std procedures the runtime supplies
+# source: documentation/language_reference.md:9.5
+mode = run
+main = Library.alm
+exit = 42
+
+# Every line is fixed by [9] or [9.5]: the bit and wrap results, and the two hashes,
+# which are "the same on every run and in every implementation".
+[stdout]
+5
+42
+-17
+A
+65
+8
+14
+6
+-1
+1024
+-1
+0
+2
+6
+0
+2938590176187398597
+2607821981565500683
+
+[stderr] exact

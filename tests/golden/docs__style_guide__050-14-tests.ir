@@ -1,0 +1,185 @@
+program main=Tests
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record IntList::Cell { value:2@1, link:4@2 }
+  1 record IntList::List { head:4@1, size:2@2 }
+  2 int
+  3 named IntList::Cell 0
+  4 ref 3
+  5 named IntList::List 1
+  6 bool
+constants
+  0 int 1
+  1 int 4
+  2 int 0
+  3 int 255
+module IntList
+  exception Empty
+  proc IntList::drop params=1 result=- places=5 defers=0
+    slot 0 : 5 param
+    slot 1 : 2
+    slot 2 : 2
+    site 0 "l.head"
+    site 1 "l.head.link"
+    site 2 "l.size"
+    site 3 "l.size - 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = field s0 0 ref @0
+      p1 = field s0 0 ref @1
+      p2 = field p1 1 ref @1
+      chargedyn release p0
+      release p0 @1
+      move p0 p2
+      charge 1 stmt
+      p3 = field s0 1 ref @2
+      p4 = field s0 1 ref @2
+      load s1 k0
+      isub s2 p4 s1 @3
+      copy p3 s2
+      ret
+  proc IntList::push params=2 result=- places=6 defers=0
+    slot 0 : 5 param
+    slot 1 : 2 param
+    slot 2 : 4 owns
+    slot 3 : 4 owns
+    slot 4 : 2
+    slot 5 : 2
+    site 0 "new(Cell)"
+    site 1 "c := new(Cell)"
+    site 2 "c.value"
+    site 3 "x"
+    site 4 "c.link"
+    site 5 "l.head"
+    site 6 "c"
+    site 7 "l.size"
+    site 8 "l.size + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s3 3 @0
+      chargedyn release s2
+      release s2 @0
+      move s2 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      p0 = field s2 0 ref @2
+      copy p0 s1
+      charge 1 stmt
+      p1 = field s2 1 ref @4
+      p2 = field s0 0 ref @5
+      chargedyn release p1
+      release p1 @5
+      move p1 p2
+      charge 1 stmt
+      p3 = field s0 0 ref @5
+      chargedyn release p3
+      release p3 @6
+      move p3 s2
+      charge 1 stmt
+      p4 = field s0 1 ref @7
+      p5 = field s0 1 ref @7
+      load s4 k0
+      iadd s5 p5 s4 @8
+      copy p4 s5
+      ret
+  proc IntList::pop params=1 result=2 places=3 defers=0
+    slot 0 : 5 param
+    slot 1 : 2
+    slot 2 : 4 owns
+    slot 3 : 6
+    slot 4 : 2
+    site 0 "l.head"
+    site 1 "l.head ~ nil"
+    site 2 "raise Empty"
+    site 3 "l.head.value"
+    site 4 "drop(l)"
+    site 5 "x"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      p0 = field s0 0 ref @0
+      nil s2
+      same s3 p0 s2
+      chargedyn release s2
+      release s2 @1
+      brif s3 L2 L3
+    L2:
+      charge 1 stmt
+      raise IntList::Empty @2
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      p1 = field s0 0 ref @3
+      p2 = field p1 0 ref @3
+      copy s1 p2
+      charge 1 stmt
+      call IntList::drop(s0) @4
+      charge 1 stmt
+      copy s4 s1
+      ret s4
+    L5:
+      ret
+module Tests
+  proc Tests::start params=0 result=2 places=0 defers=0
+    slot 0 : 5 owns
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 6
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 6
+    slot 9 : 2
+    slot 10 : 6
+    site 0 "IntList::push(l, 4)"
+    site 1 "IntList::pop(l)"
+    site 2 "assert(IntList::pop(l) = 4)"
+    site 3 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s1 k1
+      call IntList::push(s0, s1) @0
+      charge 1 stmt
+      s2 = call IntList::pop(s0) @1
+      load s3 k1
+      eq s4 s2 s3
+      call std::assert(s4) @2
+      charge 1 stmt
+      load s6 k2
+      copy s5 s6
+      load s7 k2
+      le s8 s7 s5
+      brif s8 L1 L2
+    L1:
+      load s9 k3
+      le s10 s5 s9
+      brif s10 L3 L2
+    L2:
+      raise ::Overflow @3
+    L3:
+      ret s5
+    L4:
+      ret

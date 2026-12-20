@@ -1,0 +1,81 @@
+program main=Layout
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 refarray 0
+  2 bool
+constants
+  0 int 0
+  1 int 1
+module Layout
+  proc Layout::largest params=1 result=0 places=3 defers=0
+    slot 0 : 1 param
+    slot 1 : 0
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 0
+    slot 5 : 0
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 0
+    slot 9 : 0
+    slot 10 : 0
+    site 0 "values[0]"
+    site 1 "1"
+    site 2 "len(values)"
+    site 3 "values[i]"
+    site 4 "i + 1"
+    site 5 "best"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      p0 = elem s0 s3 ref @0
+      copy s1 p0
+      charge 1 stmt
+      load s4 k1
+      copy s2 s4
+      br L1
+    L1:
+      charge 1 cond
+      s5 = call std::len(s0) @2
+      lt s6 s2 s5
+      brif s6 L3 L2
+    L3:
+      charge 1 cond
+      p1 = elem s0 s2 ref @3
+      lt s7 s1 p1
+      brif s7 L5 L6
+    L5:
+      charge 1 stmt
+      p2 = elem s0 s2 ref @3
+      copy s1 p2
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s2 s8 @4
+      copy s2 s9
+      br L1
+    L2:
+      charge 1 stmt
+      copy s10 s1
+      ret s10
+    L7:
+      ret

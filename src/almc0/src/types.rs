@@ -197,6 +197,15 @@ impl Types {
             .find(|id| self.kind(*id) == want)
     }
 
+    /// A predefined type by the name it is interned under.
+    ///
+    /// Always present for `int`, `bool`, `char` and `byte`, which `build` interns first
+    /// so that their ids are stable and small. An `Option` for the same reason as
+    /// `interned_ref_array_of_char`: a `Types` built by hand in a test has none of them.
+    pub fn interned(&self, name: &str) -> Option<TypeId> {
+        self.interned.get(name).copied()
+    }
+
     /// `String` as the library declares it: `ref array of char` [3.4].
     ///
     /// Always present: `build` interns it, because `std`'s signatures are stated in it.

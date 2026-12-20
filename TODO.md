@@ -167,20 +167,20 @@ is what makes "alongside" checkable.
 - [ ] `int`: checked arithmetic, `Overflow`, Euclidean `div`/`mod`, `DivideByZero`, the min-int/`_1` case [7.3]
 - [ ] Decimal: base-10^18 limbs, exact `+ - *`, division at the sum of scales, comparison by value, `Overflow`/`LostPrecision` at assignment [7.4]
 - [ ] `divide`, `rescale`, all six rounding modes; `units`, `fromUnits`, `power` with constant exponent, `floor`, `ceiling`, `truncate`, `sign`, `scaleOf` [7.4, 9.5]
-- [ ] `char` as a code point; strings as `ref array of char`; `ord`, `chr` with `InvalidCharacter`
+- [x] `char` as a code point; strings as `ref array of char`; `ord`, `chr` with `InvalidCharacter` — *the runtime allocates strings against a descriptor of its own, because a string `intStr` or `readLine` makes has no site in the program whose type could be read*
 - [ ] Call depth: `--depth` and `StackOverflow` counted in calls [8.5.2]
 - [ ] Exception unwinding through frames, handlers and deferred calls, 1 step per frame [8.4] — *frames, handlers and the deferred calls all unwind; the per-frame step does not. A failing deferred call replaces the exception on its way out [5.1], which is why `report::capture` has no “keep the first” guard: A-003's original record is kept by `reraise` emitting a branch and no call, not by a guard*
 - [x] Report formatter [7.5]: `uncaught`/`failed` forms, module-qualified names, `evaluating:` source text, call chain, `parent: task N`, init form — *the `uncaught` form, pinned by `tests/conformance/run-report` against [7.5]'s own worked example, to standard error, exit 1. The `failed`, `parent:` and init forms are Phase 6*
 - [ ] Exit statuses: 0, the `int` form 0–255 with `Overflow` on `return`, 1 for uncaught, 1 for undelivered failure
 - [ ] Minimal round loop: per-task output buffer flushed at the boundary; reads complete at boundaries [8.3]
-- [ ] `write`, `writeLine`, `writeErr`, `writeErrLine`, `readLine()` with `nil` at end of input [9.2]
-- [ ] `intStr`, `strInt`, `fixedStr`, `strFixed`, `charStr`; number-text rules and `FormatError` [9.2]
+- [x] `write`, `writeLine`, `writeErr`, `writeErrLine`, `readLine()` with `nil` at end of input [9.2] — *`readLine` flushes before it blocks, which is what a round boundary would have done; the per-round reading rule is Phase 6*
+- [ ] `intStr`, `strInt`, `fixedStr`, `strFixed`, `charStr`; number-text rules and `FormatError` [9.2] — *`intStr`, `charStr` and `strInt` done; the two `fixed` forms wait on run-time decimals*
 - [ ] UTF-8 encode/decode at the edges with `BadEncoding` [9.2]
-- [ ] `assert` showing the source text of its condition [9]
+- [x] `assert` showing the source text of its condition [9] — *nothing in the runtime arranges the text: the frame's site is the argument's own expression, stored by the caller before the call, and the report reads it from the frame (abi §3)*
 - [ ] `args()`, per-task copy [9.1]
-- [ ] Bit and wrap operations: `band`, `bor`, `bxor`, `bnot`, `wrapAdd`, `wrapSub`, `wrapMul`, `rotl`, `rotr`, `shl`, `shr` [9.5]
-- [ ] `abs`, `min`, `max`, `gcd` [9.5]
-- [ ] `hashInt`, `hashString` — FNV-1a exactly as specified, top bit cleared [9]
+- [x] Bit and wrap operations: `band`, `bor`, `bxor`, `bnot`, `wrapAdd`, `wrapSub`, `wrapMul`, `rotl`, `rotr`, `shl`, `shr` [9.5]
+- [ ] `abs`, `min`, `max`, `gcd` [9.5] — *`gcd` done, on unsigned magnitudes so that `gcd(i64::MIN, 0)` is `Overflow` rather than wrapping; `abs`/`min`/`max` are polymorphic over `int` and `fixed` and wait on run-time decimals*
+- [x] `hashInt`, `hashString` — FNV-1a exactly as specified, top bit cleared [9] — *pinned by known answers computed independently: the first version used a prime with one hex digit too many, which is a different function that returns plausible numbers for every input*
 - [x] **M1: `Hello` runs as a native binary** — **done**
 - [ ] `lib/std/` in Alúma: `concat`, `stringcmp`, `stringEqual`, `substring`, `find`, `startsWith`, `endsWith`, `join`, `split`, `repeat`, `padLeft`, `padRight`, `trim` [9.4]
 - [ ] `std` tests per style guide §13

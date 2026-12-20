@@ -2003,6 +2003,17 @@ impl Body<'_, '_, '_> {
         match result {
             Some(id) => Some(self.low.ty(id)),
             None => {
+                // `len` again: no signature to read a result type from, and the checker
+                // has already decided it is an `int` [9]. Asking the type graph is
+                // cheaper than threading the checker's answer down here, and it is the
+                // same answer — the graph interns `int` first of all (`types::build`).
+                if module == alm_core::library::MODULE
+                    && alm_core::library::in_runtime(&call.callee.name.text)
+                        .is_some_and(|l| l.result)
+                    && let Some(int) = self.low.types.interned("int")
+                {
+                    return Some(self.low.ty(int));
+                }
                 // A library name or a built-in: `callee_and_args` would report the same
                 // thing, but it has not run yet and the temporary is needed first.
                 self.low
@@ -2039,14 +2050,17 @@ impl Body<'_, '_, '_> {
         let name = &call.callee.name.text;
         let hidden =
             self.named.contains_key(name) || self.low.facts.sigs.get(&self.module, name).is_some();
-        if !hidden
-            && self
-                .low
-                .facts
-                .sigs
-                .get(alm_core::library::MODULE, name)
-                .is_some()
-        {
+        // A signature, or a runtime-supplied name with none: `len` [9] is polymorphic
+        // over "any array" and so has no signature to find, and [4.1] makes it one of the
+        // names a module cannot hide in the first place.
+        let in_library = self
+            .low
+            .facts
+            .sigs
+            .get(alm_core::library::MODULE, name)
+            .is_some()
+            || alm_core::library::in_runtime(name).is_some();
+        if !hidden && in_library {
             return alm_core::library::MODULE.to_owned();
         }
         self.module.clone()
@@ -2061,10 +2075,20 @@ impl Body<'_, '_, '_> {
         let module = self.home_of(call);
         let name = call.callee.name.text.clone();
         if self.low.facts.sigs.get(&module, &name).is_none() {
-            // A library name, or a built-in: both arrive with Phase 4 and Phase 6, and
-            // lowering one as an ordinary call would emit a call to nothing.
-            self.low.not_yet(call.span, &format!("a call to `{name}`"));
-            return None;
+            // A polymorphic built-in the runtime supplies: `len` [9] is the one whose
+            // parameter no signature can state — "any array" — so the checker owns its
+            // rules and there is nothing in `sigs` to read. The call is still an ordinary
+            // call (abi §12), and every argument is a pointer to a place whatever its
+            // type, so no declared parameter type is needed to lower one.
+            let supplied = module == alm_core::library::MODULE
+                && alm_core::library::in_runtime(&name)
+                    .is_some_and(|l| l.params as usize == call.args.len());
+            if !supplied {
+                // A library name, or a built-in: both arrive with Phase 4 and Phase 6,
+                // and lowering one as an ordinary call would emit a call to nothing.
+                self.low.not_yet(call.span, &format!("a call to `{name}`"));
+                return None;
+            }
         }
         let params: Vec<Option<crate::types::TypeId>> = self
             .low

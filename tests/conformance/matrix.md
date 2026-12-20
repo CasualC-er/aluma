@@ -408,6 +408,17 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a released handle is reused, so the generation is what separates its occupants (§11) | `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on`, `tests/conformance/run-stale-tap` | tested |
 | a tap of `nil` is 0 and dereferences to null without raising: that is `NilReference`'s question (§11) | `almrt::tests::the_tap_of_nil_is_zero_and_raises_nothing` | tested |
 | a deferred call that fails replaces the exception already on its way out, and the remaining records still run [5.1] | `tests/conformance/run-defer` | partial (the replacement is not pinned) |
+| `len(a)` for any array, read from the object prefix; `nil` raises `NilReference` [9] | `tests/conformance/run-library` | tested |
+| `ord`, `chr` with `InvalidCharacter` outside the code points [9] | `tests/conformance/run-library` | tested |
+| `intStr`, `charStr`, `strInt` and [9.2]'s number text: digits, an optional `-`, leading zeros, no `+` | `tests/conformance/run-library` | tested |
+| `strInt` raises `FormatError` on text that is not a number and `Overflow` on one out of range [9.2] | `tests/conformance/run-library` | partial (`Overflow` is not pinned) |
+| `readLine()` answers the line without its terminator, or `nil` at end of input [9.2] | `tests/docs/guide/022-1-two-small-programs` | todo (blocked on `concat`) |
+| `hashInt`, `hashString`: 64-bit FNV-1a with the top bit cleared, the same everywhere [9] | `almrt::tests::the_hashes_are_the_published_fnv1a`, `tests/conformance/run-library` | tested |
+| `assert(c)` raises `AssertFailed`, and the report shows the source text of `c` [9] | `tests/conformance/run-library` | partial (the report text is not pinned) |
+| the bit operations never overflow and the wrap operations never raise [9.5] | `tests/conformance/run-library` | tested |
+| `shl`/`shr` by 64 or more give 0, or 0 or -1 by the sign; the rotates take the count modulo 64 [9.5] | `tests/conformance/run-library` | tested |
+| `shl`, `shr`, `rotl`, `rotr` raise `NegativeSize` on a negative count [9.5] | — | todo |
+| `gcd` is non-negative, with `gcd(0, 0) = 0` [9.5] | `tests/conformance/run-library` | tested |
 | a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward

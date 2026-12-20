@@ -50,7 +50,7 @@ pub fn flush() {
 ///
 /// # Safety
 /// `s` is a `ref array of char` as `abi.md` §11 lays one out, or null.
-unsafe fn read(s: *const u8) -> String {
+pub(crate) unsafe fn read(s: *const u8) -> String {
     if s.is_null() {
         return String::new();
     }
@@ -64,6 +64,47 @@ unsafe fn read(s: *const u8) -> String {
         text.push(char::from_u32(point).unwrap_or('\u{FFFD}'));
     }
     text
+}
+
+/// The descriptor of a `String`: `ref array of char`, four bytes an element [7.3].
+///
+/// Built here rather than taken from the program, because a string the *runtime* makes —
+/// `intStr`, `readLine` — has no site in the program whose type could be read. It
+/// describes the same shape `almbe` emits for `ref array of char`, which is what lets a
+/// program release one it never allocated.
+struct Shared<T>(T);
+unsafe impl<T> Sync for Shared<T> {}
+static STRING: Shared<crate::TypeDesc> = Shared(crate::TypeDesc {
+    // Kind 0: a `char` holds no references, so a release frees the object and walks
+    // nothing.
+    kind: 0,
+    element_bytes: 4,
+    units: 0,
+    count: 0,
+    members: std::ptr::null(),
+});
+
+/// The descriptor every runtime-made string is allocated and released against.
+pub(crate) fn string_type() -> *const crate::TypeDesc {
+    &STRING.0
+}
+
+/// Allocate a `String` holding `text`'s code points [9.2].
+///
+/// Null when the allocation would pass the memory limit, `OutOfMemory` already raised:
+/// `alm_new`'s result is the object and it has no status to return (abi §11).
+pub(crate) fn new(text: &str) -> *mut u8 {
+    let points: Vec<u32> = text.chars().map(|c| c as u32).collect();
+    // Sound: `string_type()` is a constant of exactly this shape and the length is the
+    // count of code points, which is what [9.2] makes the length of a string.
+    let object = unsafe { crate::alm_new(string_type(), points.len() as i64) };
+    if object.is_null() {
+        return object;
+    }
+    for (i, point) in points.iter().enumerate() {
+        unsafe { object.cast::<u32>().add(i).write(*point) };
+    }
+    object
 }
 
 /// `write(text)`, `writeLine(text)`, and the two error-stream forms [9.2].

@@ -189,11 +189,80 @@ fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
             },
         )
     };
+    // The primitives are interned first and their ids are stable (`types::build`), so a
+    // lookup here cannot fail for a well-formed type graph; a `None` means the graph was
+    // not built, and then there is nothing to register against.
+    let (Some(int), Some(ch), Some(bool_)) = (
+        types.interned("int"),
+        types.interned("char"),
+        types.interned("bool"),
+    ) else {
+        return;
+    };
+    let one = |name: &'static str, param: TypeId, pname: &'static str, result: Option<TypeId>| {
+        (
+            name,
+            Sig {
+                params: vec![Param::Value(Some(param))],
+                result,
+                has_result: result.is_some(),
+                span: at,
+                names: vec![pname.to_owned()],
+            },
+        )
+    };
+    let two = |name: &'static str, param: TypeId, result: Option<TypeId>| {
+        (
+            name,
+            Sig {
+                params: vec![Param::Value(Some(param)), Param::Value(Some(param))],
+                result,
+                has_result: result.is_some(),
+                span: at,
+                names: vec!["a".to_owned(), "b".to_owned()],
+            },
+        )
+    };
+    let ints = |name: &'static str| two(name, int, Some(int));
     for (name, sig) in [
         text("write"),
         text("writeLine"),
         text("writeErr"),
         text("writeErrLine"),
+        // [9.2]: `readLine()` answers the next line "or `nil` at end of input", so its
+        // result is a `String` and a `nil` test is how a program sees the end.
+        (
+            "readLine",
+            Sig {
+                params: vec![],
+                result: Some(string),
+                has_result: true,
+                span: at,
+                names: vec![],
+            },
+        ),
+        one("intStr", int, "n", Some(string)),
+        one("charStr", ch, "c", Some(string)),
+        one("strInt", string, "s", Some(int)),
+        one("ord", ch, "c", Some(int)),
+        one("chr", int, "n", Some(ch)),
+        one("hashInt", int, "n", Some(int)),
+        one("hashString", string, "s", Some(int)),
+        // [9]: "raises `AssertFailed` if the `bool` `c` is false".
+        one("assert", bool_, "c", None),
+        // [9.5]'s bit and wrap operations, every one of them `int` to `int`.
+        ints("band"),
+        ints("bor"),
+        ints("bxor"),
+        one("bnot", int, "a", Some(int)),
+        ints("shl"),
+        ints("shr"),
+        ints("rotl"),
+        ints("rotr"),
+        ints("wrapAdd"),
+        ints("wrapSub"),
+        ints("wrapMul"),
+        ints("gcd"),
     ] {
         debug_assert!(
             alm_core::library::in_runtime(name).is_some(),
