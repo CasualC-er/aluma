@@ -11,6 +11,7 @@ name = "almbe"
 version = "0.0.0"
 dependencies = [
  "alm-core",
+ "almc0",
 ]
 
 [[package]]

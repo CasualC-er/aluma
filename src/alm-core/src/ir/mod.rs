@@ -1094,7 +1094,7 @@ fn through_text(t: Through) -> &'static str {
     }
 }
 
-fn instr_text(i: &Instr) -> String {
+pub fn instr_text(i: &Instr) -> String {
     match i {
         Instr::Field {
             dst,

@@ -342,6 +342,16 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an owning slot and a borrow never collapse: releasing a borrow frees the caller's object [7.2, 7.6] | `abi::tests::an_owning_slot_and_a_borrow_never_collapse` | tested |
 | a status is two values; the exception's identity is in the in-flight record (§6, ADR-006) | `abi::tests::a_status_is_two_values` | tested |
 | a name is mangled as `alm.<module>.<name>`, with no type encoding [4.1] | `abi::tests::a_mangled_name_is_the_qualified_name_and_nothing_more` | tested |
+| the emitted module is `.ll` LLVM will take — `llvm-as` is the grammar, not a second parser | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| a procedure returns a status and writes its result through `%out` (§5) | `almbe emit::the_module_scaffolding_assembles` | tested |
+| every argument is a pointer to a place, never a copy, because a variable argument is a true alias [7.2] | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| `%out` is null for a procedure with no result (§5) | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| every call is followed by a test of the status and a branch; no `invoke`, no landing pad (§6, ADR-006) | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| `int` arithmetic raises `Overflow` rather than wrapping, so each operation is checked [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| a parameter is stored into its frame word, so the frame describes itself to the release walk (§3.1) | `almbe emit::the_module_scaffolding_assembles` | tested |
+| the call site is recorded before the call, because the callee cannot know the caller's (§3, [7.5]) | — | todo |
+| one step per frame unwound, charged on the exit path (§6, [8.4]) | — | todo |
+| `--depth` is enforced at `alm_enter`, which raises `StackOverflow` [8.9] | — | todo |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

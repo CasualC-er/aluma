@@ -145,7 +145,7 @@ is what makes "alongside" checkable.
 ## Phase 3b — `almbe`: IR → LLVM → binary
 
 - [x] `almrt` ABI definition in `alm-core`: frame objects, places, exception status, step counter, allocation and charge entry points — *`documentation/abi.md` is normative, `alm-core::abi` is the machine-readable half, and the tests read the document so the two cannot drift. Word count is kept distinct from [8.4]'s unit: the unit prices the program and is observable through `OutOfMemory`, the word describes the machine, and they differ for `byte`*
-- [ ] Textual `.ll` emission for the whole IR (D1)
+- [ ] Textual `.ll` emission for the whole IR (D1) — *the arithmetic, comparison, control, call and charge subset emits and assembles; `llvm-as` is the grammar, and a program `almbe` cannot emit is named by `NotYet` rather than mis-emitted. Still `NotYet`: records and fixed-length arrays, `fixed` constants and arithmetic, Euclidean `div`/`mod`, allocation, `field`/`elem`/`shared`, run-time charges, and the whole of `try`*
 - [ ] Exceptions as status-and-branch; no `invoke`, no landing pads, no personality (D6)
 - [ ] Frame linking and slot-map emission as data sections (D4)
 - [ ] Function and call attributes: nothing `readnone`/`willreturn` that can raise, release or yield; frame stores ordered before calls that can release; step counter not hoisted (§2.4)

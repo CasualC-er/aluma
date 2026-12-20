@@ -83,6 +83,10 @@ jobs:
       # The snapshots, without ALM_BLESS: in CI a difference is a report, never an
       # approval. Blessing here would make every change agree with itself.
       - run: cargo test -p almc0 --test golden -- --nocapture
+      # The emission gate. `llvm-as` is the grammar: this job's runners have the pinned
+      # LLVM, so a skip here (no `llvm-as`) would mean the pinning broke, not that the
+      # check is optional.
+      - run: cargo test -p almbe --test emit -- --nocapture
       # Phase 8: fail the job if the conformance matrix has an unmapped spec rule.
 
   # Phase 11 (M8): reproduce the whole bootstrap from a clean checkout —

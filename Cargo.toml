@@ -19,6 +19,11 @@ publish = false
 
 [workspace.dependencies]
 alm-core = { path = "src/alm-core" }
+# `almbe`'s emission tests compile a corpus program through the real front end rather
+# than from a hand-built `Program`, so that what is emitted from is what `almc0`
+# actually produces. A dev-dependency only, and the direction is test-only: nothing in
+# `almbe` proper knows about the compiler.
+almc0 = { path = "src/almc0" }
 
 # The whole point of ADR-008 is byte-exact output, and of ADR-013 is that a wrong
 # answer is the only signal we get. Overflow checks stay on in release builds:
