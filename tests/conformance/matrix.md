@@ -351,6 +351,11 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | every call is followed by a test of the status and a branch; no `invoke`, no landing pad (§6, ADR-006) | `almbe emit::every_program_almbe_emits_assembles` | tested |
 | `int` arithmetic raises `Overflow` rather than wrapping, so each operation is checked [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
 | a parameter is stored into its frame word, so the frame describes itself to the release walk (§3.1) | `almbe emit::the_module_scaffolding_assembles` | tested |
+| a record is inline wherever it is written — a local, a field, an element; only a `ref` to one is a pointer (§3.1) | `almbe emit::every_program_almbe_emits_assembles`, `tests/conformance/run-records` | tested |
+| a field is reached by word offset, computed from the field *types*; the IR's offsets are units and differ for `byte` (§13.2) | `tests/conformance/run-records`, `tests/docs/guide/033-10-modules` | tested |
+| a type descriptor is emitted per type, and a record holding a `ref` to its own type terminates (§13) | `tests/conformance/run-records` | tested |
+| a member table is named after the descriptor that owns it, so a self-referential record does not emit the name twice (§13) | `tests/conformance/run-records` | tested |
+| a record result is returned by value through `%out`, so a whole record has a slot type (§5, [4.2]) | `almbe emit::every_program_almbe_emits_assembles` | partial |
 | the call site is recorded before the call, because the callee cannot know the caller's (§3, [7.5]) | — | todo |
 | one step per frame unwound, charged on the exit path (§6, [8.4]) | — | todo |
 | `--depth` is enforced at `alm_enter`, which raises `StackOverflow` [8.9] | — | todo |
@@ -381,8 +386,15 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the task block's offsets are the ones compiled code uses (abi §2) | `almrt` compile-time assertions | tested |
 | a frame's storage joins the live size at entry and leaves it at exit [8.5.1] | — | todo |
 | `--depth` is enforced at `alm_enter`, raising `StackOverflow` [8.9] | — | todo |
-| an allocation past the limit raises `OutOfMemory` and answers null [8.5] | — | todo |
-| a release frees the object, moves its generation on and uncounts its units [7.6] | — | todo |
+| an allocation past the limit raises `OutOfMemory` and answers null [8.5] | `tests/conformance/run-out-of-memory` | tested |
+| the report of a failed allocation names the allocation itself, not the statement around it [7.5] | `tests/conformance/run-out-of-memory` | tested |
+| a frame refused for want of memory is not on the frame list, so its report has no chain [8.5.1], (§3) | `tests/conformance/run-out-of-memory` | partial |
+| a release frees the object, moves its generation on and uncounts its units [7.6] | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | partial (the generation needs `StaleTap`) |
+| releasing a record frees what it owns, depth first and in field order, and answers how many [7.6], [8.4] | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
+| a borrowing member is never released: freeing it would free an object its owner still holds [7.2, 7.6] | `almrt::tests::a_borrowing_member_is_not_released` | tested |
+| `release` empties its place and releasing `nil` frees nothing, so release is idempotent (ir §3.4) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
+| an object's payload in bytes and its size in units are different questions; a `byte` is an eighth of a unit [8.4] | `almrt::tests::an_arrays_shape_follows_the_unit_table` | tested |
+| a record's size is a property of its type, so the descriptor carries it and the length at the call site is 0 (§13) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
 | a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward

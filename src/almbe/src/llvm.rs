@@ -176,9 +176,15 @@ impl Emitter<'_> {
             | IrType::Reply(_)
             | IrType::View(_)
             | IrType::Publisher(_) => "ptr".to_owned(),
-            IrType::Record { module, name, .. } => {
-                return Err(NotYet(format!("a record slot ({module}::{name})")));
+            // A record is inline wherever it is written, and the frame is an array of
+            // words, so a whole record is the words it occupies. Its fields are reached
+            // by word offset (abi §3.1), which is why this type is needed only where a
+            // record moves as a whole — a by-value result, chiefly [4.2].
+            IrType::Record { .. } => {
+                format!("[{} x i64]", slot_words(types, ty)?)
             }
+            // A fixed-length array is the same shape, but nothing indexes one yet, so
+            // admitting the slot would only move the refusal to `elem`.
             IrType::Array { .. } => return Err(NotYet("a fixed-length array slot".to_owned())),
             IrType::Named { .. } => unreachable!("underlying() resolved the name"),
         })
@@ -190,38 +196,120 @@ impl Emitter<'_> {
         Function::emit(self, proc)
     }
 
-    /// The descriptor of a type, for the release walk (abi §13).
+    /// The descriptor of a type, for allocation and the release walk (abi §13).
     ///
-    /// Only kind 0 so far: a type that holds no owning reference, where releasing is
-    /// freeing the object and nothing else. Kinds 1 and 2 need the field and element
-    /// walks, which arrive with records and arrays.
-    fn descriptor_of(&mut self, ty: ir::TypeId) -> Result<String, NotYet> {
+    /// Keyed on the type `new` or `release` names — a `ref R` or a `ref array of T` —
+    /// and describing the object on the *other* side of that reference.
+    fn descriptor_of(&mut self, ty: TypeId) -> Result<String, NotYet> {
         if let Some(name) = self.descriptors.get(&ty.0) {
             return Ok(name.clone());
         }
-        // Through the reference, not at it. `Types::owns_references` answers "does a
-        // *slot* of this type need looking at", which is true of every `ref` — what a
-        // descriptor describes is the object on the other side, and an array of `char`
-        // contains nothing to walk however the slot holding it is classified.
         let types = &self.program.types;
-        let inside = match types.get(types.underlying(ty)) {
-            ir::IrType::Ref(inner) | ir::IrType::RefArray(inner) => types.owns_references(*inner),
-            // Not a reference: the release walk reaches one of these only as a field or
-            // an element of something it is already walking.
-            _ => types.owns_references(ty),
+        let object = match types.get(types.underlying(ty)) {
+            IrType::Ref(inner) | IrType::RefArray(inner) => *inner,
+            // Not a reference: `release` of an inline record walks the record itself.
+            _ => ty,
         };
-        if inside {
-            return Err(NotYet(format!(
-                "a type descriptor for type {}, whose object owns references (abi §13 kinds 1 and 2)",
-                ty.0
-            )));
-        }
+        // Reserve the name before the members, so a record holding a `ref` to its own
+        // type terminates — which is the ordinary shape of a list or a tree.
         let name = format!("@.y{}", ty.0);
-        self.m.global(format!(
-            "{name} = private unnamed_addr constant {{ i32, i32, ptr }} \
-             {{ i32 0, i32 0, ptr null }}"
-        ));
         self.descriptors.insert(ty.0, name.clone());
+
+        let types = &self.program.types;
+        let body = match types.get(types.underlying(object)) {
+            IrType::Record { .. } if !types.owns_references(object) => {
+                let words = slot_words(types, object)?;
+                format!("{{ i32 0, i32 0, i32 {}, i32 0, ptr null }}", 1 + words)
+            }
+            IrType::Record { fields, .. } => {
+                let fields = fields.clone();
+                let offsets = field_words(&self.program.types, object)?;
+                let units = 1 + slot_words(&self.program.types, object)?;
+                let members = self.members(&name, &fields, &offsets)?;
+                format!(
+                    "{{ i32 1, i32 0, i32 {units}, i32 {}, ptr {members} }}",
+                    fields.len()
+                )
+            }
+            _ => {
+                // A `ref array`. Its *elements* holding references is kind 2, which
+                // needs the element walk and arrives with arrays of records.
+                let element = match types.get(types.underlying(ty)) {
+                    IrType::RefArray(e) => *e,
+                    other => {
+                        return Err(NotYet(format!(
+                            "a type descriptor for {other:?}, which is neither a record nor an array"
+                        )));
+                    }
+                };
+                if types.owns_references(element) {
+                    return Err(NotYet(
+                        "a type descriptor for an array whose elements own references (abi §13 kind 2)"
+                            .to_owned(),
+                    ));
+                }
+                let bytes = element_bytes(types, element)?;
+                format!("{{ i32 0, i32 {bytes}, i32 0, i32 0, ptr null }}")
+            }
+        };
+        self.m.global(format!(
+            "{name} = private unnamed_addr constant {{ i32, i32, i32, i32, ptr }} {body}"
+        ));
+        Ok(name)
+    }
+
+    /// The member table of a record descriptor: one row per field (abi §13).
+    ///
+    /// Named after the descriptor that owns it. A counter would not do: a field whose
+    /// type is a reference recurses, and a self-referential record — the ordinary shape
+    /// of a list — then reaches this point twice with the counter unmoved, emitting the
+    /// same global name for two tables.
+    fn members(
+        &mut self,
+        owner: &str,
+        fields: &[ir::Field],
+        offsets: &[u64],
+    ) -> Result<String, NotYet> {
+        let mut rows = Vec::with_capacity(fields.len());
+        for (f, word) in fields.iter().zip(offsets) {
+            let types = &self.program.types;
+            let owns = types.owns_references(f.ty);
+            let aggregate = matches!(
+                types.get(types.underlying(f.ty)),
+                IrType::Record { .. } | IrType::Array { .. }
+            );
+            // A field that is a `tap` owns nothing [7.6], so it is kind 2 and is never
+            // released — the same number a borrowing frame slot gets, for the same
+            // reason (abi §4).
+            let tap = matches!(
+                types.get(types.underlying(f.ty)),
+                IrType::Tap(_) | IrType::TapArray(_)
+            );
+            let kind = if tap {
+                abi::SlotKind::Borrows
+            } else if aggregate && owns {
+                abi::SlotKind::Aggregate
+            } else if owns {
+                abi::SlotKind::Owns
+            } else {
+                abi::SlotKind::Plain
+            };
+            let ty = if kind == abi::SlotKind::Plain {
+                "ptr null".to_owned()
+            } else {
+                format!("ptr {}", self.descriptor_of(f.ty)?)
+            };
+            rows.push(format!(
+                "{{ i32, i32, ptr }} {{ i32 {word}, i32 {}, {ty} }}",
+                kind as i32
+            ));
+        }
+        let name = format!("{owner}.members");
+        self.m.global(format!(
+            "{name} = private unnamed_addr constant [{} x {{ i32, i32, ptr }}] [{}]",
+            rows.len(),
+            rows.join(", ")
+        ));
         Ok(name)
     }
 
@@ -371,6 +459,9 @@ struct Function<'p, 'e, 'a> {
     words: u64,
     /// Place register → the SSA pointer it holds, from `Field`, `Elem` or `Shared`.
     places: BTreeMap<u32, Reg>,
+    /// Place register → the type stored there, which `load` and `store` need and the IR
+    /// does not carry: a place register's type is its base's field's or element's.
+    place_tys: BTreeMap<u32, TypeId>,
     /// The task block, loaded once per procedure (abi §2). The handler dispatch reads
     /// `inflight` through it.
     task: Reg,
@@ -391,11 +482,6 @@ struct Function<'p, 'e, 'a> {
 }
 
 impl<'p, 'a> Function<'p, '_, 'a> {
-    /// The LLVM type of a slot, which is also the type stored at its word.
-    fn slot_ty(&self, slot: u32) -> Result<String, NotYet> {
-        self.e.slot_type(self.proc.slots[slot as usize].ty)
-    }
-
     /// A pointer to the word a slot starts at.
     fn slot_word(&mut self, slot: u32) -> Reg {
         let off = self.offsets[slot as usize];
@@ -436,18 +522,17 @@ impl<'p, 'a> Function<'p, '_, 'a> {
     fn slot_or_place_type(&self, place: Place) -> Result<ir::TypeId, NotYet> {
         match place {
             Place::Slot(i) => Ok(self.proc.slots[i as usize].ty),
-            Place::Computed(n) => Err(NotYet(format!("the type of place register p{n}"))),
+            Place::Computed(n) => self.place_tys.get(&n).copied().ok_or_else(|| {
+                NotYet(format!(
+                    "the type of place register p{n}, read before it is set"
+                ))
+            }),
         }
     }
 
     /// The LLVM type stored at a place.
     fn place_ty(&self, place: Place) -> Result<String, NotYet> {
-        match place {
-            Place::Slot(i) => self.slot_ty(i),
-            // A computed place's type is the field's or element's, which this slice does
-            // not reach yet: `Field`, `Elem` and `Shared` are all `NotYet`.
-            Place::Computed(n) => Err(NotYet(format!("the type of place register p{n}"))),
-        }
+        self.e.slot_type(self.slot_or_place_type(place)?)
     }
 
     fn load(&mut self, place: Place) -> Result<(Reg, String), NotYet> {
@@ -497,6 +582,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             offsets,
             words,
             places: BTreeMap::new(),
+            place_tys: BTreeMap::new(),
             task: Reg(0),
             regions,
             here: Vec::new(),
@@ -671,14 +757,52 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
 /// Words of frame storage for a slot of this type (abi §3.1).
 fn slot_words(types: &ir::Types, ty: TypeId) -> Result<u64, NotYet> {
     Ok(match types.get(types.underlying(ty)) {
-        IrType::Record { module, name, .. } => {
-            return Err(NotYet(format!("a record slot ({module}::{name})")));
+        // A record is inline wherever it is written: a local, a field, an element. Only
+        // a `ref` to one is a pointer (abi §3.1).
+        IrType::Record { fields, .. } => {
+            let mut words = 0;
+            for f in fields {
+                words += slot_words(types, f.ty)?;
+            }
+            words
         }
-        IrType::Array { .. } => return Err(NotYet("a fixed-length array slot".to_owned())),
+        IrType::Array { length, element } => length * slot_words(types, *element)?,
         IrType::Named { .. } => unreachable!("underlying() resolved the name"),
         // Everything else is one word (abi §3.1): a scalar, a reference, a tap, a handle,
         // or a pointer to a heap-allocated decimal.
         _ => 1,
+    })
+}
+
+/// The word offset of each field of a record, and the record's own size.
+///
+/// Computed from the field *types* and not from `ir::Field::offset`, which is in units
+/// (abi §13.2): the two differ wherever a field is a fixed-length array of `byte`, and
+/// the IR's offset is for the size table [8.4].
+fn field_words(types: &ir::Types, ty: TypeId) -> Result<Vec<u64>, NotYet> {
+    let IrType::Record { fields, .. } = types.get(types.underlying(ty)) else {
+        return Err(NotYet(format!(
+            "field offsets of type {}, which is not a record",
+            ty.0
+        )));
+    };
+    let mut out = Vec::with_capacity(fields.len());
+    let mut at = 0;
+    for f in fields {
+        out.push(at);
+        at += slot_words(types, f.ty)?;
+    }
+    Ok(out)
+}
+
+/// Bytes one element of a `ref array` occupies (abi §13).
+fn element_bytes(types: &ir::Types, element: TypeId) -> Result<u64, NotYet> {
+    Ok(match types.get(types.underlying(element)) {
+        // [7.3]: a `char` is a 32-bit code point and a `byte` is an 8-bit value. Every
+        // other element is a word.
+        IrType::Char => 4,
+        IrType::Byte => 1,
+        _ => slot_words(types, element)? * abi::WORD,
     })
 }
 
@@ -794,7 +918,28 @@ impl Function<'_, '_, '_> {
                 args,
                 site,
             } => self.call(*dst, module, name, args, *site),
+            // -- §3.1 Places ----------------------------------------------
+            Instr::Field {
+                dst,
+                base,
+                index,
+                through,
+                site,
+            } => self.field(*dst, *base, *index, *through, *site),
+
             // -- §3.4 Allocation ------------------------------------------
+            Instr::New { dst, ty, site } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                self.store_site(*site);
+                let object = self.e.m.reg();
+                // Length 0: a record's size is in its descriptor, because it is a
+                // property of the type and not of the call site (abi §13).
+                self.e.m.line(format!(
+                    "{object} = call ptr @{}(ptr {descriptor}, i64 0)",
+                    abi::sym::NEW
+                ));
+                self.allocated(object, *dst)
+            }
             Instr::NewText {
                 dst,
                 constant,
@@ -1194,6 +1339,111 @@ impl Function<'_, '_, '_> {
             .line(format!("br i1 {raised}, label %{fail}, label %u{}", good.0));
         self.e.m.flush_left(format!("u{}:", good.0));
         Ok(())
+    }
+
+    /// `field p k`: the place of field `k` (ir §3.1).
+    ///
+    /// Two shapes, told apart by the base's *type* and not by `through`, which says only
+    /// whether the reference can be stale:
+    ///
+    /// - an inline record — a local, a field, an element — is storage, so the field is a
+    ///   displacement and there is nothing to check;
+    /// - a `ref` or a `tap` is a pointer, so the field is a displacement from what it
+    ///   points at, and reaching through `nil` raises `NilReference` [7.5].
+    fn field(
+        &mut self,
+        dst: u32,
+        base: Place,
+        index: u32,
+        through: ir::Through,
+        site: ir::Site,
+    ) -> Result<(), NotYet> {
+        if through == ir::Through::Tap {
+            // [7.6]: a generation compare against the object table, charged one step
+            // [8.4]. Arrives with the tap slice; emitting the access without the check
+            // would be a read of released storage.
+            return Err(NotYet("reaching a field through a `tap` [7.6]".to_owned()));
+        }
+        let base_ty = self.slot_or_place_type(base)?;
+        let types = &self.e.program.types;
+        let object = match types.get(types.underlying(base_ty)) {
+            IrType::Ref(inner) | IrType::Tap(inner) => Some(*inner),
+            IrType::Record { .. } => None,
+            other => {
+                return Err(NotYet(format!("a field of {other:?}, which has no fields")));
+            }
+        };
+        let record = object.unwrap_or(base_ty);
+        let offsets = field_words(&self.e.program.types, record)?;
+        let types = &self.e.program.types;
+        let IrType::Record { fields, .. } = types.get(types.underlying(record)) else {
+            return Err(NotYet(
+                "a field of something that is not a record".to_owned(),
+            ));
+        };
+        let field = fields
+            .get(index as usize)
+            .ok_or_else(|| NotYet(format!("field {index}, which the record does not have")))?;
+        let field_ty = field.ty;
+        let offset = offsets[index as usize];
+
+        let mut at = self.place_ptr(base)?;
+        if object.is_some() {
+            self.store_site(site);
+            let loaded = self.e.m.reg();
+            self.e.m.line(format!("{loaded} = load ptr, ptr {at}"));
+            self.nil_check(loaded, site)?;
+            at = loaded;
+        }
+        let place = if offset == 0 {
+            at
+        } else {
+            let r = self.e.m.reg();
+            self.e.m.line(format!(
+                "{r} = getelementptr inbounds i8, ptr {at}, i64 {}",
+                offset * abi::WORD
+            ));
+            r
+        };
+        self.places.insert(dst, place);
+        self.place_tys.insert(dst, field_ty);
+        Ok(())
+    }
+
+    /// Raise `NilReference` if a reference is `nil` [7.5].
+    fn nil_check(&mut self, reference: Reg, site: ir::Site) -> Result<(), NotYet> {
+        let empty = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{empty} = icmp eq ptr {reference}, null"));
+        let ok = self.e.m.reg();
+        self.e.m.line(format!(
+            "br i1 {empty}, label %r{}, label %r{}",
+            empty.0, ok.0
+        ));
+        self.e.m.flush_left(format!("r{}:", empty.0));
+        self.raise_predefined(alm_core::Predefined::NilReference, site)?;
+        self.e.m.flush_left(format!("r{}:", ok.0));
+        Ok(())
+    }
+
+    /// Store what `alm_new` answered, branching to the failure path on null.
+    ///
+    /// Null means the allocation would have passed the limit and `OutOfMemory` is
+    /// already raised [8.5]: `alm_new`'s result is the object, so it has no status to
+    /// return (abi §7).
+    fn allocated(&mut self, object: Reg, dst: Place) -> Result<(), NotYet> {
+        let failed = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{failed} = icmp eq ptr {object}, null"));
+        let fail = self.fail_label();
+        let ok = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("br i1 {failed}, label %{fail}, label %n{}", ok.0));
+        self.e.m.flush_left(format!("n{}:", ok.0));
+        self.store(dst, "ptr", &object.to_string())
     }
 
     /// Where a failure in the block being emitted goes (abi §6.2).

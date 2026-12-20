@@ -398,31 +398,52 @@ not procedures any Alúma program can name.
 knows a call to one is a call it may emit rather than a dangling symbol, and so the list
 cannot differ between the backend and the runtime.
 
-## 13. Type descriptors and the release walk
+## 13. Type descriptors
 
-A release has to walk what an object owns, depth first in field and index order [7.6],
-and the code that does the walking is in `almrt`, which did not compile the program. So
-`almbe` emits a **type descriptor** per type that can be released:
+`almrt` allocates and releases objects it did not compile, so `almbe` emits a **type
+descriptor** per type that reaches either:
 
 ```
-{ i32 kind, i32 count, ptr members }
+{ i32 kind, i32 element_bytes, i32 units, i32 count, ptr members }
 ```
 
 | Kind | Meaning |
 |---|---|
 | 0 | holds no references — releasing it is freeing the object and nothing else |
 | 1 | a record — `members` is `count` × `{ i32 word, i32 slot_kind, ptr type }` |
-| 2 | a `ref array` whose elements hold references — `members` is the element's descriptor and `count` its words |
+| 2 | a `ref array` whose elements hold references — `members` is the element's descriptor, `count` its words |
 
-`slot_kind` is §4's, so a field that holds a borrow or a tap is kind 2 there and is
-*never* released, exactly as for a frame slot. One numbering for both because the mistake
-is the same mistake: releasing a borrow frees an object its owner still holds.
+- **`element_bytes`** is the size of one element of a `ref array`, and 0 for a record.
+  It is here because `alm_new` is given a *length* and has to turn it into bytes, and the
+  length is the only thing the call site knows.
+- **`units`** is what [8.4] prices the whole object at, for a record, where it is a
+  constant. For an array it is 0, meaning "one for the header plus one per element" —
+  except for `byte`, which [8.4] counts as an eighth of a unit and which is exactly the
+  case `element_bytes == 1` identifies.
 
-**The charge comes after the walk, not before it.** ir §3.8 puts `chargedyn release p`
-immediately before the `release`, and [8.4] prices it per object freed — a count that does
-not exist until the walk is done. So `chargedyn release` emits nothing of its own and the
-`release` emits the walk, then charges what it returned. [8.4] permits this: "an
-operation cannot be interrupted: if it costs more than the budget left, it completes and
-the balance goes negative" — so a charge after an operation it could not have stopped is
-the same charge. The verifier still requires the pair, because the pair is what says the
-cost was accounted for at all.
+`slot_kind` is §4's, so a field holding a borrow or a tap is kind 2 there and is **never**
+released, exactly as for a frame slot. One numbering for both because the mistake is the
+same mistake: releasing a borrow frees an object its owner still holds.
+
+**Units are not bytes, again.** A record of two `byte` fields is 2 units and 2 words; an
+array of 16 `byte` elements is 2 units and 16 bytes. The unit table prices the program and
+is normative for `OutOfMemory`; the rest of this file describes the machine (§3.1, §11).
+
+### 13.1 The charge comes after the walk
+
+ir §3.8 puts `chargedyn release p` immediately before the `release`, and [8.4] prices it
+per object freed — a count that does not exist until the walk is done. So `chargedyn
+release` emits nothing of its own, and the `release` emits the walk and then charges what
+it returned.
+
+[8.4] permits this: "an operation cannot be interrupted: if it costs more than the budget
+left, it completes and the balance goes negative", so a charge after an operation that
+could not have been stopped is the same charge. The verifier still requires the pair,
+because the pair is what says the cost was accounted for at all.
+
+### 13.2 Field offsets are words here, units in the IR
+
+`ir::Field::offset` is in **units**, which is what [8.4] prices a record by. This file
+lays fields out in **words**, and the two differ wherever a field is a fixed-length array
+of `byte`. `almbe` therefore computes its own word offsets from the field types rather
+than using the IR's, and the IR's offset stays what it is for: the size table.

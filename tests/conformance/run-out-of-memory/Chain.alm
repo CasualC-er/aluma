@@ -1,0 +1,16 @@
+# An allocation past the memory limit.
+#
+# [8.5] makes it raise `OutOfMemory`, and [7.5]'s report names the allocation itself —
+# the expression that failed — rather than the statement around it.
+type Node is record
+  value: int;
+  tail: ref Node;
+end;
+
+proc start()
+  var head: ref Node;
+begin
+  head := new(Node);
+  head.value := 1;
+  head.tail := new(Node);
+end;

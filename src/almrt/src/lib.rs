@@ -13,6 +13,7 @@
 
 use std::alloc::{Layout, alloc, dealloc};
 use std::cell::UnsafeCell;
+#[cfg(not(test))]
 use std::io::Write;
 
 use alm_core::abi;
@@ -87,13 +88,33 @@ const _: () = {
 /// A type descriptor, `abi.md` §13.
 #[repr(C)]
 pub struct TypeDesc {
+    /// 0 holds no references, 1 a record with some, 2 an array whose elements have some.
     pub kind: i32,
+    /// Bytes one element of a `ref array` occupies; 0 for a record.
+    pub element_bytes: i32,
+    /// What [8.4] prices the whole object at, for a record, where it is a constant. 0
+    /// for an array, where it depends on the length.
+    pub units: i32,
     pub count: i32,
-    pub members: *const u8,
+    pub members: *const Member,
+}
+
+/// One row of a record descriptor's member table, `abi.md` §13.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Member {
+    pub word: i32,
+    /// `abi::SlotKind`, the same numbering a frame slot uses — and for the same reason:
+    /// releasing a borrow frees an object its owner still holds.
+    pub kind: i32,
+    pub ty: *const TypeDesc,
 }
 
 // The options section and the entry wrapper, which `almbe` emits into every program
 // (`abi.md` §9, §10).
+// Both symbols come from the compiled program, so neither exists when `almrt` is built
+// on its own as a test binary.
+#[cfg(not(test))]
 unsafe extern "C" {
     #[link_name = "alm_options"]
     static ALM_OPTIONS: [i64; abi::options::FIELDS.len()];
@@ -103,6 +124,7 @@ unsafe extern "C" {
 }
 
 /// Read one option by its index in `abi::options::FIELDS`.
+#[cfg(not(test))]
 fn option(field: &str) -> i64 {
     let index = abi::options::FIELDS
         .iter()
@@ -111,6 +133,14 @@ fn option(field: &str) -> i64 {
     // Sound: the section is a constant of exactly this shape, emitted by `almbe` into
     // the same program, and `index` is in range by construction.
     unsafe { ALM_OPTIONS[index] }
+}
+
+/// In a test binary there is no compiled program and so no options section. The tests
+/// that need a limit set it on the task block themselves, which is what `alm_init` would
+/// have done.
+#[cfg(test)]
+fn option(_field: &str) -> i64 {
+    0
 }
 
 // -- The task ------------------------------------------------------------------
@@ -167,12 +197,38 @@ fn objects() -> &'static mut Vec<Entry> {
 /// The prefix every heap object carries: `{ i64 length, i64 handle }` (`abi.md` §11).
 const PREFIX: usize = 16;
 
-/// The units [8.4] prices an object at: one for the header, plus its elements.
+/// An object's payload in **bytes** and its size in **units** (`abi.md` §13).
 ///
-/// Not its byte size. The unit table prices the program and is normative for
-/// `OutOfMemory`; bytes describe the machine (`abi.md` §3.1, §11).
-fn units(elements: u64) -> i64 {
-    1 + elements as i64
+/// Two different questions, which the descriptor answers separately. The unit table
+/// prices the program and is normative for `OutOfMemory` [8.4]; bytes describe the
+/// machine (§3.1, §11). They diverge for `byte`, an eighth of a unit inside an array and
+/// one byte of storage.
+///
+/// # Safety
+/// `ty` is a type descriptor, or null.
+unsafe fn shape(ty: *const TypeDesc, n: i64) -> (usize, i64) {
+    if ty.is_null() {
+        return (n as usize * abi::WORD as usize, 1 + n);
+    }
+    let element = unsafe { (*ty).element_bytes } as usize;
+    if element == 0 {
+        // A record: its size is a property of the type, so the descriptor carries it and
+        // the length at the call site is 0.
+        let units = i64::from(unsafe { (*ty).units });
+        return (
+            (units.max(1) as usize - 1) * abi::WORD as usize,
+            units.max(1),
+        );
+    }
+    // [8.4] counts a `byte` as an eighth of a unit, rounded up, and `element_bytes == 1`
+    // is exactly the `byte` case [7.3].
+    let elements = n as u64;
+    let payload = if element == 1 {
+        elements.div_ceil(8)
+    } else {
+        elements
+    };
+    (n as usize * element, 1 + payload as i64)
 }
 
 // -- Entry points (abi §7) -------------------------------------------------------
@@ -262,22 +318,23 @@ pub extern "C" fn alm_yield() {
 /// Answers null when the allocation would pass the limit, having raised `OutOfMemory`:
 /// its result is the object, so it has no status to return, and the caller branches on
 /// the null (abi §11).
+///
+/// # Safety
+/// `ty` is a type descriptor for the object being allocated, or null for an array of
+/// words, and `n` is its length — 0 for a record, whose size the descriptor states.
 #[unsafe(no_mangle)]
-pub extern "C" fn alm_new(_ty: *const TypeDesc, n: i64) -> *mut u8 {
+pub unsafe extern "C" fn alm_new(ty: *const TypeDesc, n: i64) -> *mut u8 {
     if n < 0 {
         raise(alm_core::Predefined::NegativeSize);
         return std::ptr::null_mut();
     }
+    let (payload, cost) = unsafe { shape(ty, n) };
     let t = task();
-    let cost = units(n as u64);
     if t.live + cost > t.limit {
         raise(alm_core::Predefined::OutOfMemory);
         return std::ptr::null_mut();
     }
-    // Four bytes an element: `char` is a 32-bit code point and every other element type
-    // is a word. The element size belongs in the type descriptor and arrives with the
-    // record and array slices; until then this is the one shape allocated.
-    let bytes = PREFIX + (n as usize) * 4;
+    let bytes = PREFIX + payload;
     let align = 8;
     let layout = Layout::from_size_align(bytes, align).expect("a valid layout");
     // Sound: a non-zero size, a power-of-two alignment, and the result is checked.
@@ -320,14 +377,30 @@ pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -
     if payload.is_null() {
         return 0;
     }
-    // Kind 0 is the only descriptor `almbe` emits so far: an object that owns no
-    // references, where releasing is freeing it and nothing else (abi §13).
-    let kind = if ty.is_null() {
-        0
-    } else {
-        unsafe { (*ty).kind }
-    };
-    debug_assert_eq!(kind, 0, "only kind 0 descriptors exist yet");
+    let mut freed = 0;
+    // Depth first, in field order [7.6], and **before** the object itself: the fields
+    // live in the storage that is about to be given back.
+    if !ty.is_null() && unsafe { (*ty).kind } == 1 {
+        let count = unsafe { (*ty).count } as usize;
+        let members = unsafe { (*ty).members };
+        for i in 0..count {
+            let m = unsafe { members.add(i).read() };
+            let at = unsafe { payload.add(m.word as usize * abi::WORD as usize) };
+            match m.kind {
+                k if k == abi::SlotKind::Owns as i32 => {
+                    freed += unsafe { alm_release(at.cast::<*mut u8>(), m.ty) };
+                }
+                // An inline record or array that holds references: walked in place, so
+                // its own storage is not freed — it is part of this object's.
+                k if k == abi::SlotKind::Aggregate as i32 => {
+                    freed += unsafe { release_inline(at, m.ty) };
+                }
+                // Kind 0 holds nothing; kind 2 is a borrow or a tap and is **never**
+                // released [7.2], [7.6].
+                _ => {}
+            }
+        }
+    }
     let base = unsafe { payload.sub(PREFIX) };
     let length = unsafe { base.cast::<i64>().read() };
     let handle = unsafe { base.add(8).cast::<i64>().read() } as usize;
@@ -341,9 +414,37 @@ pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -
         let layout = Layout::from_size_align(entry.bytes, entry.align).expect("the layout it had");
         unsafe { dealloc(base, layout) };
     }
-    task().live -= units(length as u64);
+    task().live -= unsafe { shape(ty, length) }.1;
     unsafe { *place = std::ptr::null_mut() };
-    1
+    freed + 1
+}
+
+/// Walk an aggregate that lives *inside* another object: free what it owns, but not
+/// itself, because its storage belongs to the object being released.
+///
+/// # Safety
+/// `at` is the aggregate's storage and `ty` describes it.
+unsafe fn release_inline(at: *mut u8, ty: *const TypeDesc) -> i64 {
+    if ty.is_null() || unsafe { (*ty).kind } != 1 {
+        return 0;
+    }
+    let count = unsafe { (*ty).count } as usize;
+    let members = unsafe { (*ty).members };
+    let mut freed = 0;
+    for i in 0..count {
+        let m = unsafe { members.add(i).read() };
+        let field = unsafe { at.add(m.word as usize * abi::WORD as usize) };
+        match m.kind {
+            k if k == abi::SlotKind::Owns as i32 => {
+                freed += unsafe { alm_release(field.cast::<*mut u8>(), m.ty) };
+            }
+            k if k == abi::SlotKind::Aggregate as i32 => {
+                freed += unsafe { release_inline(field, m.ty) };
+            }
+            _ => {}
+        }
+    }
+    freed
 }
 
 /// `(i32 exception, ptr module, ptr name) -> void` (abi §7).
@@ -399,4 +500,155 @@ pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
     // it returns, which must be in 0 to 255". The range is checked at the `return`, so
     // by here it holds.
     code as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A descriptor or member table in a `static`, which needs `Sync` it cannot derive:
+    /// it holds a raw pointer. Sound here for the same reason the task block is — these
+    /// are immutable program data, read and never written.
+    struct Shared<T>(T);
+    unsafe impl<T> Sync for Shared<T> {}
+
+    /// `Node is record value: int; tail: ref Node; end` — the descriptor `almbe` emits
+    /// for it, built here by hand so the walk can be tested without a compiler.
+    ///
+    /// Self-referential, as a list is: the member's type is the record's own
+    /// descriptor, which is why `descriptor_of` reserves its name before its members.
+    fn node_descriptor() -> &'static TypeDesc {
+        static MEMBERS: Shared<[Member; 2]> = Shared([
+            Member {
+                word: 0,
+                kind: abi::SlotKind::Plain as i32,
+                ty: std::ptr::null(),
+            },
+            Member {
+                word: 1,
+                kind: abi::SlotKind::Owns as i32,
+                ty: &NODE.0,
+            },
+        ]);
+        static NODE: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 1,
+            element_bytes: 0,
+            // One word of header, two fields.
+            units: 3,
+            count: 2,
+            members: MEMBERS.0.as_ptr(),
+        });
+        &NODE.0
+    }
+
+    /// Releasing the head of a chain frees the whole chain, and says how many [8.4].
+    ///
+    /// The count is the point: [8.4] prices a release per object, so a walk that stops
+    /// at the head would both leak the tail and charge the program too little.
+    #[test]
+    fn releasing_a_record_frees_what_it_owns_depth_first() {
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 1024;
+        let base = t.live;
+
+        // A chain of three, linked head to tail.
+        let mut nodes = [std::ptr::null_mut::<u8>(); 3];
+        for n in &mut nodes {
+            *n = unsafe { alm_new(ty, 0) };
+            assert!(!n.is_null(), "the limit is generous enough");
+        }
+        assert_eq!(task().live, base + 9, "three nodes of three units each");
+        for i in 0..2 {
+            unsafe {
+                nodes[i]
+                    .add(abi::WORD as usize)
+                    .cast::<*mut u8>()
+                    .write(nodes[i + 1])
+            };
+        }
+
+        let mut head = nodes[0];
+        let freed = unsafe { alm_release(&mut head, ty) };
+        assert_eq!(freed, 3, "the head and the two it reaches");
+        assert_eq!(task().live, base, "the live size is back where it started");
+        assert!(head.is_null(), "release empties its place (ir \u{a7}3.4)");
+
+        // And it is idempotent, which is what lets a statement-end release reach a
+        // place an earlier path through the same block already emptied.
+        assert_eq!(unsafe { alm_release(&mut head, ty) }, 0);
+    }
+
+    /// A borrowing member is never released: freeing it would free an object its owner
+    /// still holds, which is the worst single mistake available here (abi §4, [7.6]).
+    #[test]
+    fn a_borrowing_member_is_not_released() {
+        static MEMBERS: Shared<[Member; 1]> = Shared([Member {
+            word: 0,
+            kind: abi::SlotKind::Borrows as i32,
+            ty: &PLAIN.0,
+        }]);
+        static PLAIN: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 0,
+            units: 1,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        static HOLDER: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 1,
+            element_bytes: 0,
+            units: 2,
+            count: 1,
+            members: MEMBERS.0.as_ptr(),
+        });
+
+        let t = task();
+        t.limit = 1024;
+        let base = t.live;
+        let borrowed = unsafe { alm_new(&PLAIN.0, 0) };
+        let holder = unsafe { alm_new(&HOLDER.0, 0) };
+        unsafe { holder.cast::<*mut u8>().write(borrowed) };
+
+        let mut place = holder;
+        assert_eq!(
+            unsafe { alm_release(&mut place, &HOLDER.0) },
+            1,
+            "the holder alone"
+        );
+        assert_eq!(
+            task().live,
+            base + 1,
+            "what it borrowed is still live, and still the owner's"
+        );
+
+        let mut owner = borrowed;
+        assert_eq!(unsafe { alm_release(&mut owner, &PLAIN.0) }, 1);
+        assert_eq!(task().live, base);
+    }
+
+    /// [8.4] counts a `byte` as an eighth of a unit, rounded up; a word element as one.
+    #[test]
+    fn an_arrays_shape_follows_the_unit_table() {
+        static BYTES: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 1,
+            units: 0,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        static WORDS: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 4,
+            units: 0,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        // 1000 bytes: 1000 bytes of storage, and 1 + 125 units.
+        assert_eq!(unsafe { shape(&BYTES.0, 1000) }, (1000, 126));
+        // Not a multiple of eight: rounded up, so no length is free.
+        assert_eq!(unsafe { shape(&BYTES.0, 1) }, (1, 2));
+        // A `char` is four bytes of storage and a whole unit.
+        assert_eq!(unsafe { shape(&WORDS.0, 10) }, (40, 11));
+    }
 }
