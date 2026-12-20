@@ -50,6 +50,10 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("intStr", 1, true),
     p("charStr", 1, true),
     p("strInt", 1, true),
+    // [9.1] The entry point. `args()` is here and not in `lib/std/`: the command line
+    // reaches a program only through the C runtime's `argv`, which no Alúma code can
+    // name.
+    p("args", 0, true),
     // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
     // table, so none of them is one of [9]'s polymorphic built-ins.
     p("band", 2, true),

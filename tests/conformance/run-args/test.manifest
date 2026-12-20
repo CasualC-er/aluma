@@ -1,0 +1,13 @@
+# name: args gives the command line, without the program name
+# source: documentation/language_reference.md:9.1
+mode = run
+main = Arguments.alm
+args = alpha beta gamma
+exit = 3
+
+[stdout]
+alpha
+beta
+gamma
+3
+alpha

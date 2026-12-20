@@ -439,7 +439,13 @@ pub fn build(
     // than on first use: `std`'s own signatures are stated in it (abi §12), and those
     // exist whether or not the program being compiled mentions a string.
     let ch = types.intern("char".to_owned(), TypeKind::Char);
-    types.intern(format!("refarrayof{}", ch.0), TypeKind::RefArray(ch));
+    let string = types.intern(format!("refarrayof{}", ch.0), TypeKind::RefArray(ch));
+    // And `ref array of String`, for the same reason: it is the result type of `args()`
+    // [9.1], so a program that calls it need not have written the type itself.
+    types.intern(
+        format!("refarrayof{}", string.0),
+        TypeKind::RefArray(string),
+    );
 
     // Every declared type gets an id before any body is built, so that a group's
     // members can refer to each other [4.3] and a type can refer to itself through
@@ -1177,9 +1183,13 @@ mod tests {
         let t =
             clean("proc f(a: ref array of char, b: ref array of char, c: String)\nbegin\nend;\n");
         // Three spellings of the same thing must have produced one id, so the graph
-        // holds no duplicate.
+        // holds no duplicate. Counted by element type, not by `RefArray`: the graph is
+        // seeded with `ref array of String` too, for `args()`'s result [9.1].
         let count = (0..t.len())
-            .filter(|i| matches!(t.kind(TypeId(*i as u32)), TypeKind::RefArray(_)))
+            .filter(|i| match t.kind(TypeId(*i as u32)) {
+                TypeKind::RefArray(e) => matches!(t.kind(*e), TypeKind::Char),
+                _ => false,
+            })
             .count();
         assert_eq!(count, 1, "ref array of char should be interned once");
     }

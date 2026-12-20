@@ -416,6 +416,10 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `intStr`, `charStr`, `strInt` and [9.2]'s number text: digits, an optional `-`, leading zeros, no `+` | `tests/conformance/run-library` | tested |
 | `strInt` raises `FormatError` on text that is not a number and `Overflow` on one out of range [9.2] | `tests/conformance/run-library` | partial (`Overflow` is not pinned) |
 | `readLine()` answers the line without its terminator, or `nil` at end of input [9.2] | `tests/docs/guide/022-1-two-small-programs` | todo (blocked on `concat`) |
+| text is UTF-8 and the encoding happens at the edges; bytes read as text that are not valid UTF-8 raise `BadEncoding` [9.2], [7.5] | `text::tests::bytes_that_are_not_utf8_are_bad_encoding` | tested |
+| text written that holds a value which is not a Unicode code point raises `BadEncoding` [7.5] | `text::tests::a_char_that_is_not_a_code_point_is_bad_encoding_on_the_way_out` | tested |
+| `args()` answers the command line without the program name, as a `ref array of String` [9.1] | `tests/conformance/run-args`, `stdlib::tests::args_skips_the_program_name_and_copies_each_time` | tested |
+| each task gets its own copy of the arguments, so two calls are two objects [9.1] | `tests/conformance/run-args`, `stdlib::tests::args_skips_the_program_name_and_copies_each_time` | partial (one task; the per-task part needs Phase 6) |
 | `hashInt`, `hashString`: 64-bit FNV-1a with the top bit cleared, the same everywhere [9] | `almrt::tests::the_hashes_are_the_published_fnv1a`, `tests/conformance/run-library` | tested |
 | `assert(c)` raises `AssertFailed`, and the report shows the source text of `c` [9] | `tests/conformance/run-library` | partial (the report text is not pinned) |
 | the bit operations never overflow and the wrap operations never raise [9.5] | `tests/conformance/run-library` | tested |

@@ -104,7 +104,10 @@ pub unsafe extern "C" fn hash_int(out: *mut i64, n: *const i64) -> i32 {
 /// `s` is a place holding a `ref array of char`.
 #[unsafe(export_name = "alm.std.hashString")]
 pub unsafe extern "C" fn hash_string(out: *mut i64, s: *const *const u8) -> i32 {
-    let text = unsafe { text::read(s.read()) };
+    let text = match unsafe { text::text_or_raise(s.read()) } {
+        Ok(t) => t,
+        Err(status) => return status,
+    };
     unsafe { out.write(fnv1a(text.as_bytes())) };
     abi::status::OK
 }
@@ -290,7 +293,10 @@ pub unsafe extern "C" fn char_str(out: *mut *mut u8, c: *const u32) -> i32 {
 /// `s` is a place holding a `ref array of char`.
 #[unsafe(export_name = "alm.std.strInt")]
 pub unsafe extern "C" fn str_int(out: *mut i64, s: *const *const u8) -> i32 {
-    let text = unsafe { text::read(s.read()) };
+    let text = match unsafe { text::text_or_raise(s.read()) } {
+        Ok(t) => t,
+        Err(status) => return status,
+    };
     let digits = text.strip_prefix('-').unwrap_or(&text);
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         raise(alm_core::Predefined::FormatError);
@@ -310,6 +316,124 @@ pub unsafe extern "C" fn str_int(out: *mut i64, s: *const *const u8) -> i32 {
     }
 }
 
+/// The command line, kept by `main` for `args()` [9.1].
+///
+/// A pointer and a count rather than a `Vec<String>`: decoding happens in `args` so that
+/// an argument which is not valid UTF-8 raises `BadEncoding` *to the program*, in the
+/// round that asked for it, rather than at start-up where there is no task to raise in.
+struct Arguments {
+    count: std::sync::atomic::AtomicI32,
+    vector: std::sync::atomic::AtomicPtr<*const u8>,
+}
+static ARGUMENTS: Arguments = Arguments {
+    count: std::sync::atomic::AtomicI32::new(0),
+    vector: std::sync::atomic::AtomicPtr::new(std::ptr::null_mut()),
+};
+
+/// Record the C runtime's `argc` and `argv`. Called once, from `main`.
+pub(crate) fn keep_arguments(argc: i32, argv: *const *const u8) {
+    use std::sync::atomic::Ordering;
+    ARGUMENTS.count.store(argc, Ordering::Relaxed);
+    ARGUMENTS.vector.store(argv.cast_mut(), Ordering::Relaxed);
+}
+
+/// The descriptor `args()`'s result is allocated against: `ref array of String`.
+///
+/// Kind 2, because every element owns the string it holds, so releasing the array
+/// releases the strings (abi §13). One row describes the element, and the element is
+/// one word -- the array of code points it points at is counted when *it* is allocated.
+fn arguments_type() -> *const crate::TypeDesc {
+    use std::sync::OnceLock;
+    struct Shared<T>(T);
+    // Sound for the same reason the program's own descriptors are: these are immutable
+    // program data, written once and read thereafter.
+    unsafe impl<T> Sync for Shared<T> {}
+    unsafe impl<T> Send for Shared<T> {}
+    static ROW: OnceLock<Shared<[crate::Member; 1]>> = OnceLock::new();
+    static TYPE: OnceLock<Shared<crate::TypeDesc>> = OnceLock::new();
+    // A `OnceLock` rather than a `static`, because the element row names the `String`
+    // descriptor, which is a function and not a constant.
+    let row = ROW.get_or_init(|| {
+        Shared([crate::Member {
+            word: 0,
+            kind: abi::SlotKind::Owns as i32,
+            ty: crate::text::string_type(),
+        }])
+    });
+    &TYPE
+        .get_or_init(|| {
+            Shared(crate::TypeDesc {
+                kind: 2,
+                element_bytes: abi::WORD as i32,
+                units: 1,
+                count: 1,
+                members: row.0.as_ptr(),
+            })
+        })
+        .0
+}
+
+/// `args()`: "the command-line arguments as a `ref array of String`, not including the
+/// program name. Each task gets its own copy" [9.1].
+///
+/// A fresh array every call, which is what "its own copy" asks for: the result is an
+/// owning place, so the caller releases it at the end of the statement (A-011) and two
+/// tasks can never be handed the same object. Caching one and handing it out twice would
+/// make the second release a double free.
+///
+/// # Safety
+/// `out` is the caller's place for a `ref array of `ref array of char``.
+#[unsafe(export_name = "alm.std.args")]
+pub unsafe extern "C" fn args(out: *mut *mut u8) -> i32 {
+    use std::sync::atomic::Ordering;
+    let argc = ARGUMENTS.count.load(Ordering::Relaxed);
+    let argv = ARGUMENTS.vector.load(Ordering::Relaxed);
+    // "not including the program name": `argv[0]`. A zero `argc` is possible -- a
+    // program can be exec'd with none at all -- and then there is nothing to skip.
+    let n = i64::from(argc.max(1) - 1);
+
+    // Decoded before the array is allocated, so that `BadEncoding` leaves nothing
+    // half-built for the caller to own: `out` is written only on the way to `OK`.
+    let mut decoded: Vec<String> = Vec::with_capacity(n as usize);
+    for i in 0..n {
+        // Sound: `argv` is the C runtime's own vector, `argc + 1` long with a null last,
+        // and `i + 1` is within `argc`.
+        let item = unsafe { argv.add(i as usize + 1).read() };
+        if item.is_null() {
+            break;
+        }
+        let bytes = unsafe { std::ffi::CStr::from_ptr(item.cast()) }.to_bytes();
+        match text::decode(bytes) {
+            Ok(t) => decoded.push(t),
+            Err(status) => return status,
+        }
+    }
+
+    let array = unsafe { crate::alm_new(arguments_type(), decoded.len() as i64) };
+    if array.is_null() {
+        return abi::status::RAISED;
+    }
+    for (i, item) in decoded.iter().enumerate() {
+        let object = text::new(item);
+        if object.is_null() {
+            // `OutOfMemory` is already raised. The array and the strings already in it
+            // are released, because nothing else holds them: `out` has not been written,
+            // so the caller has no place that would.
+            let mut place = array;
+            unsafe { crate::alm_release(&mut place, arguments_type()) };
+            return abi::status::RAISED;
+        }
+        unsafe {
+            array
+                .add(i * abi::WORD as usize)
+                .cast::<*mut u8>()
+                .write(object)
+        };
+    }
+    unsafe { out.write(array) };
+    abi::status::OK
+}
+
 /// `readLine()`: "the next line of standard input as a `String`, without its terminator
 /// (`\n` or `\r\n`), or `nil` at end of input" [9.2].
 ///
@@ -321,8 +445,12 @@ pub unsafe extern "C" fn read_line(out: *mut *mut u8) -> i32 {
     // in the buffer until the round boundary, which is after the read [8.3]. Interactive
     // use is the only thing that notices, and it notices completely.
     text::flush();
-    let mut line = String::new();
-    match std::io::stdin().read_line(&mut line) {
+    // Bytes, not a Rust `String`: `read_line` on a `String` fails with an I/O error on
+    // invalid UTF-8, and [7.5] names that case `BadEncoding` -- "bytes read as text are
+    // not valid UTF-8" -- not `IOError`. The two are told apart only by reading the
+    // bytes first and decoding them here, at the boundary [9.2] puts the encoding at.
+    let mut bytes = Vec::new();
+    match std::io::BufRead::read_until(&mut std::io::stdin().lock(), b'\n', &mut bytes) {
         // End of input: `nil`, which is how a program sees it — there is no separate
         // end-of-file test [9.2].
         Ok(0) => {
@@ -331,13 +459,18 @@ pub unsafe extern "C" fn read_line(out: *mut *mut u8) -> i32 {
         }
         Ok(_) => {
             // "without its terminator (`\n` or `\r\n`)": the `\r` goes only when it is
-            // there, so a lone `\r` inside the line survives.
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
+            // there, so a lone `\r` inside the line survives. Trimmed as bytes, which is
+            // the same cut -- neither terminator can be part of a multi-byte sequence.
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+                if bytes.last() == Some(&b'\r') {
+                    bytes.pop();
                 }
             }
+            let line = match text::decode(&bytes) {
+                Ok(t) => t,
+                Err(status) => return status,
+            };
             unsafe { answer_string(out, &line) }
         }
         // [9.2] gives no exception of its own for a failing read of standard input, and
@@ -352,6 +485,49 @@ pub unsafe extern "C" fn read_line(out: *mut *mut u8) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `args()` answers the command line without the program name, as a fresh array each
+    /// call [9.1].
+    ///
+    /// The argument vector is built here the way the C runtime builds one -- an array of
+    /// null-terminated pointers with a null last -- because that is what `main` is handed
+    /// and what `keep_arguments` records. Two calls must give two objects: the result is
+    /// an owning place, so one object handed out twice would be released twice.
+    #[test]
+    fn args_skips_the_program_name_and_copies_each_time() {
+        let _held = crate::tests::alone();
+        crate::task().limit = 1 << 20;
+        crate::task().inflight = -1;
+
+        let items = [c"program", c"alpha", c"beta"];
+        let vector: Vec<*const u8> = items
+            .iter()
+            .map(|c| c.as_ptr().cast::<u8>())
+            .chain(std::iter::once(std::ptr::null()))
+            .collect();
+        keep_arguments(3, vector.as_ptr());
+
+        let mut first: *mut u8 = std::ptr::null_mut();
+        assert_eq!(unsafe { args(&mut first) }, abi::status::OK);
+        assert!(!first.is_null());
+        let length = unsafe { first.sub(16).cast::<i64>().read() };
+        assert_eq!(length, 2, "the program name is not one of them");
+        let texts: Vec<String> = (0..length as usize)
+            .map(|i| {
+                let item = unsafe { first.add(i * abi::WORD as usize).cast::<*mut u8>().read() };
+                unsafe { text::read(item) }.expect("valid code points")
+            })
+            .collect();
+        assert_eq!(texts, ["alpha", "beta"]);
+
+        let mut second: *mut u8 = std::ptr::null_mut();
+        assert_eq!(unsafe { args(&mut second) }, abi::status::OK);
+        assert_ne!(first, second, "each call is its own copy");
+
+        // Releasing the array releases the strings in it, which is the kind-2 walk.
+        unsafe { crate::alm_release(&mut first, arguments_type()) };
+        unsafe { crate::alm_release(&mut second, arguments_type()) };
+    }
 
     /// [9] fixes the answer — "the same on every run and in every implementation: 64-bit
     /// FNV-1a ... with the top bit cleared" — so the test is the answer and not a

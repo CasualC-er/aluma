@@ -614,7 +614,10 @@ pub unsafe extern "C" fn fixed_parse(
         raise(alm_core::Predefined::NilReference);
         return abi::status::RAISED;
     }
-    let text = unsafe { crate::text::read(object) };
+    let text = match unsafe { crate::text::text_or_raise(object) } {
+        Ok(t) => t,
+        Err(status) => return status,
+    };
     let Some(value) = Decimal::parse(&text) else {
         raise(alm_core::Predefined::FormatError);
         return abi::status::RAISED;

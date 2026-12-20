@@ -647,7 +647,7 @@ pub extern "C" fn alm_report() {
 }
 
 /// Raise a predefined exception from inside the runtime.
-fn raise(which: alm_core::Predefined) {
+pub(crate) fn raise(which: alm_core::Predefined) {
     // Sound: two nulls, which `alm_raise` documents as allowed.
     unsafe { alm_raise(which.index() as i32, std::ptr::null(), std::ptr::null()) };
 }
@@ -664,7 +664,14 @@ fn raise(which: alm_core::Predefined) {
 /// Called by the C runtime with the usual `argc`/`argv`.
 #[cfg(not(test))]
 #[unsafe(no_mangle)]
-pub extern "C" fn main(_argc: i32, _argv: *const *const u8) -> i32 {
+pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
+    // Kept, for `args()` [9.1]. Taken from the C runtime's own arguments rather than
+    // from `std::env`, because this is the program's `main` and nothing has run Rust's
+    // start-up: what `std::env::args` would answer depends on an initializer that a
+    // staticlib may or may not get linked in, and a silently empty argument list is the
+    // worst available failure here.
+    stdlib::keep_arguments(argc, argv);
+
     let t = task();
     t.steps = option("steps");
     t.limit = option("memory");
