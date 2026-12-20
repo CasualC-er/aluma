@@ -65,22 +65,22 @@ module Round
       load s5 k1
       copy s1 s5
       charge 1 stmt
-      chargedyn fixedmul s0
+      chargedyn fixedmul s0 s1
       ddiv s6 s0 s1 scale=4 @2
       copy s2 s6
       charge 1 stmt
-      chargedyn fixedmul s0
+      chargedyn fixedmul s0 s1
       ddiv s7 s0 s1 scale=2 rounded @2
       copy s0 s7
       charge 1 stmt
-      chargedyn fixedmul s0
+      chargedyn fixedmul s0 s1
       ddiv s8 s0 s1 scale=4 rounded @2
       copy s2 s8
       charge 1 stmt
-      chargedyn fixedmul s0
+      chargedyn fixedmul s0 s1
       ddiv s9 s0 s1 scale=4 rounded @2
       load s10 k0
-      chargedyn fixedadd s9
+      chargedyn fixedadd s9 s10
       dadd s11 s9 s10 @3
       rescale s12 s11 scale=2 - rounded @3
       copy s0 s12
@@ -88,7 +88,7 @@ module Round
       rescale s13 s0 scale=0 - rounded @4
       copy s3 s13
       charge 1 stmt
-      chargedyn fixedadd s0
+      chargedyn fixedadd s0 s1
       dadd s14 s0 s1 @5
       copy s0 s14
       charge 1 stmt

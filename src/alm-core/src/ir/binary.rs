@@ -131,6 +131,14 @@ mod ev {
     pub const TAP_CONVERT: u8 = 0x0d;
 }
 
+/// Is this row priced over two operands? [8.4] prices a `fixed` add over "the limb
+/// count of the larger operand" and a multiply or divide over "the product of the
+/// operands' limb counts", so both have to be named; every other dynamic row is priced
+/// over one thing.
+pub const fn priced_over_two(e: steps::Event) -> bool {
+    matches!(e, steps::Event::FixedAddSub | steps::Event::FixedMulDiv)
+}
+
 /// The tag for a step-table event.
 const fn event_tag(e: steps::Event) -> u8 {
     match e {
@@ -812,10 +820,20 @@ impl Writer {
                 self.uint(*steps);
                 self.byte(event_tag(*event));
             }
-            Instr::ChargeDyn { event, operand } => {
+            Instr::ChargeDyn {
+                event,
+                operand,
+                right,
+            } => {
                 self.byte(op::CHARGE_DYN);
                 self.byte(event_tag(*event));
                 self.place(*operand);
+                // No presence byte: the row fixes how many operands it is priced over,
+                // and the row is already in the stream. One shape per program, which is
+                // what §7 is for.
+                if priced_over_two(*event) {
+                    self.place(right.expect("a two-operand row carries both operands"));
+                }
             }
         }
     }
@@ -847,6 +865,12 @@ pub enum ReadError {
     BadInteger { at: usize },
     /// Bytes that are not UTF-8. Source is UTF-8 [2], so strings taken from it are too.
     BadText { at: usize },
+    /// An option set that does not parse. The options are "part of the program's
+    /// identity, so a replay must use the same ones" [8.4], so a file whose identity
+    /// string is damaged describes a different program and is not readable at all.
+    /// Defaulting them here would hand back a `Program` that is quietly not the one the
+    /// bytes encode — the one thing this reader polices for every other field.
+    BadOptions { at: usize, why: String },
 }
 
 impl std::fmt::Display for ReadError {
@@ -864,6 +888,9 @@ impl std::fmt::Display for ReadError {
             }
             ReadError::BadInteger { at } => write!(f, "a malformed integer at byte {at}"),
             ReadError::BadText { at } => write!(f, "text that is not UTF-8 at byte {at}"),
+            ReadError::BadOptions { at, why } => {
+                write!(f, "the option set at byte {at} does not parse: {why}")
+            }
         }
     }
 }
@@ -1012,6 +1039,7 @@ impl Reader<'_> {
         if version != VERSION {
             return Err(ReadError::Version(version));
         }
+        let options_at = self.at;
         let identity = self.str("the option set")?;
         let main = self.str("the main module's name")?;
         let types = self.types()?;
@@ -1025,7 +1053,10 @@ impl Reader<'_> {
             main,
             // The identity string is what the artifact carries; the full option set is
             // reconstructed from it, so that a round trip is exact.
-            options: Options::from_identity(&identity).unwrap_or_default(),
+            options: Options::from_identity(&identity).map_err(|why| ReadError::BadOptions {
+                at: options_at,
+                why: why.to_string(),
+            })?,
         })
     }
 
@@ -1482,18 +1513,23 @@ impl Reader<'_> {
             }
             op::CHARGE_DYN => {
                 let k = self.byte("a step-table event")?;
+                let Some(event) = tag_event(k) else {
+                    return Err(ReadError::Unknown {
+                        at,
+                        what: "step-table event",
+                        tag: u64::from(k),
+                    });
+                };
+                let operand = self.place()?;
+                let right = if priced_over_two(event) {
+                    Some(self.place()?)
+                } else {
+                    None
+                };
                 Instr::ChargeDyn {
-                    event: match tag_event(k) {
-                        Some(e) => e,
-                        None => {
-                            return Err(ReadError::Unknown {
-                                at,
-                                what: "step-table event",
-                                tag: u64::from(k),
-                            });
-                        }
-                    },
-                    operand: self.place()?,
+                    event,
+                    operand,
+                    right,
                 }
             }
             other => {
@@ -1873,7 +1909,13 @@ mod tests {
             let Some(event) = event else { continue };
             match event.constant_steps() {
                 Some(steps) => instrs.push(Instr::Charge { steps, event }),
-                None => instrs.push(Instr::ChargeDyn { event, operand: s0 }),
+                None => instrs.push(Instr::ChargeDyn {
+                    event,
+                    operand: s0,
+                    // The two `fixed` rows are priced over both operands, and the
+                    // encoding carries the second one for exactly those rows.
+                    right: priced_over_two(event).then_some(s0),
+                }),
             }
         }
 
@@ -2102,6 +2144,38 @@ mod tests {
         // And a program compiled with different options is a different artifact.
         let other = every_variant();
         assert_ne!(write(&p), write(&other));
+    }
+
+    #[test]
+    fn an_option_set_that_does_not_parse_is_rejected() {
+        // It was swallowed with `unwrap_or_default()`, so a damaged identity string came
+        // back as the *default* options — a `Program` quietly not the one the bytes
+        // encode, for the one field [8.4] calls part of the program's identity. Every
+        // other malformed field is a `ReadError`; this one now is too.
+        let mut p = every_variant();
+        let (options, _) = Options::parse(["--steps=7"]).unwrap();
+        p.options = options;
+        let bytes = write(&p);
+
+        // Find the identity string in the file and damage the option's name, not its
+        // value: a flipped digit still parses and *is* a different program, while an
+        // unknown name is not a program at all.
+        let at = bytes
+            .windows(5)
+            .position(|w| w == b"steps")
+            .expect("the identity string is in the file");
+        let mut damaged = bytes.clone();
+        damaged[at] = b'x';
+        match read(&damaged) {
+            Err(ReadError::BadOptions { why, .. }) => assert!(
+                why.contains("xteps"),
+                "the report names the option it could not read: {why}"
+            ),
+            other => panic!("a damaged option set must be rejected, got {other:?}"),
+        }
+
+        // The undamaged bytes still read, so the test is about the damage.
+        assert!(read(&bytes).is_ok());
     }
 
     #[test]

@@ -1216,14 +1216,43 @@ impl Body<'_, '_, '_> {
         self.push(ir::Instr::Charge { steps, event });
     }
 
-    /// Charge a row [8.4] prices at run time, over the graph `operand` reaches.
+    /// Charge a row [8.4] prices at run time, over the one operand it names.
     fn charge_dyn(&mut self, event: steps::Event, operand: ir::Place) {
+        debug_assert!(
+            !alm_core::ir::binary::priced_over_two(event),
+            "{} is priced over two operands",
+            event.describe()
+        );
+        self.charge_over(event, operand, None);
+    }
+
+    /// Charge a `fixed` operation, over **both** its operands.
+    ///
+    /// [8.4] prices an add or subtract by "the limb count of the larger operand" and a
+    /// multiply or divide by "the product of the operands' limb counts", so one operand
+    /// is not enough to compute either. It carried only the left one until a reviewer
+    /// noticed, and the right one was recoverable only by reading the instruction on the
+    /// next line.
+    fn charge_fixed_op(&mut self, event: steps::Event, left: ir::Place, right: ir::Place) {
+        debug_assert!(
+            alm_core::ir::binary::priced_over_two(event),
+            "{} is priced over one operand",
+            event.describe()
+        );
+        self.charge_over(event, left, Some(right));
+    }
+
+    fn charge_over(&mut self, event: steps::Event, operand: ir::Place, right: Option<ir::Place>) {
         debug_assert!(
             event.constant_steps().is_none(),
             "{} has a constant cost",
             event.describe()
         );
-        self.push(ir::Instr::ChargeDyn { event, operand });
+        self.push(ir::Instr::ChargeDyn {
+            event,
+            operand,
+            right,
+        });
     }
 
     /// The type a value destined for `want` is actually computed in.
@@ -1797,7 +1826,7 @@ impl Body<'_, '_, '_> {
                 ir::DecOp::Add | ir::DecOp::Sub => steps::Event::FixedAddSub,
                 ir::DecOp::Mul => steps::Event::FixedMulDiv,
             };
-            self.charge_dyn(event, l);
+            self.charge_fixed_op(event, l, r);
             self.push(ir::Instr::Dec {
                 op: dec,
                 dst: out,
@@ -1856,7 +1885,7 @@ impl Body<'_, '_, '_> {
         // following rescale can tell whether there is anything to do.
         let quotient = self.rescaled(ty, Some(scale));
         let out = self.temp(quotient);
-        self.charge_dyn(steps::Event::FixedMulDiv, l);
+        self.charge_fixed_op(steps::Event::FixedMulDiv, l, r);
         self.push(ir::Instr::DecDiv {
             dst: out,
             left: l,

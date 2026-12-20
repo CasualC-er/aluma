@@ -285,6 +285,10 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an element of a shared **reference** is assignable, failing with `ReadOnly` at run time; a shared **value** type is refused statically [4.2] | `check.rs::an_element_of_a_shared_reference_is_assignable_and_fails_at_run_time` | tested |
 | an argument whose type is not the parameter's is converted into a temporary, not aliased [7.2, 7.6] | `tests/lowering.rs` (the `tap` parameter given a `ref`) | tested |
 | a snippet is the statement's source text, collapsed to one line (§6.2) | `ir::verify::tests::a_snippet_with_a_line_break_is_rejected` + lowering | tested |
+| a `chargedyn` names both operands of a `fixed` add, subtract, multiply or divide (§3.8) | `ir::binary::tests::every_instruction_survives_a_round_trip`, `tests/golden/conformance__lower-rounding.ir` | tested |
+| a `chargedyn`'s operands must be the ones the instruction it pays for uses (§3.8) | `ir::verify::tests::a_dynamic_charge_must_name_the_operands_it_pays_for` | tested |
+| a `fixed` constant that is a negative zero is rejected (§7) | `ir::verify::tests::a_negative_zero_constant_is_rejected` | tested |
+| an option set that does not parse is a read error, not default options [8.4, 8.9] | `ir::binary::tests::an_option_set_that_does_not_parse_is_rejected` | tested |
 | a deferred call's argument temporaries live until the frame exits [5.1] | `tests/lowering.rs::a_deferred_calls_arguments_are_not_released_before_it_runs` | tested |
 | a `ref` or `tap` names a record or a fixed-length array, never a scalar or another reference [3.2, §8.1] | `check.rs::a_reference_names_a_record_or_a_fixed_length_array`, `check.rs::a_reference_to_a_record_or_a_fixed_length_array_is_accepted` | tested |
 | a charge for a row whose instruction is reserved for a later phase is rejected (§3.9) | `ir::verify::tests::a_charge_for_a_reserved_row_is_rejected` | tested |

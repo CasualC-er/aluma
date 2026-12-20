@@ -280,7 +280,7 @@ run: "objects the recorded call refers to stay reachable until it has run".
 | Instruction | Meaning |
 |---|---|
 | `charge n e` | `n` steps for row `e` of [8.4]'s step table, one site per event (ADR-005) |
-| `chargedyn e p` | row `e`, priced at run time over the graph `p` reaches, except before `newarray` (below) |
+| `chargedyn e p [q]` | row `e`, priced at run time over the operands it names (below) |
 
 **There is no safepoint instruction.** [8.4] puts the test at the charge, not at a point
 of its own: "when the budget reaches zero the task is stopped as if it had called
@@ -324,6 +324,32 @@ A row is priced in one of three ways, and the verifier holds each to its own for
   A lowering that leaves a statically known length unfolded is **not** conforming, even
   though the total is the same: a constant charge and a dynamic one are different bytes
   in the artifact, so the fixpoint comparison sees the difference.
+
+**What a `chargedyn`'s operands are.** Fixed per row, and the row is in the instruction,
+so a charge says what it costs without anything else having to be read:
+
+| Row | first operand | second |
+|---|---|---|
+| releasing one object | the place whose graph is walked | — |
+| `new`, where the length is computed | the length, an `int` | — |
+| `fixed` add or subtract | the left operand | the right operand |
+| `fixed` multiply or divide | the left operand | the right operand |
+
+The two `fixed` rows name both, because [8.4] prices them over both: "the limb count of
+the larger operand", "the product of the operands' limb counts". They named only the left
+one until a reviewer pointed out that a cost calculator written from the instruction alone
+would price every multiply by the left operand twice. The right one was recoverable from
+the instruction on the next line — the verifier does require them adjacent — but a charge
+that cannot be read on its own is a charge two compilers can disagree about.
+
+The encoding carries the second operand for exactly those two rows and no presence byte
+with it: the row fixes the arity and the row is already in the stream, so there is one
+shape per program (§7).
+
+**The operands must be the ones the instruction uses.** The verifier checks it. Nothing
+did, so `chargedyn release s9` in front of `release s3` verified: the row was right and
+the number of steps was computed from the wrong places, which is the same failure as
+charging the wrong row.
 
 **The one `chargedyn` whose operand is not a graph.** A copy price before `newarray` is
 charged over an object that does not exist yet, so there is nothing for an operand to

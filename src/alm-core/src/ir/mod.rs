@@ -724,10 +724,33 @@ pub enum Instr {
         steps: u64,
         event: steps::Event,
     },
-    /// A cost the step table prices at run time, over the graph `operand` reaches.
+    /// A cost the step table prices at run time, over the operands it names.
+    ///
+    /// What the operands mean is fixed per row, and the row is in the instruction, so a
+    /// charge says what it costs without anything else having to be read:
+    ///
+    /// | Row | `operand` | `right` |
+    /// |---|---|---|
+    /// | releasing one object | the place whose graph is walked | — |
+    /// | `new`, where the length is computed | the length, an `int` | — |
+    /// | `fixed` add or subtract | the left operand | the right operand |
+    /// | `fixed` multiply or divide | the left operand | the right operand |
+    ///
+    /// Both operands, for the two `fixed` rows, because [8.4] prices them over *both*:
+    /// "the limb count of the larger operand" and "the product of the operands' limb
+    /// counts". It carried only the left one until a reviewer pointed out that anyone
+    /// writing a cost calculator from this doc alone would price every multiply by the
+    /// left operand twice. Recovering the right one from the instruction on the next
+    /// line would have worked — the verifier does require them adjacent — but a charge
+    /// that cannot be read on its own is a charge two compilers can disagree about.
+    ///
+    /// The verifier checks that these *are* the operands of the instruction being paid
+    /// for, which is what makes the table above a rule rather than a convention.
     ChargeDyn {
         event: steps::Event,
         operand: Place,
+        /// The second operand, for the rows priced over two.
+        right: Option<Place>,
     },
 }
 
@@ -1266,9 +1289,19 @@ fn instr_text(i: &Instr) -> String {
             site.0
         ),
         Instr::Charge { steps, event } => format!("charge {steps} {}", event_text(*event)),
-        Instr::ChargeDyn { event, operand } => {
-            format!("chargedyn {} {}", event_text(*event), place_text(*operand))
-        }
+        Instr::ChargeDyn {
+            event,
+            operand,
+            right,
+        } => match right {
+            Some(r) => format!(
+                "chargedyn {} {} {}",
+                event_text(*event),
+                place_text(*operand),
+                place_text(*r)
+            ),
+            None => format!("chargedyn {} {}", event_text(*event), place_text(*operand)),
+        },
     }
 }
 

@@ -278,7 +278,21 @@ impl<'a> Verifier<'a> {
     fn constants(&mut self) {
         let mut pending = Vec::new();
         for (id, k) in self.program.constants.iter() {
-            if let Constant::Fixed { digits, .. } = k {
+            if let Constant::Fixed {
+                digits, negative, ..
+            } = k
+            {
+                // The same invariant the leading-zero rule below enforces, for the one
+                // value that has a sign to spell twice. After that rule a zero magnitude
+                // can only be `"0"`, so `-0` and `0` would be two spellings of one value
+                // and therefore two artifacts for one program (§7).
+                if *negative && digits.bytes().all(|b| b == b'0') {
+                    pending.push((
+                        format!("constant {}", id.0),
+                        "a `fixed` constant is a negative zero, so the value has two spellings"
+                            .to_owned(),
+                    ));
+                }
                 if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
                     pending.push((
                         format!("constant {}", id.0),
@@ -920,6 +934,31 @@ impl<'a> Verifier<'a> {
                     ));
                 }
             }
+            // A dynamic charge names the operands it is priced over, and they must be
+            // the ones the instruction it pays for actually uses. Nothing checked this:
+            // `chargedyn release s9` in front of `release s3` verified, and a `fixed`
+            // charge could name either operand or neither. The cost is a function of
+            // those places, so a charge that names the wrong ones has the right row and
+            // the wrong number of steps.
+            if let Instr::ChargeDyn {
+                event,
+                operand,
+                right,
+            } = instr
+                && let Some(next) = after
+                && charged_event(next) == Some(*event)
+                && let Some(want) = priced_operands(next)
+                && (*operand, *right) != want
+            {
+                pending.push((
+                    ii,
+                    format!(
+                        "charges \"{}\" over operands the instruction it pays for does not \
+                         use, so the cost is computed from the wrong places (ir.md §3.8)",
+                        event.describe()
+                    ),
+                ));
+            }
             if let Instr::Charge { event, .. } | Instr::ChargeDyn { event, .. } = instr {
                 match placement(*event) {
                     Placement::ByInstruction if after.and_then(charged_event) != Some(*event) => {
@@ -1216,6 +1255,22 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
 }
 
 /// Is this row charged immediately before the instruction that realizes it?
+/// The places a dynamically priced instruction is priced over, in the order a
+/// `chargedyn` must name them. `None` for an instruction that is not priced that way.
+fn priced_operands(i: &Instr) -> Option<(Place, Option<Place>)> {
+    match i {
+        // [8.4] prices both `fixed` rows over both operands.
+        Instr::Dec { left, right, .. } | Instr::DecDiv { left, right, .. } => {
+            Some((*left, Some(*right)))
+        }
+        Instr::Release { place, .. } => Some((*place, None)),
+        // A copy price is priced over the length, and only when it is not folded; a
+        // folded one is an `Instr::Charge` and never reaches here.
+        Instr::NewArray { length, .. } => Some((*length, None)),
+        _ => None,
+    }
+}
+
 /// How a step-table row is placed, and therefore what the verifier can check about it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Placement {
@@ -1884,6 +1939,7 @@ mod tests {
         body(&mut p, 0)[0] = Instr::ChargeDyn {
             event: steps::Event::ProcedureEntry,
             operand: Place::Slot(0),
+            right: None,
         };
         rejects(&p, "gives it the constant 1");
     }
@@ -1958,9 +2014,60 @@ mod tests {
             Instr::ChargeDyn {
                 event: steps::Event::FixedMulDiv,
                 operand: Place::Slot(1),
+                right: Some(Place::Slot(1)),
             },
         );
         assert_eq!(verify(&p), vec![]);
+    }
+
+    #[test]
+    fn a_dynamic_charge_must_name_the_operands_it_pays_for() {
+        // The row was checked and the operands were not, so a charge could be priced
+        // over any place at all: `chargedyn release s9` in front of `release s3`
+        // verified. The row is then right and the number of steps wrong, which is the
+        // same failure as charging the wrong row.
+        //
+        // `charged` builds `sum()` with a `fixed` multiply whose charge names `operand`
+        // and `right`; the multiply itself always uses slot 1 for both.
+        let charged = |operand, right| {
+            let mut p = sum();
+            let fx = p.types.intern(IrType::Fixed {
+                precision: 19,
+                scale: 2,
+            });
+            p.modules[0].procedures[0].slots[1].ty = fx;
+            let instrs = body(&mut p, 2);
+            instrs[2] = Instr::Dec {
+                op: DecOp::Mul,
+                dst: Place::Slot(1),
+                left: Place::Slot(1),
+                right: Place::Slot(1),
+                site: Site(1),
+            };
+            instrs.insert(
+                2,
+                Instr::ChargeDyn {
+                    event: steps::Event::FixedMulDiv,
+                    operand,
+                    right: Some(right),
+                },
+            );
+            p
+        };
+
+        assert_eq!(verify(&charged(Place::Slot(1), Place::Slot(1))), vec![]);
+        // The left operand is someone else's place.
+        rejects(
+            &charged(Place::Slot(0), Place::Slot(1)),
+            "over operands the instruction it pays for does not use",
+        );
+        // And the right one, which was not carried at all before: [8.4] prices a multiply
+        // by "the product of the operands' limb counts", so a charge naming the left
+        // operand twice prices the wrong multiplication.
+        rejects(
+            &charged(Place::Slot(1), Place::Slot(0)),
+            "over operands the instruction it pays for does not use",
+        );
     }
 
     #[test]
@@ -1978,6 +2085,7 @@ mod tests {
             Instr::ChargeDyn {
                 event: steps::Event::FixedAddSub,
                 operand: Place::Slot(1),
+                right: Some(Place::Slot(1)),
             },
         );
         rejects(&p, "which [8.4] charges: it needs that charge");
@@ -2167,5 +2275,29 @@ mod tests {
             scale: 2,
         });
         rejects(&p, "have a leading zero");
+    }
+
+    #[test]
+    fn a_negative_zero_constant_is_rejected() {
+        // The same invariant, for the one value with a sign to spell twice. After the
+        // leading-zero rule a zero magnitude can only be `"0"`, so `-0` and `0` would be
+        // two spellings of one value, and `verify` is the boundary for arbitrary bytes
+        // rather than for what `almc0` happens to emit.
+        let mut p = sum();
+        p.constants.intern(Constant::Fixed {
+            negative: true,
+            digits: "0".to_owned(),
+            scale: 2,
+        });
+        rejects(&p, "a negative zero");
+
+        // A positive zero is the canonical spelling and stays legal.
+        let mut p = sum();
+        p.constants.intern(Constant::Fixed {
+            negative: false,
+            digits: "0".to_owned(),
+            scale: 2,
+        });
+        assert_eq!(verify(&p), vec![]);
     }
 }
