@@ -419,6 +419,23 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `shl`/`shr` by 64 or more give 0, or 0 or -1 by the sign; the rotates take the count modulo 64 [9.5] | `tests/conformance/run-library` | tested |
 | `shl`, `shr`, `rotl`, `rotr` raise `NegativeSize` on a negative count [9.5] | — | todo |
 | `gcd` is non-negative, with `gcd(0, 0) = 0` [9.5] | `tests/conformance/run-library` | tested |
+| `divide(a, b, k)` is the quotient rounded once to scale `k`, whatever the operands' scales [7.4], [9.5] | `tests/conformance/run-fixed` | tested |
+| `rescale(x, k)` changes the scale, filling zeros when `k` is larger [7.4] | `tests/conformance/run-fixed` | tested |
+| a call with a mode rounds as the mode says and never raises `LostPrecision` [7.4] | `tests/conformance/run-fixed` | tested |
+| a rounding-mode byte means the same thing in the artifact, in the ABI and in the runtime (ir §3.3, abi §12.1) | `dec::tests::a_mode_byte_means_what_the_artifact_says_it_means` | tested |
+| `floor`, `ceiling` and `truncate` round the three ways, and are not rounding steps [7.4], [9.5] | `dec::tests::whole_rounds_the_three_ways_the_table_names`, `tests/conformance/run-fixed` | tested |
+| `units(x)` is the coefficient and `truncate(x)` is the value [9.5] | `dec::tests::units_is_the_coefficient_and_truncate_is_the_value`, `tests/conformance/run-fixed` | tested |
+| `fromUnits(n, k)` places the point without computing, `i64::MIN` included [9.5] | `dec::tests::from_units_places_the_point_without_computing` | tested |
+| `abs` of the smallest `int` raises `Overflow` [9.5] | `dec::tests::abs_of_the_smallest_int_overflows` | tested |
+| `power(b, e)` on an `int`: `NegativeSize` on a negative `e`, `Overflow` as usual, `power(b, 0)` is 1 [9.5] | `dec::tests::int_power_is_checked_at_both_ends`, `tests/conformance/run-fixed` | tested |
+| `power(b, e)` on a `fixed` is exact and unrolls into charged multiplies, so a large `e` is not one step [8.4], [9.5] | `tests/conformance/run-fixed` | partial (the charge is emitted; nothing reads the balance yet) |
+| `min` and `max` on `fixed` take the larger scale of their operands [9.5] | `tests/conformance/run-fixed` | tested |
+| `sign(x)` is -1, 0 or 1 on either kind of number [9.5] | `tests/conformance/run-fixed`, `dec::tests::the_int_comparisons_answer_as_the_table_says` | tested |
+| `fixedStr(x)` writes all the scale digits (`-1.50`, `0.00`, `7`) [9.2] | `tests/conformance/run-fixed` | tested |
+| `strFixed(s, k)` is a rounding step, and raises `FormatError` or `NilReference` [9.2], [7.4] | `dec::tests::parsing_more_digits_than_the_scale_is_a_rounding_step`, `tests/conformance/run-fixed` | tested |
+| an `int` argument of a `fixed` built-in is scale 0, through one conversion and not a second procedure [7.4] | `tests/conformance/run-fixed` | tested |
+| a compiler-emitted runtime helper is not a library name, so a program cannot call one (abi §12.1) | `library::tests::an_emitted_helper_is_not_callable_from_source`, `library::tests::the_emitted_helpers_match_the_document` | tested |
+| a corpus case whose manifest will not load is reported, not dropped from the gate | `almbe run` (mutation-tested) | tested |
 | a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward

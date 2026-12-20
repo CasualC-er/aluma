@@ -144,6 +144,16 @@ pub struct Facts {
     /// The signature table, built here and needed again by lowering, which must know a
     /// call's result type and which of its parameters are `ref`.
     pub sigs: crate::sig::Signatures,
+    /// Every constant-expression argument the checker folded, by the argument's span:
+    /// the `k` of `divide`, `rescale`, `strFixed` and `fromUnits`, and the exponent of
+    /// `power` on a `fixed` base [7.4, 9.5].
+    ///
+    /// Lowering needs each of them — the scale of a `divide` is not in its operands —
+    /// and must not fold them again. Folding one can need the scale of a *variable*,
+    /// which only the type graph has, and `scaleOf` folds in every expression position;
+    /// a second copy of that walk would be a second chance to disagree about which
+    /// programs fold at all.
+    pub folded: BTreeMap<Span, i64>,
     /// The right-hand sides that **are** a single rounding step [7.4], by span.
     ///
     /// Recorded here rather than recomputed in lowering, because deciding it needs to
@@ -182,6 +192,7 @@ pub fn check(
     let _instances = crate::generic::check(loaded, types, consts, &sigs, diags);
     let mut expr_types: BTreeMap<Span, Typed> = BTreeMap::new();
     let mut single_rounding: BTreeSet<Span> = BTreeSet::new();
+    let mut folded: BTreeMap<Span, i64> = BTreeMap::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         for decl in &program.decls {
@@ -207,6 +218,7 @@ pub fn check(
                     borrows: BTreeSet::new(),
                     expr_types: &mut expr_types,
                     single_rounding: &mut single_rounding,
+                    folded: &mut folded,
                     sigs: &sigs,
                     proc_params: BTreeMap::new(),
                     result,
@@ -278,6 +290,7 @@ pub fn check(
                     borrows,
                     expr_types: &mut expr_types,
                     single_rounding: &mut single_rounding,
+                    folded: &mut folded,
                     sigs: &sigs,
                     proc_params,
                     result: sig.and_then(|s| s.result),
@@ -295,6 +308,7 @@ pub fn check(
         expr_types,
         sigs,
         single_rounding,
+        folded,
     }
 }
 
@@ -562,6 +576,8 @@ struct Checker<'a, 'd> {
     expr_types: &'d mut BTreeMap<Span, Typed>,
     /// Right-hand sides that are a single rounding step, for lowering (7.4).
     single_rounding: &'d mut BTreeSet<Span>,
+    /// See [`Facts::folded`].
+    folded: &'d mut BTreeMap<Span, i64>,
     /// Every user procedure in the program [7.2].
     sigs: &'a crate::sig::Signatures,
     /// The procedure parameters of the procedure being checked. They are second-class
@@ -2178,6 +2194,8 @@ impl Checker<'_, '_> {
             );
             return None;
         }
+        // Recorded for lowering, which needs the number and must not fold it again.
+        self.folded.insert(e.span, n);
         Some(n as u32)
     }
 

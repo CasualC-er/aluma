@@ -255,6 +255,16 @@ the amendment exists to preserve.
 | `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
 | `alm_tap` | `(ptr payload) -> i64` | the tap word for a reference: `(handle << 32) | generation` |
 | `alm_deref` | `(i64 tap) -> ptr` | the payload a tap names, or null having raised `StaleTap` |
+| `alm_dec_literal` | `(ptr digits, i64 scale, i64 negative) -> ptr` | a `fixed` constant from its text |
+| `alm_dec_copy` | `(ptr a) -> ptr` | a fresh decimal with the same value |
+| `alm_dec_limbs` | `(ptr a) -> i64` | the limb count [8.4] prices by |
+| `alm_dec_arith` | `(i32 op, ptr a, ptr b) -> ptr` | exact `+`, `-`, `*` |
+| `alm_dec_neg` | `(ptr a) -> ptr` | negation |
+| `alm_dec_cmp` | `(ptr a, ptr b) -> i64` | -1, 0 or 1 by value |
+| `alm_dec_div` | `(ptr out, ptr a, ptr b, i64 scale, i64 mode, i64 rounded) -> i32` | division [7.4] |
+| `alm_dec_rescale` | `(ptr out, ptr a, i64 scale, i64 mode, i64 rounded) -> i32` | `rescale` [7.4] |
+| `alm_dec_fits` | `(ptr a, i64 precision, i64 scale) -> i32` | the range check at an assignment |
+| `alm_dec_scale` | `(ptr a) -> i64` | the scale of a stored decimal |
 
 **`alm_charge` returns rather than yielding itself.** The yield has to happen with the
 frame consistent — ir §3.8 puts the charge immediately before the event it prices, so at
@@ -404,6 +414,39 @@ could observe would make `OutOfMemory` depend on this file, which is the one thi
 must not do. The object table is likewise runtime bookkeeping and outside live size,
 bounded by `--tasks` and by each task's own `--memory`.
 
+### 11.1 A decimal in the heap
+
+A `fixed` place holds a **pointer**, not the digits (§3.1). [7.4] makes the intermediates
+of `+`, `-` and `*` "exact however many digits they need", so a decimal is
+variable-length and cannot live in a frame word; ADR-007 calls that the unbounded
+intermediate and keeps it apart from a *stored* `fixed(p, s)`, which occupies the
+`⌈p / 18⌉` limbs its declared precision fixes.
+
+```
+          -16        -8          0         8
+         [ words  ] [ handle ] [ scale ] [ limb ] [ limb ] ...
+                                ^ what the place points at
+```
+
+- **`scale`** is the low 32 bits of the first payload word and the **sign** is bit 32. A
+  scale is at most 2³² - 1 (ir §2.2), so the two cannot collide.
+- **The limbs** are base 10^18, least significant first, which is the radix [8.4] prices
+  by: "one unit per 18 digits". `alm_core::decimal` computes in base 10^9 so that every
+  limb product fits a `u64`, and repacks at this boundary — two 10^9 limbs make one 10^18
+  limb exactly, so it is a repacking and not a base change (ADR-007).
+- The prefix's `length` word holds the **payload words**, header included, because that
+  is what `alm_release` gives back.
+
+**A `copy` of a `fixed` allocates.** The place that holds a decimal owns its storage, so
+two places sharing one object would release it twice. Decimals are immutable, so sharing
+would be safe to *read*; it is the giving back that forbids it.
+
+**A decimal's slot is an owning slot, and the IR does not say so.** `ir::Slot::owns` is
+[7.6]'s question — does this place own a *reference* — and a `fixed` is a value, so the
+answer there is no. §4's slot kinds answer a different question: what does this frame have
+to give back on the way out. They are not the same question, and a decimal is where they
+part.
+
 ## 12. Library procedures implemented in the runtime
 
 Some of `std` [9] is written in Alúma (`lib/std/`) and some has to be in the runtime:
@@ -423,6 +466,55 @@ not procedures any Alúma program can name.
 `alm_core::library::IN_RUNTIME` lists which names the runtime supplies, so that `almbe`
 knows a call to one is a call it may emit rather than a dangling symbol, and so the list
 cannot differ between the backend and the runtime.
+
+### 12.1 The helpers only the compiler names
+
+[9] makes sixteen library names "polymorphic built-ins checked by the compiler", and
+several of [9.5]'s numeric ones need something the source text does not write:
+
+- `min(a, b)` and `max(a, b)` on `fixed` give "the larger scale of its operands" [9.5],
+  which the compiler computes and passes as a third argument.
+- `floor`, `ceiling` and `truncate` differ in nothing but a rounding direction, so they
+  are one procedure and a mode.
+- `fromUnits(n, k)` carries its scale, and is also the `int`-to-`fixed` conversion that
+  [7.4]'s "an `int` acts as a `fixed` of scale 0" needs, with `k` of 0.
+- `strFixed(s, k)` is one of [7.4]'s rounding steps, so it takes the statement's
+  `rounded` flag as well as the scale.
+
+Giving those a public name would make `std` answer to names [9] does not define, and
+`almc` would then have to reproduce each one. So each is named with a `$` in it, which no
+Alúma identifier can contain [2]: generated code calls them and a program cannot.
+
+| Symbol | Arguments after `%out` | Result |
+|---|---|---|
+| `alm.std.int$abs` | `x` | `int`; `Overflow` on the smallest `int` [9.5] |
+| `alm.std.int$min`, `alm.std.int$max` | `a`, `b` | `int`; total |
+| `alm.std.int$sign` | `x` | `int`, -1/0/1; total |
+| `alm.std.int$power` | `b`, `e` | `int`; `NegativeSize`, `Overflow` |
+| `alm.std.fixed$abs` | `x` | `fixed`, same scale; exact |
+| `alm.std.fixed$min`, `alm.std.fixed$max` | `a`, `b`, `k` | `fixed` of scale `k` |
+| `alm.std.fixed$sign` | `x` | `int`, -1/0/1; total |
+| `alm.std.fixed$units` | `x` | `int`; `Overflow` if it does not fit |
+| `alm.std.fixed$whole` | `x`, `mode` | `int`; `floor`/`ceiling`/`truncate` by `mode` |
+| `alm.std.fixed$fromUnits` | `n`, `k` | `fixed` of scale `k`; exact |
+| `alm.std.fixed$str` | `x` | `String` [9.2] |
+| `alm.std.fixed$parse` | `s`, `k`, `rounded` | `fixed` of scale `k`; `FormatError`, `NilReference`, `LostPrecision` |
+
+`mode` is the rounding-mode byte of `ir.md` §3.3, the same encoding the artifact carries.
+`fixed$whole` is **not** a rounding step: [7.4] lists the rounding steps and these three
+are not among them, so a discarded fraction is the point of the call and never
+`LostPrecision`.
+
+The list is `alm_core::library::EMITTED`, and `library::supplied` is the two lists
+together — what `almbe` and the IR verifier ask. The checker and lowering ask
+`in_runtime`, which is the public list alone, so only [9]'s own names resolve from
+source.
+
+`power` on a `fixed` base is **not** here. [9.5] requires a constant exponent and an exact
+result, and [8.4] charges a `fixed` multiply by limb count, so the compiler unrolls it
+into that many `dmul` instructions; a runtime loop would do the arithmetic uncharged and
+`power(b, 1000)` would cost one step. On an `int` base the exponent need not be constant
+and [8.4] prices `int` arithmetic as free, so there the loop belongs in the runtime.
 
 ## 13. Type descriptors
 

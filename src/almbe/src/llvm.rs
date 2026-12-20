@@ -118,6 +118,22 @@ impl Emitter<'_> {
             (abi::sym::REPORT, "void @alm_report()"),
             (abi::sym::TAP, "i64 @alm_tap(ptr)"),
             (abi::sym::DEREF, "ptr @alm_deref(i64)"),
+            (abi::sym::DEC_LITERAL, "ptr @alm_dec_literal(ptr, i64, i64)"),
+            (abi::sym::DEC_COPY, "ptr @alm_dec_copy(ptr)"),
+            (abi::sym::DEC_LIMBS, "i64 @alm_dec_limbs(ptr)"),
+            (abi::sym::DEC_ARITH, "ptr @alm_dec_arith(i32, ptr, ptr)"),
+            (abi::sym::DEC_NEG, "ptr @alm_dec_neg(ptr)"),
+            (abi::sym::DEC_CMP, "i64 @alm_dec_cmp(ptr, ptr)"),
+            (
+                abi::sym::DEC_DIV,
+                "i32 @alm_dec_div(ptr, ptr, ptr, i64, i64, i64)",
+            ),
+            (
+                abi::sym::DEC_RESCALE,
+                "i32 @alm_dec_rescale(ptr, ptr, i64, i64, i64)",
+            ),
+            (abi::sym::DEC_FITS, "i32 @alm_dec_fits(ptr, i64, i64)"),
+            (abi::sym::DEC_SCALE, "i64 @alm_dec_scale(ptr)"),
         ] {
             debug_assert!(abi::sym::ALL.contains(&sym));
             self.m.global(format!("declare {sig} nounwind"));
@@ -236,6 +252,12 @@ impl Emitter<'_> {
                     fields.len()
                 )
             }
+            // A decimal: one word an element, the limbs being the elements, and kind 0
+            // because a decimal holds no references — a release frees the object and
+            // walks nothing (abi §11.1).
+            IrType::Fixed { .. } => {
+                format!("{{ i32 0, i32 {}, i32 0, i32 0, ptr null }}", abi::WORD)
+            }
             _ => {
                 // A `ref array`. Its *elements* holding references is kind 2, which
                 // needs the element walk and arrives with arrays of records.
@@ -343,7 +365,7 @@ impl Emitter<'_> {
 
     /// Declare a `std` procedure the runtime supplies (abi §12).
     fn library(&mut self, name: &str) -> Result<String, NotYet> {
-        let l = alm_core::library::in_runtime(name).ok_or_else(|| {
+        let l = alm_core::library::supplied(name).ok_or_else(|| {
             NotYet(format!(
                 "a call to `std::{name}`, which the runtime does not supply"
             ))
@@ -835,7 +857,18 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
                     .get(self.e.program.types.underlying(slot.ty)),
                 IrType::Record { .. } | IrType::Array { .. }
             );
-            let kind = abi::SlotKind::of(slot.owns, slot.borrows, aggregate) as u32;
+            // A `fixed` slot owns its decimal, and the IR does not say so: `Slot::owns`
+            // is [7.6]'s question — does this place own a *reference* — and a `fixed` is
+            // a value. §4's kinds answer what the frame has to give back, which is a
+            // different question, and a decimal is where the two part (abi §11.1).
+            let decimal = matches!(
+                self.e
+                    .program
+                    .types
+                    .get(self.e.program.types.underlying(slot.ty)),
+                IrType::Fixed { .. }
+            );
+            let kind = abi::SlotKind::of(slot.owns || decimal, slot.borrows, aggregate) as u32;
             rows.push(format!(
                 "{{ i32, i32 }} {{ i32 {}, i32 {kind} }}",
                 self.offsets[i]
@@ -912,6 +945,19 @@ fn field_words(types: &ir::Types, ty: TypeId) -> Result<Vec<u64>, NotYet> {
 }
 
 /// Bytes one element of a `ref array` occupies (abi §13).
+/// A rounding mode as `alm_dec_*` takes it: the order [9.5] lists the modes in.
+///
+/// `None` is a **rounding step** [7.4] and rounds half away from zero, which is what
+/// `rounded` does; the difference between the two is whether `LostPrecision` is raised,
+/// and that is a separate argument.
+/// The mode as the ABI passes it: the same byte the artifact carries (`ir.md` §3.3), so
+/// that the artifact, the textual IR and the runtime argument are one encoding and not
+/// three. Tag 0 names no mode, which the runtime rounds half away from zero while the
+/// `rounded` argument beside it decides whether that is allowed [7.4].
+fn round_mode(mode: Option<ir::RoundMode>) -> i32 {
+    i32::from(ir::RoundMode::tag(mode))
+}
+
 fn element_bytes(types: &ir::Types, element: TypeId) -> Result<u64, NotYet> {
     Ok(match types.get(types.underlying(element)) {
         // [7.3]: a `char` is a 32-bit code point and a `byte` is an 8-bit value. Every
@@ -932,8 +978,25 @@ impl Function<'_, '_, '_> {
                     ir::Constant::Int(v) => v.to_string(),
                     ir::Constant::Bool(b) => u8::from(*b).to_string(),
                     ir::Constant::Char(c) => (*c as u32).to_string(),
-                    ir::Constant::Fixed { .. } => {
-                        return Err(NotYet("a `fixed` constant".to_owned()));
+                    // The digits reach run time as text, because that is how the
+                    // artifact carries them: the limb radix is `almc0`'s own choice and
+                    // must not reach the artifact (ir §2.3).
+                    ir::Constant::Fixed {
+                        negative,
+                        digits,
+                        scale,
+                    } => {
+                        let (negative, scale) = (*negative, *scale);
+                        let digits = digits.clone();
+                        let text = self.e.string(&digits);
+                        self.release_fixed(*dst)?;
+                        let object = self.e.m.reg();
+                        self.e.m.line(format!(
+                            "{object} = call ptr @{}(ptr {text}, i64 {scale}, i64 {})",
+                            abi::sym::DEC_LITERAL,
+                            i32::from(negative)
+                        ));
+                        return self.allocated(object, *dst);
                     }
                     ir::Constant::Text(_) => {
                         return Err(NotYet("a string constant outside `newtext`".to_owned()));
@@ -942,6 +1005,20 @@ impl Function<'_, '_, '_> {
                 self.store(*dst, &ty, &value)
             }
             Instr::Copy { dst, src } => {
+                // A `fixed` copy allocates: the place that holds a decimal owns its
+                // storage, so two places sharing one object would release it twice
+                // (abi §11.1). Immutability would make sharing safe to read; it is the
+                // giving back that forbids it.
+                if self.is_fixed(*dst)? {
+                    let (v, _) = self.load(*src)?;
+                    self.release_fixed(*dst)?;
+                    let object = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{object} = call ptr @{}(ptr {v})",
+                        abi::sym::DEC_COPY
+                    ));
+                    return self.allocated(object, *dst);
+                }
                 let (v, ty) = self.load(*src)?;
                 self.store(*dst, &ty, &v.to_string())
             }
@@ -1078,6 +1155,94 @@ impl Function<'_, '_, '_> {
                 self.raise_predefined(alm_core::Predefined::Overflow, *site)?;
                 self.e.m.flush_left(format!("b{}:", good.0));
                 Ok(())
+            }
+
+            // -- §3.3 `fixed` ----------------------------------------------
+            // Exact and unbounded, so none of the three can fail on the value: [7.4]
+            // makes the intermediates "exact however many digits they need". Only the
+            // allocation can fail.
+            Instr::Dec {
+                op,
+                dst,
+                left,
+                right,
+                site,
+            } => {
+                let code = match op {
+                    ir::DecOp::Add => 0,
+                    ir::DecOp::Sub => 1,
+                    ir::DecOp::Mul => 2,
+                };
+                let (l, _) = self.load(*left)?;
+                let (r, _) = self.load(*right)?;
+                self.store_site(*site);
+                self.release_fixed(*dst)?;
+                let object = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{object} = call ptr @{}(i32 {code}, ptr {l}, ptr {r})",
+                    abi::sym::DEC_ARITH
+                ));
+                self.allocated(object, *dst)
+            }
+            Instr::DecNeg { dst, src } => {
+                let (v, _) = self.load(*src)?;
+                self.release_fixed(*dst)?;
+                let object = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{object} = call ptr @{}(ptr {v})",
+                    abi::sym::DEC_NEG
+                ));
+                self.allocated(object, *dst)
+            }
+            Instr::DecDiv {
+                dst,
+                left,
+                right,
+                scale,
+                mode,
+                rounded,
+                site,
+            } => {
+                let (l, _) = self.load(*left)?;
+                let (r, _) = self.load(*right)?;
+                self.store_site(*site);
+                self.release_fixed(*dst)?;
+                let out = self.place_ptr(*dst)?;
+                let got = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{got} = call i32 @{}(ptr {out}, ptr {l}, ptr {r}, i64 {scale}, i64 {}, i64 {})",
+                    abi::sym::DEC_DIV,
+                    round_mode(*mode),
+                    // The same rule as a rescale: a named mode is the program asking for
+                    // the rounding, so it loses nothing it did not ask to lose [7.4].
+                    i32::from(*rounded || mode.is_some())
+                ));
+                self.after_status(got)
+            }
+            Instr::Rescale {
+                dst,
+                src,
+                scale,
+                mode,
+                rounded,
+                site,
+            } => {
+                let (v, _) = self.load(*src)?;
+                self.store_site(*site);
+                self.release_fixed(*dst)?;
+                let out = self.place_ptr(*dst)?;
+                let got = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{got} = call i32 @{}(ptr {out}, ptr {v}, i64 {scale}, i64 {}, i64 {})",
+                    abi::sym::DEC_RESCALE,
+                    round_mode(*mode),
+                    // A rounding step is one with no named mode [7.4]: it raises
+                    // `LostPrecision` unless the statement said `rounded`. An explicit
+                    // mode is the program asking for the rounding, so nothing is lost
+                    // that it did not ask to lose.
+                    i32::from(*rounded || mode.is_some())
+                ));
+                self.after_status(got)
             }
 
             // -- §3.5 Control ----------------------------------------------
@@ -1323,6 +1488,54 @@ impl Function<'_, '_, '_> {
                     .m
                     .line(format!("{sixteenths} = sdiv i64 {rounded}, 16"));
                 self.e.m.line(format!("{price} = add i64 {sixteenths}, 1"));
+                self.charge(&price.to_string(), *event)
+            }
+            // [8.4] prices a `fixed` add or subtract at "the limb count of the larger
+            // operand" and a multiply or divide at "the product of the operands' limb
+            // counts". A limb count is a property of the **value**: [7.4]'s intermediates
+            // have no declared precision, so a constant here would be a guess and the two
+            // compilers would have to guess alike (ir §3.8).
+            Instr::ChargeDyn {
+                event: event @ (steps::Event::FixedAddSub | steps::Event::FixedMulDiv),
+                operand,
+                right,
+            } => {
+                let Some(right) = right else {
+                    return Err(NotYet(
+                        "a `fixed` charge with one operand, where ir §3.8 gives two".to_owned(),
+                    ));
+                };
+                let (l, _) = self.load(*operand)?;
+                let (r, _) = self.load(*right)?;
+                let left_limbs = self.e.m.reg();
+                let right_limbs = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{left_limbs} = call i64 @{}(ptr {l})",
+                    abi::sym::DEC_LIMBS
+                ));
+                self.e.m.line(format!(
+                    "{right_limbs} = call i64 @{}(ptr {r})",
+                    abi::sym::DEC_LIMBS
+                ));
+                // Allocated in the order they are written: LLVM numbers unnamed values
+                // in sequence and rejects a definition that goes backwards.
+                let price = if *event == steps::Event::FixedAddSub {
+                    let wider = self.e.m.reg();
+                    let pick = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{wider} = icmp sgt i64 {left_limbs}, {right_limbs}"
+                    ));
+                    self.e.m.line(format!(
+                        "{pick} = select i1 {wider}, i64 {left_limbs}, i64 {right_limbs}"
+                    ));
+                    pick
+                } else {
+                    let product = self.e.m.reg();
+                    self.e
+                        .m
+                        .line(format!("{product} = mul i64 {left_limbs}, {right_limbs}"));
+                    product
+                };
                 self.charge(&price.to_string(), *event)
             }
             Instr::ChargeDyn { event, .. } => Err(NotYet(format!(
@@ -1825,6 +2038,55 @@ impl Function<'_, '_, '_> {
         Ok(object)
     }
 
+    /// Is this place a `fixed`, whose storage the frame owns (abi §11.1)?
+    fn is_fixed(&self, place: Place) -> Result<bool, NotYet> {
+        let ty = self.slot_or_place_type(place)?;
+        let types = &self.e.program.types;
+        Ok(matches!(
+            types.get(types.underlying(ty)),
+            IrType::Fixed { .. }
+        ))
+    }
+
+    /// Give back the decimal a `fixed` place already holds, before overwriting it.
+    ///
+    /// Every decimal instruction answers a *fresh* object, so without this the previous
+    /// one is lost — which a loop turns into unbounded live size, and [8.5] makes live
+    /// size observable. Releasing `nil` frees nothing, so this is safe on the first
+    /// write (ir §3.4).
+    fn release_fixed(&mut self, place: Place) -> Result<(), NotYet> {
+        if !self.is_fixed(place)? {
+            return Ok(());
+        }
+        let ty = self.slot_or_place_type(place)?;
+        let descriptor = self.e.descriptor_of(ty)?;
+        let ptr = self.place_ptr(place)?;
+        let freed = self.e.m.reg();
+        self.e.m.line(format!(
+            "{freed} = call i64 @{}(ptr {ptr}, ptr {descriptor})",
+            abi::sym::RELEASE
+        ));
+        // Not charged: [8.4] prices "releasing one object", and this release is the
+        // backend giving back storage the program never asked it to allocate. The
+        // program's own releases are `Instr::Release`, which is charged.
+        Ok(())
+    }
+
+    /// Branch to the failure path when a called runtime operation raised (abi §6).
+    fn after_status(&mut self, got: Reg) -> Result<(), NotYet> {
+        let failed = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{failed} = icmp ne i32 {got}, {}", abi::status::OK));
+        let fail = self.fail_label();
+        let ok = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("br i1 {failed}, label %{fail}, label %s{}", ok.0));
+        self.e.m.flush_left(format!("s{}:", ok.0));
+        Ok(())
+    }
+
     /// Raise `NilReference` if a reference is `nil` [7.5].
     fn nil_check(&mut self, reference: Reg, site: ir::Site) -> Result<(), NotYet> {
         let empty = self.e.m.reg();
@@ -1971,10 +2233,17 @@ impl Function<'_, '_, '_> {
             let word = self.slot_word(i);
             self.e.m.line(format!("store ptr null, ptr {word}"));
         }
-        let owning: Vec<u32> = (0..self.proc.slots.len() as u32)
-            .filter(|i| self.proc.slots[*i as usize].owns)
-            .filter(|i| moved_out != Some(Place::Slot(*i)))
-            .collect();
+        // The `fixed` slots are here too, for the reason the slot map gives: the frame
+        // owns a decimal's storage even though a decimal is a value (abi §11.1).
+        let mut owning: Vec<u32> = Vec::new();
+        for i in 0..self.proc.slots.len() as u32 {
+            if moved_out == Some(Place::Slot(i)) {
+                continue;
+            }
+            if self.proc.slots[i as usize].owns || self.is_fixed(Place::Slot(i))? {
+                owning.push(i);
+            }
+        }
         for i in owning {
             let ty = self.proc.slots[i as usize].ty;
             let descriptor = self.e.descriptor_of(ty)?;

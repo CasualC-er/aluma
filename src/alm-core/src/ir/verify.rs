@@ -365,10 +365,11 @@ impl<'a> Verifier<'a> {
     /// call to something that will exist at link time. Its *arity* is still checked,
     /// which is the part a mismatch would turn into a wrong-sized call frame.
     fn has_procedure(&self, module: &str, name: &str) -> bool {
-        if module == crate::library::MODULE
-            && let Some(l) = crate::library::in_runtime(name)
-        {
-            let _ = l;
+        // Either kind of runtime symbol: a library procedure the runtime supplies, or
+        // one of the helpers the compiler alone emits (`library::EMITTED`). Both are
+        // ordinary procedures by the time they are called (abi §5), and neither has a
+        // body in the program.
+        if module == crate::library::MODULE && crate::library::supplied(name).is_some() {
             return true;
         }
         self.program.modules.iter().any(|m| {
@@ -733,7 +734,7 @@ impl<'a> Verifier<'a> {
                     module, name, args, ..
                 } => {
                     if module == crate::library::MODULE
-                        && let Some(l) = crate::library::in_runtime(name)
+                        && let Some(l) = crate::library::supplied(name)
                         && args.len() != l.params as usize
                     {
                         bad(format!(

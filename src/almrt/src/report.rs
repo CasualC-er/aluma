@@ -37,7 +37,7 @@ fn held() -> &'static mut Option<Record> {
 ///
 /// # Safety
 /// `p` is a pointer into the program's read-only data, or null.
-unsafe fn cstr(p: *const u8) -> String {
+pub(crate) unsafe fn cstr(p: *const u8) -> String {
     if p.is_null() {
         return String::new();
     }

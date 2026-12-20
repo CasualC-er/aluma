@@ -1762,6 +1762,13 @@ impl Body<'_, '_, '_> {
                 Some(p)
             }
             ExprKind::Call { call, selectors } if selectors.is_empty() => {
+                // A numeric built-in first: [9] has the compiler check these, and the
+                // result's *scale* is often not the destination's — `divide(a, b, 3)`
+                // into a scale-2 variable rounds at the assignment — so the temporary it
+                // goes into has to be typed here rather than from `want`.
+                if let Some(result) = self.builtin(call, want) {
+                    return result;
+                }
                 // `expr_ty` answers `None` for a callee with no signature — a library
                 // name, or a built-in — and says nothing about it, so `?` alone refused
                 // the program in silence. `result_type` makes the report, and is also
@@ -1778,7 +1785,12 @@ impl Body<'_, '_, '_> {
                 // With selectors, `want` describes the *selected* value, so the result
                 // temporary has to come from the callee's declared result type instead —
                 // the one place lowering reads a signature for a type rather than for an
-                // arity.
+                // arity. A built-in has no signature either, and gives its own place.
+                if let Some(result) = self.builtin(call, None) {
+                    let out = result?;
+                    let ty = self.type_of_place(out)?;
+                    return self.walk_selectors(out, ty, selectors, e.span);
+                }
                 let result = self.result_type(call)?;
                 let out = self.temp(result);
                 self.call(call, Some(out))?;
@@ -1984,6 +1996,8 @@ impl Body<'_, '_, '_> {
             left: l,
             right: r,
             scale,
+            // The `/` operator never names a mode; only `divide(a, b, k, mode)` does.
+            mode: None,
             rounded: self.rounded,
             site,
         });
@@ -2003,17 +2017,6 @@ impl Body<'_, '_, '_> {
         match result {
             Some(id) => Some(self.low.ty(id)),
             None => {
-                // `len` again: no signature to read a result type from, and the checker
-                // has already decided it is an `int` [9]. Asking the type graph is
-                // cheaper than threading the checker's answer down here, and it is the
-                // same answer — the graph interns `int` first of all (`types::build`).
-                if module == alm_core::library::MODULE
-                    && alm_core::library::in_runtime(&call.callee.name.text)
-                        .is_some_and(|l| l.result)
-                    && let Some(int) = self.low.types.interned("int")
-                {
-                    return Some(self.low.ty(int));
-                }
                 // A library name or a built-in: `callee_and_args` would report the same
                 // thing, but it has not run yet and the temporary is needed first.
                 self.low
@@ -2023,7 +2026,428 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    // -- [9.5] The polymorphic numeric built-ins ---------------------------
+
+    /// The compiler-checked numeric names of [9.5] and [9.2], if this call is one.
+    ///
+    /// [9] makes them "polymorphic built-ins checked by the compiler", which is also why
+    /// lowering owns them: `divide(a, b, k)` has a result scale that is in neither of its
+    /// operands, `min` on `fixed` gives "the larger scale of its operands", and `scaleOf`
+    /// is "a constant `int`". None of those is a shape a signature can state, so none of
+    /// them can be lowered as an ordinary call to a declared procedure.
+    ///
+    /// `None` means "not one of these"; `Some(None)` means it is and the program was
+    /// refused, with the refusal already reported.
+    fn builtin(&mut self, call: &Call, want: Option<ir::TypeId>) -> Option<Option<ir::Place>> {
+        if self.home_of(call) != alm_core::library::MODULE {
+            return None;
+        }
+        let name = call.callee.name.text.as_str();
+        const NUMERIC: [&str; 15] = [
+            "abs",
+            "min",
+            "max",
+            "sign",
+            "power",
+            "floor",
+            "ceiling",
+            "truncate",
+            "units",
+            "fromUnits",
+            "divide",
+            "rescale",
+            "scaleOf",
+            "fixedStr",
+            "strFixed",
+        ];
+        if !NUMERIC.contains(&name) {
+            return None;
+        }
+        Some(self.numeric(call, name, want))
+    }
+
+    fn numeric(&mut self, call: &Call, name: &str, want: Option<ir::TypeId>) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        match name {
+            // "the scale of the `fixed` expression `x`, as a constant `int`" [9.5]. A
+            // constant expression, so the argument is **not** evaluated: it is read for
+            // its type and nothing else (amendment A-004).
+            "scaleOf" => {
+                let ty = self.low.expr_ty(&call.args[0], None)?;
+                let scale = self.scale_of(ty)?;
+                let k = self
+                    .low
+                    .constants
+                    .intern(ir::Constant::Int(i64::from(scale)));
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                self.constant(k, Some(int))
+            }
+            // "the quotient of `a` and `b` as a `fixed` of scale `k`, rounded once"
+            // [9.5]. The one built-in that is already an instruction: `ddiv` carries the
+            // scale for exactly this reason.
+            "divide" => {
+                let k = self.folded(&call.args[2])?;
+                let mode = self.mode_arg(call, 3)?;
+                let l = self.fixed_arg(&call.args[0])?;
+                let r = self.fixed_arg(&call.args[1])?;
+                let scale = self.step_scale(k, mode);
+                let ty = self.fixed_result(want, scale)?;
+                let out = self.temp(ty);
+                self.charge_fixed_op(steps::Event::FixedMulDiv, l, r);
+                self.push(ir::Instr::DecDiv {
+                    dst: out,
+                    left: l,
+                    right: r,
+                    scale,
+                    mode,
+                    rounded: self.rounded,
+                    site,
+                });
+                Some(out)
+            }
+            // "`x` as a `fixed` of scale `k`" [9.5], which is what the one rounding
+            // instruction does.
+            "rescale" => {
+                let k = self.folded(&call.args[1])?;
+                let mode = self.mode_arg(call, 2)?;
+                let src = self.fixed_arg(&call.args[0])?;
+                let scale = self.step_scale(k, mode);
+                let ty = self.fixed_result(want, scale)?;
+                let out = self.temp(ty);
+                self.push(ir::Instr::Rescale {
+                    dst: out,
+                    src,
+                    scale,
+                    mode,
+                    rounded: self.rounded,
+                    site,
+                });
+                Some(out)
+            }
+            // "the exact `fixed` of scale `k` (a constant) whose value is `n` divided by
+            // 10 to the power `k`" [9.5]: the coefficient is `n` and the scale is `k`,
+            // so nothing is computed and nothing can be lost.
+            "fromUnits" => {
+                let k = self.folded(&call.args[1])?;
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                let n = self.value(&call.args[0], Some(int))?;
+                let scale = self.int_const(k)?;
+                let ty = self.fixed_result(want, k)?;
+                self.emitted("fixed$fromUnits", &[n, scale], ty, site)
+            }
+            // "`b` to the power `e`" [9.5].
+            "power" => self.power(call, site),
+            // "on `int` or `fixed`. For `fixed` the result has the larger scale of its
+            // operands. `abs` of the smallest `int` raises `Overflow`" [9.5].
+            "abs" => {
+                let arg = &call.args[0];
+                if self.is_int_expr(arg) {
+                    let int = self.low.ir_types.intern(ir::IrType::Int);
+                    let x = self.value(arg, Some(int))?;
+                    return self.emitted("int$abs", &[x], int, site);
+                }
+                let x = self.fixed_arg(arg)?;
+                let scale = self.place_scale(x)?;
+                let ty = self.fixed_result(want, scale)?;
+                self.emitted("fixed$abs", &[x], ty, site)
+            }
+            "min" | "max" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) && self.is_int_expr(&call.args[1]) {
+                    let a = self.value(&call.args[0], Some(int))?;
+                    let b = self.value(&call.args[1], Some(int))?;
+                    let helper = if name == "min" { "int$min" } else { "int$max" };
+                    return self.emitted(helper, &[a, b], int, site);
+                }
+                let a = self.fixed_arg(&call.args[0])?;
+                let b = self.fixed_arg(&call.args[1])?;
+                // "the larger scale of its operands": the chosen value is rescaled to it,
+                // which is exact in that direction and so loses nothing.
+                let scale = self.place_scale(a)?.max(self.place_scale(b)?);
+                let k = self.int_const(scale)?;
+                let ty = self.fixed_result(want, scale)?;
+                let helper = if name == "min" {
+                    "fixed$min"
+                } else {
+                    "fixed$max"
+                };
+                self.emitted(helper, &[a, b, k], ty, site)
+            }
+            // "-1, 0 or 1, by the sign of the `int` or `fixed` `x`" [9.5].
+            "sign" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) {
+                    let x = self.value(&call.args[0], Some(int))?;
+                    return self.emitted("int$sign", &[x], int, site);
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                self.emitted("fixed$sign", &[x], int, site)
+            }
+            // "the `int` count of the smallest units of the `fixed` `x`" [9.5].
+            "units" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) {
+                    // An `int` is scale 0, so its smallest unit is itself.
+                    return self.value(&call.args[0], Some(int));
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                self.emitted("fixed$units", &[x], int, site)
+            }
+            // "the `int` nearest to `x` rounding toward minus infinity, toward plus
+            // infinity, or toward zero" [9.5]. One procedure and a direction: they differ
+            // in nothing else, and three symbols would be three places to get it wrong.
+            "floor" | "ceiling" | "truncate" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) {
+                    // Every one of the three is the identity on an `int`: it is already
+                    // the nearest `int` to itself, whichever way the rounding goes.
+                    return self.value(&call.args[0], Some(int));
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                let mode = match name {
+                    "floor" => ir::RoundMode::Floor,
+                    "ceiling" => ir::RoundMode::Ceiling,
+                    _ => ir::RoundMode::Down,
+                };
+                let m = self.int_const(u32::from(ir::RoundMode::tag(Some(mode))))?;
+                self.emitted("fixed$whole", &[x, m], int, site)
+            }
+            // "the decimal text of a `fixed` value with all its scale digits" [9.2].
+            "fixedStr" => {
+                let text = self.string_type()?;
+                if self.is_int_expr(&call.args[0]) {
+                    // A scale-0 value has no fractional digits to write, which is what
+                    // `intStr` already produces [9.2].
+                    let int = self.low.ir_types.intern(ir::IrType::Int);
+                    let x = self.value(&call.args[0], Some(int))?;
+                    return self.library_call("intStr", &[x], text, site);
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                self.emitted("fixed$str", &[x], text, site)
+            }
+            // "the number written in `s` as an exact `fixed` of scale `k`" [9.2], and
+            // one of [7.4]'s rounding steps.
+            "strFixed" => {
+                let k = self.folded(&call.args[1])?;
+                let text = self.string_type()?;
+                let s = self.value(&call.args[0], Some(text))?;
+                let scale = self.step_scale(k, None);
+                let target = self.int_const(scale)?;
+                let flag = self.int_const(u32::from(self.rounded))?;
+                let ty = self.fixed_result(want, scale)?;
+                self.emitted("fixed$parse", &[s, target, flag], ty, site)
+            }
+            other => {
+                self.low.not_yet(call.span, &format!("a call to `{other}`"));
+                None
+            }
+        }
+    }
+
+    /// `power(b, e)` [9.5].
+    ///
+    /// Two different operations under one name. On an `int` the exponent is any `int`,
+    /// so the work is a loop the runtime owns; [8.4] prices `int` arithmetic as free and
+    /// has no row for it, so the call is all there is to charge. On a `fixed` the
+    /// exponent "must be a constant expression" and "the result is exact, its scale is
+    /// the scale of `b` times `e`" — so it unrolls into `e - 1` multiplications, each one
+    /// charged by [8.4]'s limb-count row. A runtime loop would do that arithmetic
+    /// uncharged, and `power(b, 1000)` would cost one step.
+    fn power(&mut self, call: &Call, site: ir::Site) -> Option<ir::Place> {
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        if self.is_int_expr(&call.args[0]) {
+            let b = self.value(&call.args[0], Some(int))?;
+            let e = self.value(&call.args[1], Some(int))?;
+            return self.emitted("int$power", &[b, e], int, site);
+        }
+        let e = self.folded(&call.args[1])?;
+        let b = self.fixed_arg(&call.args[0])?;
+        if e == 0 {
+            // "`power(b, 0)` is the `int` 1" [9.5] — an `int`, not a `fixed`, whatever
+            // the base's scale is. The base is still evaluated: it is an argument of a
+            // call, and evaluating it may raise.
+            let one = self.low.constants.intern(ir::Constant::Int(1));
+            return self.constant(one, Some(int));
+        }
+        let unit = self.place_scale(b)?;
+        let base_ty = self.type_of_place(b)?;
+        let mut acc = b;
+        for n in 2..=e {
+            let ty = self.rescaled(base_ty, Some(unit * n));
+            let out = self.temp(ty);
+            self.charge_fixed_op(steps::Event::FixedMulDiv, acc, b);
+            self.push(ir::Instr::Dec {
+                op: ir::DecOp::Mul,
+                dst: out,
+                left: acc,
+                right: b,
+                site,
+            });
+            acc = out;
+        }
+        // The result carries its own scale — `unit * e`, which the checker has already
+        // held to this compiler's digit limit — and the assignment rescales from it.
+        Some(acc)
+    }
+
+    /// An argument that must be a `fixed` by the time the runtime sees it.
+    ///
+    /// "An `int` acts as a `fixed` of scale 0 when mixed with fixed values" [7.4], and a
+    /// decimal in the heap is a decimal (abi §11.1): an `int` operand has to become one.
+    /// `fromUnits(n, 0)` is exactly that value — the coefficient `n` at scale 0 — so the
+    /// conversion is the same procedure and not a second one.
+    fn fixed_arg(&mut self, e: &Expr) -> Option<ir::Place> {
+        if self.is_int_expr(e) {
+            let int = self.low.ir_types.intern(ir::IrType::Int);
+            let n = self.value(e, Some(int))?;
+            let ty = self.low.ir_types.intern(ir::IrType::Fixed {
+                precision: 1,
+                scale: 0,
+            });
+            let site = self.site(e.span);
+            let zero = self.int_const(0)?;
+            // The conversion itself is free: [8.4] has no row for it, because it is not
+            // an operation the program wrote.
+            return self.emitted("fixed$fromUnits", &[n, zero], ty, site);
+        }
+        let want = self.low.expr_ty(e, None);
+        self.value(e, want)
+    }
+
+    /// Is this argument an `int` rather than a `fixed`?
+    ///
+    /// Read from the checker's record, because [7.4] makes the two mix: `min(1, 2v5)`
+    /// has one of each, and only the recorded type of each argument says which.
+    fn is_int_expr(&mut self, e: &Expr) -> bool {
+        self.low
+            .expr_ty(e, None)
+            .is_some_and(|t| self.low.ir_types.is_int_like(t))
+    }
+
+    /// The scale a rounding step rounds to, under [7.4]'s single rounding.
+    ///
+    /// A step with a named mode is not a rounding step at all — "a call with a mode
+    /// rounds as the mode says, never raises `LostPrecision`, and is not affected by
+    /// `rounded`" — so single rounding does not reach it and its scale is its own.
+    fn step_scale(&self, own: u32, mode: Option<ir::RoundMode>) -> u32 {
+        match self.single_scale {
+            Some(destination) if mode.is_none() => own.min(destination),
+            _ => own,
+        }
+    }
+
+    /// The type of a `fixed` result of a given scale.
+    ///
+    /// The destination's precision where there is one, since [7.4] gives an intermediate
+    /// no declared precision of its own and the destination is the only bound in sight.
+    fn fixed_result(&mut self, want: Option<ir::TypeId>, scale: u32) -> Option<ir::TypeId> {
+        let ty = match want {
+            Some(w) if self.scale_of(w).is_some() && !self.low.ir_types.is_int_like(w) => w,
+            _ => self.low.ir_types.intern(ir::IrType::Fixed {
+                precision: scale.max(1),
+                scale,
+            }),
+        };
+        Some(self.rescaled(ty, Some(scale)))
+    }
+
+    /// A constant `int` in a place of its own, for an argument the source does not write.
+    fn int_const(&mut self, n: u32) -> Option<ir::Place> {
+        let k = self.low.constants.intern(ir::Constant::Int(i64::from(n)));
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        self.constant(k, Some(int))
+    }
+
+    /// The value the checker folded for a constant-expression argument.
+    ///
+    /// Never folded again here: see [`crate::check::Facts::folded`].
+    fn folded(&mut self, e: &Expr) -> Option<u32> {
+        match self.low.facts.folded.get(&e.span).copied() {
+            Some(n) if n >= 0 => u32::try_from(n).ok(),
+            _ => {
+                self.low
+                    .not_yet(e.span, "a constant the checker did not fold");
+                None
+            }
+        }
+    }
+
+    /// The rounding mode argument at `at`, if the call has one.
+    ///
+    /// `Some(None)` is "no mode", which [7.4] makes the call a rounding step. The scope
+    /// rule is repeated here for the reason `home_of` repeats it: a module may declare
+    /// its own `RoundUp` and hide the library's [4.1], and the *name* is what decides.
+    fn mode_arg(&mut self, call: &Call, at: usize) -> Option<Option<ir::RoundMode>> {
+        let Some(e) = call.args.get(at) else {
+            return Some(None);
+        };
+        let ExprKind::Designator(d) = &e.kind else {
+            self.low
+                .not_yet(e.span, "a rounding mode that is not a name");
+            return None;
+        };
+        let text = d.base.name.text.as_str();
+        let mode = match text {
+            "RoundHalfAway" => ir::RoundMode::HalfAway,
+            "RoundHalfEven" => ir::RoundMode::HalfEven,
+            "RoundDown" => ir::RoundMode::Down,
+            "RoundUp" => ir::RoundMode::Up,
+            "RoundFloor" => ir::RoundMode::Floor,
+            "RoundCeiling" => ir::RoundMode::Ceiling,
+            other => {
+                self.low
+                    .not_yet(e.span, &format!("`{other}` as a rounding mode"));
+                return None;
+            }
+        };
+        Some(Some(mode))
+    }
+
+    /// Emit a call to one of the runtime helpers the compiler alone names.
+    fn emitted(
+        &mut self,
+        name: &str,
+        args: &[ir::Place],
+        ty: ir::TypeId,
+        site: ir::Site,
+    ) -> Option<ir::Place> {
+        debug_assert!(
+            alm_core::library::EMITTED.iter().any(|l| l.name == name),
+            "{name} is not one of the emitted helpers"
+        );
+        self.library_call(name, args, ty, site)
+    }
+
+    /// Emit a call to a `std` procedure, with the arguments lowering chose.
+    fn library_call(
+        &mut self,
+        name: &str,
+        args: &[ir::Place],
+        ty: ir::TypeId,
+        site: ir::Site,
+    ) -> Option<ir::Place> {
+        let out = self.temp(ty);
+        self.push(ir::Instr::Call {
+            dst: Some(out),
+            module: alm_core::library::MODULE.to_owned(),
+            name: name.to_owned(),
+            args: args.to_vec(),
+            site,
+        });
+        Some(out)
+    }
+
     fn call(&mut self, call: &Call, dst: Option<ir::Place>) -> Option<()> {
+        // A built-in produces a value rather than calling a procedure, so in statement
+        // position — `void min(a, b)` [6] — it is lowered and the value discarded.
+        if let Some(result) = self.builtin(call, None) {
+            let src = result?;
+            if let Some(dst) = dst {
+                let want = self.type_of_place(dst);
+                self.store(dst, src, want, call.span);
+            }
+            return Some(());
+        }
         let (module, name, args) = self.callee_and_args(call)?;
         let site = self.site(call.span);
         self.push(ir::Instr::Call {
@@ -2050,16 +2474,20 @@ impl Body<'_, '_, '_> {
         let name = &call.callee.name.text;
         let hidden =
             self.named.contains_key(name) || self.low.facts.sigs.get(&self.module, name).is_some();
-        // A signature, or a runtime-supplied name with none: `len` [9] is polymorphic
-        // over "any array" and so has no signature to find, and [4.1] makes it one of the
-        // names a module cannot hide in the first place.
+        // A signature, a runtime-supplied name with none, or one of [9]'s polymorphic
+        // built-ins: `len` is polymorphic over "any array" and so has no signature to
+        // find, and the numeric built-ins of [9.5] have result types no signature can
+        // state. All three reach the library, and all three can be hidden by a module's
+        // own declaration except where [4.1] says otherwise.
         let in_library = self
             .low
             .facts
             .sigs
             .get(alm_core::library::MODULE, name)
             .is_some()
-            || alm_core::library::in_runtime(name).is_some();
+            || alm_core::library::in_runtime(name).is_some()
+            || crate::library::lookup(name)
+                .is_some_and(|l| l.builtin && l.kind == crate::library::LibraryKind::Procedure);
         if !hidden && in_library {
             return alm_core::library::MODULE.to_owned();
         }

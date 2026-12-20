@@ -1,0 +1,89 @@
+program main=NamedNumberTypes
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 fixed(12,2)
+  1 named NamedNumberTypes::Dollars 0
+  2 named NamedNumberTypes::Euros 0
+  3 int
+  4 bool
+  5 fixed(12,4)
+constants
+  0 fixed 1999 scale 2
+  1 fixed 19 scale 2
+  2 fixed 500 scale 2
+  3 int 3
+  4 int 0
+  5 int 255
+module NamedNumberTypes
+  proc NamedNumberTypes::start params=0 result=3 places=0 defers=0
+    slot 0 : 1
+    slot 1 : 1
+    slot 2 : 1
+    slot 3 : 2
+    slot 4 : 0
+    slot 5 : 0
+    slot 6 : 5
+    slot 7 : 1
+    slot 8 : 0
+    slot 9 : 0
+    slot 10 : 3
+    slot 11 : 3
+    slot 12 : 3
+    slot 13 : 3
+    slot 14 : 4
+    slot 15 : 3
+    slot 16 : 4
+    site 0 "19v99"
+    site 1 "price * 0v19"
+    site 2 "price + tax"
+    site 3 "5v00"
+    site 4 "truncate(total)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k0
+      copy s0 s4
+      charge 1 stmt
+      load s5 k1
+      chargedyn fixedmul s0 s5
+      dmul s6 s0 s5 @1
+      rescale s7 s6 scale=2 - rounded @1
+      copy s1 s7
+      charge 1 stmt
+      chargedyn fixedadd s0 s1
+      dadd s8 s0 s1 @2
+      copy s2 s8
+      charge 1 stmt
+      load s9 k2
+      copy s3 s9
+      charge 1 stmt
+      load s11 k3
+      s12 = call std::fixed$whole(s2, s11) @4
+      copy s10 s12
+      load s13 k4
+      le s14 s13 s10
+      brif s14 L1 L2
+    L1:
+      load s15 k5
+      le s16 s10 s15
+      brif s16 L3 L2
+    L2:
+      raise ::Overflow @4
+    L3:
+      ret s10
+    L4:
+      ret

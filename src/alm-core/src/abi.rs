@@ -198,6 +198,30 @@ pub mod sym {
     /// `(i64 tap) -> ptr` — the payload a tap names, or null having raised `StaleTap`.
     pub const DEREF: &str = "alm_deref";
 
+    // `fixed` [7.4], laid out by `abi.md` §11.1. A decimal is variable-length, because
+    // [7.4]'s intermediates are "exact however many digits they need", so every one of
+    // these answers a fresh object or writes through a place.
+    /// `(ptr digits, i64 scale, i64 negative) -> ptr` — a `fixed` constant from its text.
+    pub const DEC_LITERAL: &str = "alm_dec_literal";
+    /// `(ptr a) -> ptr` — a fresh decimal with the same value.
+    pub const DEC_COPY: &str = "alm_dec_copy";
+    /// `(ptr a) -> i64` — the limb count [8.4] prices by.
+    pub const DEC_LIMBS: &str = "alm_dec_limbs";
+    /// `(i32 op, ptr a, ptr b) -> ptr` — exact `+`, `-`, `*`.
+    pub const DEC_ARITH: &str = "alm_dec_arith";
+    /// `(ptr a) -> ptr` — negation.
+    pub const DEC_NEG: &str = "alm_dec_neg";
+    /// `(ptr a, ptr b) -> i64` — -1, 0 or 1 by value.
+    pub const DEC_CMP: &str = "alm_dec_cmp";
+    /// `(ptr out, ptr a, ptr b, i64 scale, i64 mode, i64 rounded) -> i32` — division.
+    pub const DEC_DIV: &str = "alm_dec_div";
+    /// `(ptr out, ptr a, i64 scale, i64 mode, i64 rounded) -> i32` — `rescale`.
+    pub const DEC_RESCALE: &str = "alm_dec_rescale";
+    /// `(ptr a, i64 precision, i64 scale) -> i32` — the range check at an assignment.
+    pub const DEC_FITS: &str = "alm_dec_fits";
+    /// `(ptr a) -> i64` — the scale of a stored decimal.
+    pub const DEC_SCALE: &str = "alm_dec_scale";
+
     /// `(ptr code) -> i32` — the program's `start`, in one signature whatever form
     /// [9.1] gave it (`abi.md` §10). **Emitted by `almbe`, called by `almrt`**: the one
     /// symbol that goes the other way, which is why it is not in `ALL`.
@@ -212,8 +236,28 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 11] = [
-        TASK, ENTER, LEAVE, CHARGE, YIELD, NEW, RELEASE, RAISE, REPORT, TAP, DEREF,
+    pub const ALL: [&str; 21] = [
+        TASK,
+        ENTER,
+        LEAVE,
+        CHARGE,
+        YIELD,
+        NEW,
+        RELEASE,
+        RAISE,
+        REPORT,
+        TAP,
+        DEREF,
+        DEC_LITERAL,
+        DEC_COPY,
+        DEC_LIMBS,
+        DEC_ARITH,
+        DEC_NEG,
+        DEC_CMP,
+        DEC_DIV,
+        DEC_RESCALE,
+        DEC_FITS,
+        DEC_SCALE,
     ];
 }
 

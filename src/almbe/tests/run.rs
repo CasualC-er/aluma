@@ -106,10 +106,15 @@ fn running_cases(root: &Path) -> Vec<PathBuf> {
                 stack.push(e.path());
             }
         }
-        if let Ok(m) = almtest::manifest::load(&dir)
-            && m.mode == almtest::Mode::Run
-        {
-            out.push(dir);
+        // A manifest that will not load is collected too, so that the loop below
+        // reports it. Skipping it here instead would take the program out of the gate
+        // without a word: three of them vanished that way, and the count going down was
+        // the only sign. A gate that can lose a case silently is not a gate.
+        match almtest::manifest::load(&dir) {
+            Ok(m) if m.mode == almtest::Mode::Run => out.push(dir),
+            Ok(_) => {}
+            Err(_) if dir.join("test.manifest").is_file() => out.push(dir),
+            Err(_) => {}
         }
     }
     out.sort();

@@ -646,6 +646,7 @@ impl Writer {
                 left,
                 right,
                 scale,
+                mode,
                 rounded,
                 site,
             } => {
@@ -654,6 +655,7 @@ impl Writer {
                 self.place(*left);
                 self.place(*right);
                 self.uint(u64::from(*scale));
+                self.byte(RoundMode::tag(*mode));
                 self.bool(*rounded);
                 self.site(*site);
             }
@@ -674,17 +676,7 @@ impl Writer {
                 self.place(*dst);
                 self.place(*src);
                 self.uint(u64::from(*scale));
-                // 0 is "no mode", which [7.4] makes a *rounding step*; the six modes are
-                // 1 upward in the order [7.4] lists them.
-                self.byte(match mode {
-                    None => 0,
-                    Some(RoundMode::HalfAway) => 1,
-                    Some(RoundMode::HalfEven) => 2,
-                    Some(RoundMode::Down) => 3,
-                    Some(RoundMode::Up) => 4,
-                    Some(RoundMode::Floor) => 5,
-                    Some(RoundMode::Ceiling) => 6,
-                });
+                self.byte(RoundMode::tag(*mode));
                 self.bool(*rounded);
                 self.site(*site);
             }
@@ -975,6 +967,18 @@ impl Reader<'_> {
     fn int(&mut self, wanted: &'static str) -> R<i64> {
         let v = self.uint(wanted)?;
         Ok(((v >> 1) as i64) ^ -((v & 1) as i64))
+    }
+
+    /// One rounding-mode byte, shared by the two rounding instructions. `at` is the
+    /// offset of the instruction, so a byte that names no mode is reported against the
+    /// instruction a reader can find rather than against the byte alone.
+    fn rounding(&mut self, at: usize) -> R<Option<RoundMode>> {
+        let tag = self.byte("a rounding mode")?;
+        RoundMode::from_tag(tag).ok_or(ReadError::Unknown {
+            at,
+            what: "rounding mode",
+            tag: u64::from(tag),
+        })
     }
 
     fn type_id(&mut self, wanted: &'static str) -> R<TypeId> {
@@ -1367,14 +1371,21 @@ impl Reader<'_> {
                     site: self.site()?,
                 }
             }
-            op::DEC_DIV => Instr::DecDiv {
-                dst: self.place()?,
-                left: self.place()?,
-                right: self.place()?,
-                scale: self.u32v("a scale")?,
-                rounded: self.bool("a rounded flag")?,
-                site: self.site()?,
-            },
+            op::DEC_DIV => {
+                let dst = self.place()?;
+                let left = self.place()?;
+                let right = self.place()?;
+                let scale = self.u32v("a scale")?;
+                Instr::DecDiv {
+                    dst,
+                    left,
+                    right,
+                    scale,
+                    mode: self.rounding(at)?,
+                    rounded: self.bool("a rounded flag")?,
+                    site: self.site()?,
+                }
+            }
             op::DEC_NEG => Instr::DecNeg {
                 dst: self.place()?,
                 src: self.place()?,
@@ -1383,27 +1394,11 @@ impl Reader<'_> {
                 let dst = self.place()?;
                 let src = self.place()?;
                 let scale = self.u32v("a scale")?;
-                let m = self.byte("a rounding mode")?;
                 Instr::Rescale {
                     dst,
                     src,
                     scale,
-                    mode: match m {
-                        0 => None,
-                        1 => Some(RoundMode::HalfAway),
-                        2 => Some(RoundMode::HalfEven),
-                        3 => Some(RoundMode::Down),
-                        4 => Some(RoundMode::Up),
-                        5 => Some(RoundMode::Floor),
-                        6 => Some(RoundMode::Ceiling),
-                        other => {
-                            return Err(ReadError::Unknown {
-                                at,
-                                what: "rounding mode",
-                                tag: u64::from(other),
-                            });
-                        }
-                    },
+                    mode: self.rounding(at)?,
                     rounded: self.bool("a rounded flag")?,
                     site: self.site()?,
                 }
@@ -1874,7 +1869,7 @@ mod tests {
                 right: s0,
             });
         }
-        for mode in [
+        const MODES: [Option<RoundMode>; 7] = [
             None,
             Some(RoundMode::HalfAway),
             Some(RoundMode::HalfEven),
@@ -1882,7 +1877,8 @@ mod tests {
             Some(RoundMode::Up),
             Some(RoundMode::Floor),
             Some(RoundMode::Ceiling),
-        ] {
+        ];
+        for mode in MODES {
             instrs.push(Instr::Rescale {
                 dst: s0,
                 src: s0,
@@ -1892,13 +1888,14 @@ mod tests {
                 site: Site(0),
             });
         }
-        for rounded in [false, true] {
+        for mode in MODES {
             instrs.push(Instr::DecDiv {
                 dst: s0,
                 left: s0,
                 right: s1,
                 scale: 7,
-                rounded,
+                mode,
+                rounded: mode.is_none(),
                 site: Site(0),
             });
         }

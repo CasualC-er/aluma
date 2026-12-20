@@ -3,6 +3,9 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = NamedNumberTypes.alm
-exit = 0
+exit = 23
 
-[stdout] ignore
+# "3.7981 rounds to 3.80", so the total is 23.79 and `truncate` of it is 23 [9.5],
+# which [9.1] makes the exit status.
+
+[stdout]

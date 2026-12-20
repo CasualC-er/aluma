@@ -18,6 +18,7 @@ use std::io::Write;
 
 use alm_core::abi;
 
+mod dec;
 mod report;
 mod stdlib;
 mod text;
@@ -182,7 +183,7 @@ static TASK: Cell = Cell(UnsafeCell::new(Task {
 
 /// The task block. Sound by the single-thread invariant above.
 #[allow(clippy::mut_from_ref)]
-fn task() -> &'static mut Task {
+pub(crate) fn task() -> &'static mut Task {
     unsafe { &mut *TASK.0.get() }
 }
 
@@ -625,7 +626,7 @@ mod tests {
     /// Hold the runtime for the duration of one test, poisoning and all: a test that
     /// panicked has already reported, and blocking the rest behind it would turn one
     /// failure into five.
-    fn alone() -> std::sync::MutexGuard<'static, ()> {
+    pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
         ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
     }
 

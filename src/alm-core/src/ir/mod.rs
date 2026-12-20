@@ -272,6 +272,15 @@ impl Types {
     /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
     ///
     /// The distinction assignment turns on: a `tap` is copied, an owner is moved [3.5].
+    /// Is this `int` or `byte` — a whole number, not a `fixed`?
+    ///
+    /// The question [7.4] asks of every mixed operand: "an `int` acts as a `fixed` of
+    /// scale 0 when mixed with fixed values", so a built-in with one of each has to tell
+    /// them apart before it can decide what to convert.
+    pub fn is_int_like(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying(id)), IrType::Int | IrType::Byte)
+    }
+
     pub fn is_tap(&self, id: TypeId) -> bool {
         matches!(
             self.get(self.underlying(id)),
@@ -592,6 +601,14 @@ pub enum Instr {
     /// of its own scale and the destination's scale, so the assignment loses nothing
     /// more", and nothing in the operands says which case this is.
     ///
+    /// `mode` absent means this is a **rounding step**, which raises `LostPrecision`
+    /// unless the statement said `rounded`; a mode is what `divide(a, b, k, mode)` names
+    /// [9.5], and "a call with a mode rounds as the mode says, never raises
+    /// `LostPrecision`, and is not affected by `rounded`" [7.4]. The `/` operator never
+    /// carries one. The field is spelled exactly as [`Instr::Rescale`]'s, because the two
+    /// are the program's two rounding instructions and a reader of one should not have to
+    /// learn a second convention.
+    ///
     /// `rounded` says the statement said `rounded`, so digits are rounded half away from
     /// zero instead of raising.
     DecDiv {
@@ -599,6 +616,7 @@ pub enum Instr {
         left: Place,
         right: Place,
         scale: u32,
+        mode: Option<RoundMode>,
         rounded: bool,
         site: Site,
     },
@@ -795,6 +813,36 @@ pub enum RoundMode {
 }
 
 impl RoundMode {
+    /// The mode as one byte of the artifact: 0 is "no mode", which [7.4] makes a
+    /// *rounding step*, and the six modes are 1 upward in the order [7.4] lists them.
+    /// Both rounding instructions encode their mode this way (`ir.md` §3.9).
+    pub const fn tag(mode: Option<Self>) -> u8 {
+        match mode {
+            None => 0,
+            Some(RoundMode::HalfAway) => 1,
+            Some(RoundMode::HalfEven) => 2,
+            Some(RoundMode::Down) => 3,
+            Some(RoundMode::Up) => 4,
+            Some(RoundMode::Floor) => 5,
+            Some(RoundMode::Ceiling) => 6,
+        }
+    }
+
+    /// The inverse of [`RoundMode::tag`]; `None` for a byte that names no mode, which
+    /// the reader reports rather than guessing at.
+    pub const fn from_tag(tag: u8) -> Option<Option<Self>> {
+        match tag {
+            0 => Some(None),
+            1 => Some(Some(RoundMode::HalfAway)),
+            2 => Some(Some(RoundMode::HalfEven)),
+            3 => Some(Some(RoundMode::Down)),
+            4 => Some(Some(RoundMode::Up)),
+            5 => Some(Some(RoundMode::Floor)),
+            6 => Some(Some(RoundMode::Ceiling)),
+            _ => None,
+        }
+    }
+
     /// The name as [9.5] writes it, which is also how the textual IR prints it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -1176,14 +1224,19 @@ pub fn instr_text(i: &Instr) -> String {
             left,
             right,
             scale,
+            mode,
             rounded,
             site,
         } => format!(
-            "ddiv {} {} {} scale={scale}{} @{}",
+            "ddiv {} {} {} scale={scale} {} {} @{}",
             place_text(*dst),
             place_text(*left),
             place_text(*right),
-            if *rounded { " rounded" } else { "" },
+            mode.map_or("-", RoundMode::name),
+            // Spelled as `rescale` spells it, not as an optional word: the two rounding
+            // instructions carry the same two fields and a reader should not have to
+            // learn that a missing word means `exact` in one of them.
+            if *rounded { "rounded" } else { "exact" },
             site.0
         ),
         Instr::DecNeg { dst, src } => format!("dneg {} {}", place_text(*dst), place_text(*src)),

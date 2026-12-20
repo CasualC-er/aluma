@@ -3,6 +3,9 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = ExplicitRoundingAndUnits.alm
-exit = 0
+exit = 224
 
-[stdout] ignore
+# `floor(_2v5)` is -3, `units(12v50)` is 1250 and `sign(c)` is 1 [9.5], so `n` is
+# 1248 and the status is 1248 mod 256 [9.1].
+
+[stdout]

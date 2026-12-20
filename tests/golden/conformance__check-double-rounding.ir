@@ -1,0 +1,159 @@
+program main=Rounding
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 fixed(9,2)
+  1 char
+  2 refarray 1
+  3 bool
+  4 fixed(9,4)
+  5 int
+constants
+  0 fixed 1000 scale 2
+  1 fixed 300 scale 2
+  2 fixed 100 scale 2
+  3 text "1.005"
+  4 int 2
+  5 int 1
+module Rounding
+  proc Rounding::start params=0 result=- places=0 defers=0
+    slot 0 : 0
+    slot 1 : 0
+    slot 2 : 0
+    slot 3 : 2 owns
+    slot 4 : 0
+    slot 5 : 0
+    slot 6 : 0
+    slot 7 : 0
+    slot 8 : 0
+    slot 9 : 4
+    slot 10 : 0
+    slot 11 : 4
+    slot 12 : 0
+    slot 13 : 4
+    slot 14 : 4
+    slot 15 : 4
+    slot 16 : 0
+    slot 17 : 4
+    slot 18 : 0
+    slot 19 : 4
+    slot 20 : 0
+    slot 21 : 4
+    slot 22 : 0
+    slot 23 : 4
+    slot 24 : 0
+    slot 25 : 2 owns
+    slot 26 : 5
+    slot 27 : 5
+    slot 28 : 0
+    slot 29 : 0
+    slot 30 : 0
+    slot 31 : 4
+    slot 32 : 0
+    slot 33 : 4
+    slot 34 : 0
+    site 0 "10v00"
+    site 1 "3v00"
+    site 2 "a / b"
+    site 3 "divide(a, b, 2)"
+    site 4 "rescale(a, 2)"
+    site 5 "a / b + 1v00"
+    site 6 "a / b + a / b"
+    site 7 "divide(a, b, 4)"
+    site 8 "divide(a, b, 4) + 1v00"
+    site 9 "divide(a, b, 4, RoundHalfEven)"
+    site 10 "divide(a, b, 4, RoundHalfEven) + 1v00"
+    site 11 "\"1.005\""
+    site 12 "s := \"1.005\""
+    site 13 "strFixed(s, 2)"
+    site 14 "strFixed(s, 2) + 1v00"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k0
+      copy s0 s4
+      charge 1 stmt
+      load s5 k1
+      copy s1 s5
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s6 s0 s1 scale=2 - rounded @2
+      copy s2 s6
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s7 s0 s1 scale=2 - rounded @3
+      copy s2 s7
+      charge 1 stmt
+      rescale s8 s0 scale=2 - rounded @4
+      copy s2 s8
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s9 s0 s1 scale=4 - rounded @2
+      load s10 k2
+      chargedyn fixedadd s9 s10
+      dadd s11 s9 s10 @5
+      rescale s12 s11 scale=2 - rounded @5
+      copy s2 s12
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s13 s0 s1 scale=4 - rounded @2
+      chargedyn fixedmul s0 s1
+      ddiv s14 s0 s1 scale=4 - rounded @2
+      chargedyn fixedadd s13 s14
+      dadd s15 s13 s14 @6
+      rescale s16 s15 scale=2 - rounded @6
+      copy s2 s16
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s17 s0 s1 scale=4 - rounded @7
+      load s18 k2
+      chargedyn fixedadd s17 s18
+      dadd s19 s17 s18 @8
+      rescale s20 s19 scale=2 - rounded @8
+      copy s2 s20
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s21 s0 s1 scale=4 RoundHalfEven rounded @9
+      load s22 k2
+      chargedyn fixedadd s21 s22
+      dadd s23 s21 s22 @10
+      rescale s24 s23 scale=2 - rounded @10
+      copy s2 s24
+      charge 1 stmt
+      charge 2 copy
+      newtext s25 k3 @11
+      chargedyn release s3
+      release s3 @11
+      move s3 s25
+      chargedyn release s25
+      release s25 @12
+      charge 1 stmt
+      load s26 k4
+      load s27 k5
+      s28 = call std::fixed$parse(s3, s26, s27) @13
+      load s29 k2
+      chargedyn fixedadd s28 s29
+      dadd s30 s28 s29 @14
+      copy s2 s30
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s31 s0 s1 scale=4 - exact @2
+      load s32 k2
+      chargedyn fixedadd s31 s32
+      dadd s33 s31 s32 @5
+      rescale s34 s33 scale=2 - exact @5
+      copy s2 s34
+      ret

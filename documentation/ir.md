@@ -169,9 +169,10 @@ free, and finding it would need lowering to prove which paths wrote which tempor
 | Instruction | Notes |
 |---|---|
 | `iadd`, `isub`, `imul`, `idiv`, `imod`, `ineg` | checked `int`/`byte`; `div`/`mod` Euclidean [7.3]; free [8.4] |
-| `dadd`, `dsub`, `dmul`, `ddiv` | `fixed`; charged by limb count [8.4] |
+| `dadd`, `dsub`, `dmul` | exact `fixed`; charged by limb count [8.4] |
+| `ddiv d a b k mode?` | `fixed` division at scale `k`: `/` and `divide` [7.4]; charged by limb count |
 | `dneg` | `fixed` negation; free |
-| `rescale d s k mode?` | the one rounding instruction: `divide`, `rescale`, and the implicit rescale at an assignment [7.4] |
+| `rescale d s k mode?` | `rescale`, and the implicit rescale at an assignment [7.4] |
 | `eq`, `lt`, `le` | `gt` and `ge` are `lt`/`le` with the operands swapped; `=` on one type only [7.1] |
 | `same d a b` | `~`: reference or tap identity, true or false only [8.5.3] |
 | `not d s` | `and` and `or` are control flow, not instructions: they short-circuit [7.1] |
@@ -179,6 +180,15 @@ free, and finding it would need lowering to prove which paths wrote which tempor
 
 There is **no** `imul`-with-wrap and no unchecked form of anything. `Overflow` and
 `LostPrecision` are raised where [7.5] says.
+
+`ddiv` and `rescale` are the program's two **rounding** instructions, and they spell
+their mode the same way: one byte, 0 for "no mode" and 1 to 6 for the six modes in the
+order [7.4] lists them. No mode means the instruction is a *rounding step*, which raises
+`LostPrecision` unless the statement said `rounded`; a mode is what the fourth argument
+of `divide` and the third of `rescale` name, and "a call with a mode rounds as the mode
+says, never raises `LostPrecision`, and is not affected by `rounded`" [7.4]. The `/`
+operator never carries a mode. The exact operations — `dadd`, `dsub`, `dmul` — have no
+mode field at all, because [7.4] makes all three exact and none of them can lose a digit.
 
 ### 3.4 Allocation
 
