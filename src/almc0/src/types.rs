@@ -197,8 +197,11 @@ impl Types {
             .find(|id| self.kind(*id) == want)
     }
 
-    /// `String` as the library declares it: `ref array of char` [3.4]. `None` when no
-    /// declaration in the program formed that type.
+    /// `String` as the library declares it: `ref array of char` [3.4].
+    ///
+    /// Always present: `build` interns it, because `std`'s signatures are stated in it.
+    /// Still an `Option`, because a `Types` built by hand in a test has no predefined
+    /// types at all.
     pub fn interned_ref_array_of_char(&self) -> Option<TypeId> {
         let ch = *self.interned.get("char")?;
         self.interned.get(&format!("refarrayof{}", ch.0)).copied()
@@ -416,14 +419,18 @@ pub fn build(
     types.intern("bool".to_owned(), TypeKind::Bool);
     types.intern("char".to_owned(), TypeKind::Char);
     types.intern("byte".to_owned(), TypeKind::Byte);
-    // `File` is a predefined opaque reference type [9.3]; `String` is `ref array of
-    // char` [9], which is a constructed type and interns itself on first use.
+    // `File` is a predefined opaque reference type [9.3].
     types.intern(
         "File".to_owned(),
         TypeKind::Opaque {
             name: "File".to_owned(),
         },
     );
+    // `String` is `ref array of char` [9]. A constructed type, but interned here rather
+    // than on first use: `std`'s own signatures are stated in it (abi §12), and those
+    // exist whether or not the program being compiled mentions a string.
+    let ch = types.intern("char".to_owned(), TypeKind::Char);
+    types.intern(format!("refarrayof{}", ch.0), TypeKind::RefArray(ch));
 
     // Every declared type gets an id before any body is built, so that a group's
     // members can refer to each other [4.3] and a type can refer to itself through

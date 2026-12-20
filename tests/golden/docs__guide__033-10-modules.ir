@@ -24,6 +24,8 @@ types
   6 bool
 constants
   0 int 1
+  1 int 0
+  2 int 255
 module IntList
   exception Empty
   proc IntList::drop params=1 result=- places=5 defers=0
@@ -143,6 +145,10 @@ module Modules
     slot 1 : 2
     slot 2 : 2
     slot 3 : 2
+    slot 4 : 2
+    slot 5 : 6
+    slot 6 : 2
+    slot 7 : 6
     site 0 "IntList::push(l, 1)"
     site 1 "IntList::pop(l)"
     L0:
@@ -153,6 +159,16 @@ module Modules
       charge 1 stmt
       s3 = call IntList::pop(s0) @1
       copy s2 s3
-      ret s2
+      load s4 k1
+      le s5 s4 s2
+      brif s5 L1 L2
     L1:
+      load s6 k2
+      le s7 s2 s6
+      brif s7 L3 L2
+    L2:
+      raise ::Overflow @1
+    L3:
+      ret s2
+    L4:
       ret

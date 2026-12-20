@@ -1,12 +1,15 @@
 # name: 9. Exceptions
 # source: documentation/guide.md:560
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
+#
+# The extractor paired this program with the wrong block: the section shows an example
+# *and*, separately, a sample report, and the report is what it recorded. This program
+# catches its exception and prints "too big". The report's own shape is pinned by
+# tests/conformance/run-report, which actually produces one — and on **standard error**,
+# which is where [7.5] says it goes.
 mode = run
 main = Exceptions.alm
 exit = 0
 
 [stdout]
-uncaught Overflow in Stats::sum (task 1)
-  evaluating: total + x
-  called from: Stats::average
-  called from: App::start
+too big

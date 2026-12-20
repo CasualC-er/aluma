@@ -10,7 +10,7 @@
 use alm_core::abi;
 use alm_core::ir::{self, Instr, IrType, Place, Procedure, Program, TypeId};
 use alm_core::steps;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::ll::{self, Module, Reg};
 
@@ -37,6 +37,10 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
         m: Module::new(),
         strings: BTreeMap::new(),
         next_string: 0,
+        descriptors: BTreeMap::new(),
+        texts: BTreeMap::new(),
+        next_text: 0,
+        library: BTreeSet::new(),
     };
     e.preamble();
     // Strings first: a descriptor refers to them, and emitting them as they are found
@@ -50,6 +54,8 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
             e.declare_strings(&share.init);
         }
     }
+    e.options();
+
     for module in &p.modules {
         for proc in &module.procedures {
             e.procedure(proc)?;
@@ -58,6 +64,7 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
             e.procedure(&share.init)?;
         }
     }
+    e.start()?;
     Ok(e.m.finish())
 }
 
@@ -69,6 +76,15 @@ struct Emitter<'a> {
     /// what keeps the output a function of the IR (ADR-008).
     strings: BTreeMap<String, String>,
     next_string: u32,
+    /// IR type id → the global holding its descriptor (abi §13).
+    descriptors: BTreeMap<u32, String>,
+    /// String literal → the global holding its code points.
+    texts: BTreeMap<String, (String, usize)>,
+    next_text: u32,
+    /// `std` procedures this program calls that `almrt` supplies (abi §12), declared
+    /// once each. On demand rather than all of them: an unused `declare` is harmless but
+    /// it would put the whole of `std` in the output of every program.
+    library: BTreeSet<String>,
 }
 
 impl Emitter<'_> {
@@ -174,6 +190,157 @@ impl Emitter<'_> {
         Function::emit(self, proc)
     }
 
+    /// The descriptor of a type, for the release walk (abi §13).
+    ///
+    /// Only kind 0 so far: a type that holds no owning reference, where releasing is
+    /// freeing the object and nothing else. Kinds 1 and 2 need the field and element
+    /// walks, which arrive with records and arrays.
+    fn descriptor_of(&mut self, ty: ir::TypeId) -> Result<String, NotYet> {
+        if let Some(name) = self.descriptors.get(&ty.0) {
+            return Ok(name.clone());
+        }
+        // Through the reference, not at it. `Types::owns_references` answers "does a
+        // *slot* of this type need looking at", which is true of every `ref` — what a
+        // descriptor describes is the object on the other side, and an array of `char`
+        // contains nothing to walk however the slot holding it is classified.
+        let types = &self.program.types;
+        let inside = match types.get(types.underlying(ty)) {
+            ir::IrType::Ref(inner) | ir::IrType::RefArray(inner) => types.owns_references(*inner),
+            // Not a reference: the release walk reaches one of these only as a field or
+            // an element of something it is already walking.
+            _ => types.owns_references(ty),
+        };
+        if inside {
+            return Err(NotYet(format!(
+                "a type descriptor for type {}, whose object owns references (abi §13 kinds 1 and 2)",
+                ty.0
+            )));
+        }
+        let name = format!("@.y{}", ty.0);
+        self.m.global(format!(
+            "{name} = private unnamed_addr constant {{ i32, i32, ptr }} \
+             {{ i32 0, i32 0, ptr null }}"
+        ));
+        self.descriptors.insert(ty.0, name.clone());
+        Ok(name)
+    }
+
+    /// The code points of a string literal, as a constant array.
+    ///
+    /// [3.4] makes a literal "a new, mutable `String` each time it is evaluated", so
+    /// this is the *source* of a copy and never the object itself. `char` is a 32-bit
+    /// code point [7.3], so the array is `i32` and not bytes: the encoding happens at
+    /// the edges [9.2], not in the heap.
+    fn text_of(&mut self, text: &str) -> (String, usize) {
+        if let Some(found) = self.texts.get(text) {
+            return found.clone();
+        }
+        let points: Vec<String> = text.chars().map(|c| format!("i32 {}", c as u32)).collect();
+        let name = format!("@.x{}", self.next_text);
+        self.next_text += 1;
+        self.m.global(format!(
+            "{name} = private unnamed_addr constant [{} x i32] [{}]",
+            points.len(),
+            points.join(", ")
+        ));
+        let found = (name, points.len());
+        self.texts.insert(text.to_owned(), found.clone());
+        found
+    }
+
+    /// Declare a `std` procedure the runtime supplies (abi §12).
+    fn library(&mut self, name: &str) -> Result<String, NotYet> {
+        let l = alm_core::library::in_runtime(name).ok_or_else(|| {
+            NotYet(format!(
+                "a call to `std::{name}`, which the runtime does not supply"
+            ))
+        })?;
+        let mangled = abi::mangle(alm_core::library::MODULE, name);
+        if self.library.insert(mangled.clone()) {
+            let args = std::iter::once("ptr".to_owned())
+                .chain((0..l.params).map(|_| "ptr".to_owned()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            self.m
+                .global(format!("declare i32 @\"{mangled}\"({args}) nounwind"));
+        }
+        Ok(mangled)
+    }
+
+    /// The options section of abi §9.
+    ///
+    /// Not `private`: `almrt` reads it by name, so it is the one global of the program
+    /// that must survive into the object with its symbol intact.
+    fn options(&mut self) {
+        let values = abi::options::values(&self.program.options);
+        let row = vec!["i64"; values.len()].join(", ");
+        let body = values
+            .iter()
+            .map(|v| format!("i64 {v}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        self.m.global(format!(
+            "@{} = constant {{ {row} }} {{ {body} }}",
+            abi::sym::OPTIONS
+        ));
+        self.m.global("");
+    }
+
+    /// `alm_start`, the one symbol that goes the other way (abi §10).
+    ///
+    /// [9.1] gives `start` four forms and the mangled name carries the *module*, which
+    /// is the program's choice, so `almrt` cannot name the procedure itself. This is
+    /// where the forms become one signature.
+    fn start(&mut self) -> Result<(), NotYet> {
+        let main = self
+            .program
+            .modules
+            .iter()
+            .find(|m| m.name == self.program.main)
+            .ok_or_else(|| {
+                NotYet(format!(
+                    "a program whose main module `{}` is absent",
+                    self.program.main
+                ))
+            })?;
+        // No `start`, no wrapper. [9.1] requires a *program* to declare one, and a
+        // module set that does not is not a program — but that is the linker's business
+        // and not the emitter's: much of the corpus is a fragment from a document, and
+        // refusing to emit one would say the fragment is unemittable, which it is not.
+        let Some(start) = main.procedures.iter().find(|p| p.name == "start") else {
+            return Ok(());
+        };
+        if start.params != 0 {
+            // `start(queue: inbox of R)` gives the initial task a queue [8.1], and there
+            // is nothing to receive from until tasks exist (Phase 6).
+            return Err(NotYet("the `inbox` form of `start` [9.1]".to_owned()));
+        }
+        let name = abi::mangle(&start.module, &start.name);
+
+        self.m.begin_function(1);
+        self.m.flush_left(format!(
+            "define i32 @{}(ptr %code) nounwind {{",
+            abi::sym::START
+        ));
+        self.m.flush_left("entry:");
+        let status = self.m.reg();
+        if start.result.is_some() {
+            // `start(): int` writes its result straight into the caller's storage. The
+            // 0-to-255 check is *not* here: [9.1] makes the `return` raise `Overflow`,
+            // so it belongs in the lowered body with that `return`'s site.
+            self.m
+                .line(format!("{status} = call i32 @\"{name}\"(ptr %code)"));
+        } else {
+            self.m.line("store i64 0, ptr %code");
+            self.m
+                .line(format!("{status} = call i32 @\"{name}\"(ptr null)"));
+        }
+        self.m.line(format!("ret i32 {status}"));
+        self.m.flush_left("}");
+        self.m.flush_left("");
+        Ok(())
+    }
+
     /// Does the program define this procedure?
     ///
     /// Asked before a call is emitted, because the alternative is a call to a symbol
@@ -263,6 +430,14 @@ impl<'p, 'a> Function<'p, '_, 'a> {
                 .get(&n)
                 .ok_or_else(|| NotYet(format!("a place register read before it is set (p{n})")))?,
         })
+    }
+
+    /// The IR type of a place.
+    fn slot_or_place_type(&self, place: Place) -> Result<ir::TypeId, NotYet> {
+        match place {
+            Place::Slot(i) => Ok(self.proc.slots[i as usize].ty),
+            Place::Computed(n) => Err(NotYet(format!("the type of place register p{n}"))),
+        }
     }
 
     /// The LLVM type stored at a place.
@@ -421,7 +596,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         self.dispatches()?;
         if self.unwinds {
             self.e.m.flush_left("unwind:");
-            self.exit_is_bare()?;
+            self.release_owners(None)?;
             self.leave(abi::status::RAISED)?;
         }
         self.e.m.flush_left("}");
@@ -619,6 +794,68 @@ impl Function<'_, '_, '_> {
                 args,
                 site,
             } => self.call(*dst, module, name, args, *site),
+            // -- §3.4 Allocation ------------------------------------------
+            Instr::NewText {
+                dst,
+                constant,
+                site,
+            } => {
+                let ir::Constant::Text(text) = self.e.program.constants.get(*constant) else {
+                    return Err(NotYet(
+                        "a `newtext` of something that is not text".to_owned(),
+                    ));
+                };
+                let text = text.clone();
+                let ty = self.slot_or_place_type(*dst)?;
+                let descriptor = self.e.descriptor_of(ty)?;
+                let (points, len) = self.e.text_of(&text);
+                self.store_site(*site);
+                let object = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{object} = call ptr @{}(ptr {descriptor}, i64 {len})",
+                    abi::sym::NEW
+                ));
+                // `alm_new` answers null when the allocation would pass the limit, having
+                // raised `OutOfMemory` [8.5] — a status it cannot return, because its
+                // result is the object.
+                let failed = self.e.m.reg();
+                self.e
+                    .m
+                    .line(format!("{failed} = icmp eq ptr {object}, null"));
+                let fail = self.fail_label();
+                let ok = self.e.m.reg();
+                self.e
+                    .m
+                    .line(format!("br i1 {failed}, label %{fail}, label %n{}", ok.0));
+                self.e.m.flush_left(format!("n{}:", ok.0));
+                if len > 0 {
+                    self.e.m.line(format!(
+                        "call void @llvm.memcpy.p0.p0.i64(ptr align 4 {object}, ptr align 4 \
+                         {points}, i64 {}, i1 false)",
+                        len * 4
+                    ));
+                }
+                self.store(*dst, "ptr", &object.to_string())
+            }
+            Instr::Release { place, site } => {
+                let ty = self.slot_or_place_type(*place)?;
+                let descriptor = self.e.descriptor_of(ty)?;
+                let ptr = self.place_ptr(*place)?;
+                self.store_site(*site);
+                let freed = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{freed} = call i64 @{}(ptr {ptr}, ptr {descriptor})",
+                    abi::sym::RELEASE
+                ));
+                // The charge comes *after* the walk, because [8.4] prices it per object
+                // freed and that count does not exist until the walk is done (abi §13).
+                self.charge(&freed.to_string(), steps::Event::Release)?;
+                // "A release empties its place" (ir §3.4): release is idempotent, which
+                // is what makes the statement-end release of A-011 safe on a path where
+                // the temporary was never written.
+                self.store(*place, "ptr", "null")
+            }
+
             // -- §3.6 Exceptions -------------------------------------------
             // A region is not a run-time object. ir §3.6 makes the open-region stack a
             // static property of each block and §8.5 proves it, so there is nothing to
@@ -647,6 +884,12 @@ impl Function<'_, '_, '_> {
 
             // -- §3.8 Accounting -------------------------------------------
             Instr::Charge { steps, event } => self.charge(&steps.to_string(), *event),
+            // `chargedyn release` emits nothing: the count it prices by is the walk's
+            // result, so the charge is emitted by the `release` that follows (abi §13).
+            Instr::ChargeDyn {
+                event: steps::Event::Release,
+                ..
+            } => Ok(()),
             Instr::ChargeDyn { event, .. } => Err(NotYet(format!(
                 "a run-time charge for \"{}\"",
                 event.describe()
@@ -911,7 +1154,12 @@ impl Function<'_, '_, '_> {
         args: &[Place],
         site: ir::Site,
     ) -> Result<(), NotYet> {
-        if !self.e.defines(module, name) {
+        if module == alm_core::library::MODULE && !self.e.defines(module, name) {
+            // A `std` procedure the runtime supplies is an ordinary procedure that
+            // happens to be written in the host language (abi §12), so it only needs
+            // declaring. One that the runtime does *not* supply is `NotYet`.
+            self.e.library(name)?;
+        } else if !self.e.defines(module, name) {
             return Err(NotYet(format!(
                 "a call to `{module}::{name}`, which this program does not define"
             )));
@@ -1040,19 +1288,45 @@ impl Function<'_, '_, '_> {
         Ok(())
     }
 
-    /// The frame has nothing to run or release on the way out.
+    /// Release what the frame owns, on the way out (ir §3.5, [7.6]).
     ///
-    /// Deferred calls and the release walk are later slices; until then a frame that
-    /// needs either must not be emitted at all, because what would be emitted is a
-    /// procedure that silently skips them.
-    fn exit_is_bare(&self) -> Result<(), NotYet> {
+    /// Driven by the slot map, and emitted on *every* exit path — the return, the
+    /// fallthrough and the exception — because [7.6] releases an owner "when the
+    /// procedure that holds it returns", and an exception leaving the frame is a return
+    /// too. A slot released earlier holds `nil` by then and the walk costs nothing:
+    /// release is idempotent (ir §3.4), which is what lets this be unconditional.
+    ///
+    /// `moved_out` is the slot whose value became the caller's through `%out`. It is
+    /// *emptied* rather than released: the caller owns the object now, and releasing it
+    /// would free what the caller is about to read.
+    fn release_owners(&mut self, moved_out: Option<Place>) -> Result<(), NotYet> {
         if self.proc.defers > 0 {
+            // [5.1] runs the records in reverse on every exit and *before* the owners
+            // are released: "objects the recorded call refers to stay reachable until it
+            // has run". Releasing without running them would free them first.
             return Err(NotYet("a frame with deferred calls [5.1]".to_owned()));
         }
-        if self.proc.slots.iter().any(|s| s.owns) {
-            return Err(NotYet(
-                "releasing a frame's owners on exit [7.6]".to_owned(),
+        if let Some(Place::Slot(i)) = moved_out
+            && self.proc.slots[i as usize].owns
+        {
+            let word = self.slot_word(i);
+            self.e.m.line(format!("store ptr null, ptr {word}"));
+        }
+        let owning: Vec<u32> = (0..self.proc.slots.len() as u32)
+            .filter(|i| self.proc.slots[*i as usize].owns)
+            .filter(|i| moved_out != Some(Place::Slot(*i)))
+            .collect();
+        for i in owning {
+            let ty = self.proc.slots[i as usize].ty;
+            let descriptor = self.e.descriptor_of(ty)?;
+            let word = self.slot_word(i);
+            let freed = self.e.m.reg();
+            self.e.m.line(format!(
+                "{freed} = call i64 @{}(ptr {word}, ptr {descriptor})",
+                abi::sym::RELEASE
             ));
+            self.charge(&freed.to_string(), steps::Event::Release)?;
+            self.e.m.line(format!("store ptr null, ptr {word}"));
         }
         Ok(())
     }
@@ -1073,11 +1347,13 @@ impl Function<'_, '_, '_> {
     }
 
     fn ret(&mut self, value: Option<Place>) -> Result<(), NotYet> {
-        self.exit_is_bare()?;
+        // The result is read out *before* the walk, because the walk empties what it
+        // looks at and the result may be the very slot it would empty.
         if let Some(v) = value {
             let (r, ty) = self.load(v)?;
             self.e.m.line(format!("store {ty} {r}, ptr %out"));
         }
+        self.release_owners(value)?;
         self.leave(abi::status::OK)
     }
 }

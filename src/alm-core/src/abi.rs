@@ -194,10 +194,81 @@ pub mod sym {
     /// `() -> void` — write the [7.5] report for the in-flight exception.
     pub const REPORT: &str = "alm_report";
 
-    /// Every symbol, for the tests and for `almbe`'s declaration preamble.
+    /// `(ptr code) -> i32` — the program's `start`, in one signature whatever form
+    /// [9.1] gave it (`abi.md` §10). **Emitted by `almbe`, called by `almrt`**: the one
+    /// symbol that goes the other way, which is why it is not in `ALL`.
+    pub const START: &str = "alm_start";
+    /// The options section of `abi.md` §9, likewise emitted and not called.
+    pub const OPTIONS: &str = "alm_options";
+
+    /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
     pub const ALL: [&str; 9] = [
         TASK, ENTER, LEAVE, CHARGE, YIELD, NEW, RELEASE, RAISE, REPORT,
     ];
+}
+
+/// The options section of `abi.md` §9: `@alm_options`, one `i64` per field.
+///
+/// [8.9]'s options are fixed when the program is compiled — "the generated program takes
+/// no switch of its own" — and are part of its identity [8.4], so a build with a
+/// different step budget is a different program.
+pub mod options {
+    /// The field names, in section order. The index in this list **is** the index in the
+    /// section, so the two cannot be stated separately.
+    pub const FIELDS: [&str; 15] = [
+        "steps",
+        "strict_steps",
+        "memory",
+        "tasks",
+        "total_memory",
+        "depth",
+        "init_steps",
+        "init_memory",
+        "shared_memory",
+        "grace",
+        "grace_time",
+        "socket_buffer",
+        "handles",
+        "seed_is_os",
+        "seed",
+    ];
+
+    /// The section's values for one option set, in `FIELDS` order.
+    ///
+    /// `--max-digits` and `--path` are deliberately absent: neither is observable to a
+    /// running program. One bounds what the compiler accepts, the other is where it
+    /// looked for source.
+    pub fn values(o: &crate::options::Options) -> [u64; FIELDS.len()] {
+        let (is_os, seed) = match o.seed {
+            crate::options::Seed::FromOs => (1, 0),
+            crate::options::Seed::Fixed(n) => (0, n),
+        };
+        [
+            o.steps,
+            u64::from(o.strict_steps),
+            o.memory,
+            o.tasks,
+            o.total_memory,
+            o.depth,
+            o.init_steps,
+            o.init_memory,
+            o.shared_memory,
+            o.grace,
+            o.grace_time,
+            o.socket_buffer,
+            o.handles,
+            is_os,
+            seed,
+        ]
+    }
+
+    /// The field's byte offset within the section.
+    pub fn offset(index: usize) -> u64 {
+        index as u64 * super::WORD
+    }
+
+    /// The whole section's size.
+    pub const SIZE: u64 = FIELDS.len() as u64 * super::WORD;
 }
 
 /// The mangled name of an Alúma procedure (`abi.md` §5).
@@ -376,6 +447,31 @@ mod tests {
         // A module's own name does not make a predefined one its own.
         assert_eq!(exception_id(&program, "First", "Overflow"), None);
         assert_eq!(exception_id(&program, "First", "Nothing"), None);
+    }
+
+    /// §9: the section's fields are the document's, in its order.
+    #[test]
+    fn the_options_section_matches_the_document() {
+        let doc = abi_md();
+        let rows = table(&doc, "## 9. The options section");
+        let listed: Vec<&str> = rows.iter().map(|(_, field)| field.as_str()).collect();
+        assert_eq!(listed, options::FIELDS, "fields in {rows:?}");
+        for (i, row) in rows.iter().enumerate() {
+            assert_eq!(row.0, i.to_string(), "index of `{}`", row.1);
+        }
+        assert_eq!(
+            options::values(&crate::options::Options::default()).len(),
+            rows.len()
+        );
+        assert_eq!(options::offset(rows.len() - 1) + WORD, options::SIZE);
+    }
+
+    /// The two symbols that go the other way are not in `ALL`, which is what generated
+    /// code *calls*: `almbe` emits these and `almrt` reads them (`abi.md` §9, §10).
+    #[test]
+    fn the_symbols_almbe_emits_are_not_among_the_ones_it_calls() {
+        assert!(!sym::ALL.contains(&sym::START));
+        assert!(!sym::ALL.contains(&sym::OPTIONS));
     }
 
     #[test]

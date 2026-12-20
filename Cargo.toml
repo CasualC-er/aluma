@@ -24,6 +24,8 @@ alm-core = { path = "src/alm-core" }
 # actually produces. A dev-dependency only, and the direction is test-only: nothing in
 # `almbe` proper knows about the compiler.
 almc0 = { path = "src/almc0" }
+almtest = { path = "src/almtest" }
+almrt = { path = "src/almrt" }
 
 # The whole point of ADR-008 is byte-exact output, and of ADR-013 is that a wrong
 # answer is the only signal we get. Overflow checks stay on in release builds:

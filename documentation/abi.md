@@ -269,3 +269,160 @@ a way to make an observable behaviour disappear.
 The `-O0`-vs-`-O2` differential (ADR-013.2) is what checks this list, and the two
 pipelines are expected to produce *identical output* for every corpus program, since
 [8.7.2] makes the language deterministic given the same outside events.
+
+## 9. The options section
+
+[8.9]'s options are fixed when the program is compiled, not when it runs: "the generated
+program takes no switch of its own". They are part of the program's identity [8.4], so a
+build with a different step budget is a different program, and the fixpoint test compares
+them. `almbe` therefore emits them as a data section and `almrt` reads its limits there.
+
+```
+@alm_options = constant { i64, i64, ... }
+```
+
+in this order, every field an `i64`:
+
+| Index | Field | From |
+|---|---|---|
+| 0 | `steps` | `--steps` [8.4] |
+| 1 | `strict_steps` | `--strict-steps`, 0 or 1 [8.4] |
+| 2 | `memory` | `--memory` [8.5] |
+| 3 | `tasks` | `--tasks` [8.1] |
+| 4 | `total_memory` | `--total-memory` [8.1] |
+| 5 | `depth` | `--depth` [8.5.2] |
+| 6 | `init_steps` | `--init-steps` [4.2] |
+| 7 | `init_memory` | `--init-memory` [4.2] |
+| 8 | `shared_memory` | `--shared-memory` [4.2] |
+| 9 | `grace` | `--grace` [8.11] |
+| 10 | `grace_time` | `--grace-time` [8.11] |
+| 11 | `socket_buffer` | `--socket-buffer` [9.7] |
+| 12 | `handles` | `--handles` [9.3] |
+| 13 | `seed_is_os` | 1 for `--seed=os`, 0 for a given number [9.6] |
+| 14 | `seed` | the number, 0 when `seed_is_os` is 1 [9.6] |
+
+`--max-digits` and `--path` are **not** here: neither is observable to a running program.
+One bounds what the compiler accepts and the other is where it looked for source.
+
+A single section of `i64`s rather than a call per option: a limit is read once at task
+setup, so an entry point each would be nine symbols to keep in step for no gain, and the
+section is also what makes the values visible in the artifact's own bytes.
+
+## 10. Starting the program
+
+`almrt` owns `main`. It sets up the initial task, builds the shared values [4.2], and
+then calls one fixed symbol that `almbe` emits:
+
+```llvm
+define i32 @alm_start(ptr %code)
+```
+
+It returns a status (§6) and writes the program's exit code through `%code`, which is
+`i64` storage the caller owns.
+
+One wrapper, rather than `almrt` calling `alm.<main>.start` directly, because [9.1] gives
+`start` four forms and the mangled name carries the *module*, which is the program's
+choice. The wrapper is where the forms become one signature:
+
+- `start()` stores 0 and returns the call's status;
+- `start(): int` passes `%code` as the result's destination.
+
+**The 0-to-255 check is not the wrapper's.** [9.1] says a value outside that range makes
+*the `return`* raise `Overflow`, so the check belongs where the `return` is — in the
+lowered body, with that `return`'s site — and a wrapper that checked afterwards would
+report the wrong expression and would also have to invent a frame to report it from.
+
+The `inbox` forms are Phase 6: they give the initial task a queue [8.1], and there is
+nothing to receive from until tasks exist.
+
+## 11. Heap objects
+
+Every heap object — a record, a `ref array`, a decimal — is laid out as a two-word
+prefix followed by its payload, and a `ref` or a `tap` resolves to the **payload**:
+
+```
+          -16        -8          0
+         [ length ] [ handle ] [ payload ... ]
+                                ^ what a reference points at
+```
+
+- **`length`** is the element count of a `ref array` and 0 for a record. Immediately
+  before the payload because [7.3]'s bounds check reads it on every index, which is the
+  most frequent read in the layout after the payload itself.
+- **`handle`** is the object's index in its task's object table. It is here, and not
+  only in the table, so that *taking* a tap from a `ref` is one load: a `ref` is a bare
+  payload pointer and has no other way to name its object.
+
+The task's **object table** holds what must outlive the object:
+
+```
+{ ptr payload, ptr type, i64 generation, i64 free }
+```
+
+**The generation is in the table, not in the object.** ADR-004 says "the generation lives
+in the object header", and that cannot work: `StaleTap` has to be answerable *after* the
+object is released, and a released object's storage is exactly what a later allocation
+reuses. A table entry outlives every object that occupies its handle, so the comparison
+stays meaningful. The ADR's claim about *cost* is unaffected, which is what it was
+arguing: the generation is still not paid for per tap.
+
+A `tap` is therefore one word, `(handle << 32) | generation`, and a dereference is a
+table lookup and a compare — the one step [8.4] charges for reaching through a tap. A
+`ref` is a bare pointer and reaching through it costs nothing, which is the difference
+the step table already prices.
+
+**Two words of prefix, while [8.4] prices a header as one unit.** The same separation as
+everywhere else here: the unit table prices the program and is normative for
+`OutOfMemory`; words describe the machine (§3.1). A layout that cost a program memory it
+could observe would make `OutOfMemory` depend on this file, which is the one thing it
+must not do. The object table is likewise runtime bookkeeping and outside live size,
+bounded by `--tasks` and by each task's own `--memory`.
+
+## 12. Library procedures implemented in the runtime
+
+Some of `std` [9] is written in Alúma (`lib/std/`) and some has to be in the runtime:
+`writeLine` has to reach a file descriptor, `strInt` has to parse, `random` has to draw.
+
+Those are **ordinary Alúma procedures that happen to be implemented in the host
+language**. They are mangled as §5 mangles any procedure, `alm.std.<name>`, and they
+follow the same convention: a status out, the result through `%out`, every argument a
+pointer. Generated code cannot tell them apart from a procedure compiled from source,
+which is the point — the alternative is a second calling convention for a list of names
+that moves every time a piece of `std` is rewritten in Alúma.
+
+§7's entry points are a different thing and keep their own names: those are the
+*runtime's services* to compiled code — the task block, a charge, an allocation — and are
+not procedures any Alúma program can name.
+
+`alm_core::library::IN_RUNTIME` lists which names the runtime supplies, so that `almbe`
+knows a call to one is a call it may emit rather than a dangling symbol, and so the list
+cannot differ between the backend and the runtime.
+
+## 13. Type descriptors and the release walk
+
+A release has to walk what an object owns, depth first in field and index order [7.6],
+and the code that does the walking is in `almrt`, which did not compile the program. So
+`almbe` emits a **type descriptor** per type that can be released:
+
+```
+{ i32 kind, i32 count, ptr members }
+```
+
+| Kind | Meaning |
+|---|---|
+| 0 | holds no references — releasing it is freeing the object and nothing else |
+| 1 | a record — `members` is `count` × `{ i32 word, i32 slot_kind, ptr type }` |
+| 2 | a `ref array` whose elements hold references — `members` is the element's descriptor and `count` its words |
+
+`slot_kind` is §4's, so a field that holds a borrow or a tap is kind 2 there and is
+*never* released, exactly as for a frame slot. One numbering for both because the mistake
+is the same mistake: releasing a borrow frees an object its owner still holds.
+
+**The charge comes after the walk, not before it.** ir §3.8 puts `chargedyn release p`
+immediately before the `release`, and [8.4] prices it per object freed — a count that does
+not exist until the walk is done. So `chargedyn release` emits nothing of its own and the
+`release` emits the walk, then charges what it returned. [8.4] permits this: "an
+operation cannot be interrupted: if it costs more than the budget left, it completes and
+the balance goes negative" — so a charge after an operation it could not have stopped is
+the same charge. The verifier still requires the pair, because the pair is what says the
+cost was accounted for at all.

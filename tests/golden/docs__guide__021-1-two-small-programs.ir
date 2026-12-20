@@ -1,0 +1,61 @@
+program main=TwoSmallPrograms
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 char
+  2 refarray 1
+  3 bool
+constants
+  0 text "Hello"
+  1 int 0
+  2 int 255
+module TwoSmallPrograms
+  proc TwoSmallPrograms::start params=0 result=0 places=0 defers=0
+    slot 0 : 2 owns
+    slot 1 : 0
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 3
+    slot 5 : 0
+    slot 6 : 3
+    site 0 "\"Hello\""
+    site 1 "writeLine(\"Hello\")"
+    site 2 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      newtext s0 k0 @0
+      call std::writeLine(s0) @1
+      chargedyn release s0
+      release s0 @1
+      charge 1 stmt
+      load s2 k1
+      copy s1 s2
+      load s3 k1
+      le s4 s3 s1
+      brif s4 L1 L2
+    L1:
+      load s5 k2
+      le s6 s1 s5
+      brif s6 L3 L2
+    L2:
+      raise ::Overflow @2
+    L3:
+      ret s1
+    L4:
+      ret

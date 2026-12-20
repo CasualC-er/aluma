@@ -149,8 +149,8 @@ is what makes "alongside" checkable.
 - [x] Exceptions as status-and-branch; no `invoke`, no landing pads, no personality (D6) — *`abi.md` §6.1 fixes the program-wide exception numbering and §6.2 the dispatch: a `try` region is not a run-time object, `tryenter` and `tryleave` emit nothing, and one dispatch block per region is shared by every failure site inside it. The open-region stack is one computation (`ir::regions`), read by the verifier to check §8.5 and by the backend to decide where a failure goes — two would come apart as a failure in the wrong handler. A bare `raise` is a branch and nothing else, which is what keeps A-003's original report record*
 - [ ] Frame linking and slot-map emission as data sections (D4)
 - [ ] Function and call attributes: nothing `readnone`/`willreturn` that can raise, release or yield; frame stores ordered before calls that can release; step counter not hoisted (§2.4)
-- [ ] `almc0` option parsing for all of [8.9], recorded in the IR; `almbe` bakes the values into the binary as a data section, which is where `almrt` reads its limits from — the options are part of the program's identity [8.4, 8.9] and the generated program takes no switch of its own (`alm-core::options`)
-- [ ] `clang` and linker invocation; link against the `almrt` archive
+- [x] `almc0` option parsing for all of [8.9], recorded in the IR; `almbe` bakes the values into the binary as a data section, which is where `almrt` reads its limits from — the options are part of the program's identity [8.4, 8.9] and the generated program takes no switch of its own (`alm-core::options`) — *abi §9: `@alm_options`, one `i64` per field, in a documented order the tests read out of the document*
+- [x] `clang` and linker invocation; link against the `almrt` archive — *`almbe` is a binary now: artifact → verify → `.ll` → `clang`. The archive's path is `--runtime` with no default, because guessing one turns a missing archive into "undefined reference to alm_task" instead of a sentence*
 - [ ] `-O0` and `-O2` pipelines
 - [ ] **`-O0` vs `-O2` differential harness in CI from the first running program** (D13.2); corpus restricted to programs with no outside events, or run under a pinned replay log and an explicit `--seed` — [8.7.2] guarantees determinism only given the same outside events in the same rounds (ADR-013)
 - [ ] LLVM version pinned in CI; emission kept to a conservative subset; tested against two versions
@@ -159,8 +159,8 @@ is what makes "alongside" checkable.
 
 - [ ] Replace trial-subtraction long division with Knuth algorithm D in `alm-core::decimal`, checked against the present implementation by the differential suite — the cost is `digits(a) × limbs(b)`, which [8.4] prices at run time but nothing prices during constant folding (measured: 60,000 ÷ 30,000 digits is 1.55 s)
 
-- [ ] Object layout and per-task heap
-- [ ] The allocator, and release as a runtime entry point called from compiled code (D4)
+- [x] Object layout and per-task heap — *abi §11: a two-word prefix `{ length, handle }` before the payload, and a per-task object table `{ payload, type, generation, free }`. The generation is in the **table**, not the object: `StaleTap` has to be answerable after the object is released, and the object's storage is exactly what the next allocation reuses — ADR-004's "the generation lives in the object header" cannot work*
+- [x] The allocator, and release as a runtime entry point called from compiled code (D4) — *`alm_new` answers null having raised `OutOfMemory`, since its result is the object and it has no status to return; `alm_release` returns the objects freed, which is what makes the `chargedyn` before it concrete (abi §13)*
 - [ ] Live-size as a running count: `+units` at `new`, `-units` at release, `+frame` at entry, `-frame` at exit [8.5.1]
 - [ ] Generation counters and `StaleTap` [7.6]
 - [ ] `int`: checked arithmetic, `Overflow`, Euclidean `div`/`mod`, `DivideByZero`, the min-int/`_1` case [7.3]
@@ -168,8 +168,8 @@ is what makes "alongside" checkable.
 - [ ] `divide`, `rescale`, all six rounding modes; `units`, `fromUnits`, `power` with constant exponent, `floor`, `ceiling`, `truncate`, `sign`, `scaleOf` [7.4, 9.5]
 - [ ] `char` as a code point; strings as `ref array of char`; `ord`, `chr` with `InvalidCharacter`
 - [ ] Call depth: `--depth` and `StackOverflow` counted in calls [8.5.2]
-- [ ] Exception unwinding through frames, handlers and deferred calls, 1 step per frame [8.4]
-- [ ] Report formatter [7.5]: `uncaught`/`failed` forms, module-qualified names, `evaluating:` source text, call chain, `parent: task N`, init form
+- [ ] Exception unwinding through frames, handlers and deferred calls, 1 step per frame [8.4] — *frames and handlers unwind; the deferred calls and the per-frame step do not*
+- [x] Report formatter [7.5]: `uncaught`/`failed` forms, module-qualified names, `evaluating:` source text, call chain, `parent: task N`, init form — *the `uncaught` form, pinned by `tests/conformance/run-report` against [7.5]'s own worked example, to standard error, exit 1. The `failed`, `parent:` and init forms are Phase 6*
 - [ ] Exit statuses: 0, the `int` form 0–255 with `Overflow` on `return`, 1 for uncaught, 1 for undelivered failure
 - [ ] Minimal round loop: per-task output buffer flushed at the boundary; reads complete at boundaries [8.3]
 - [ ] `write`, `writeLine`, `writeErr`, `writeErrLine`, `readLine()` with `nil` at end of input [9.2]
@@ -180,7 +180,7 @@ is what makes "alongside" checkable.
 - [ ] Bit and wrap operations: `band`, `bor`, `bxor`, `bnot`, `wrapAdd`, `wrapSub`, `wrapMul`, `rotl`, `rotr`, `shl`, `shr` [9.5]
 - [ ] `abs`, `min`, `max`, `gcd` [9.5]
 - [ ] `hashInt`, `hashString` — FNV-1a exactly as specified, top bit cleared [9]
-- [ ] **M1: `Hello` runs as a native binary**
+- [x] **M1: `Hello` runs as a native binary** — **done**
 - [ ] `lib/std/` in Alúma: `concat`, `stringcmp`, `stringEqual`, `substring`, `find`, `startsWith`, `endsWith`, `join`, `split`, `repeat`, `padLeft`, `padRight`, `trim` [9.4]
 - [ ] `std` tests per style guide §13
 - [ ] **M2: every non-task doc example passes with its stated output and exit status**

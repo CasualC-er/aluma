@@ -153,5 +153,53 @@ pub fn collect(loaded: &Loaded, types: &Types, consts: &crate::consts::Consts) -
             );
         }
     }
+    in_runtime(&mut out, types, loaded);
     out
+}
+
+/// The signatures of the `std` procedures `almrt` implements (`abi.md` §12).
+///
+/// They are ordinary procedures of a module named `std` [4.1], so they belong in the
+/// same table as any other: a call to one is then checked for arity and argument types
+/// like any call, and lowered as an ordinary `Call`. Before this they were in no table
+/// at all, so `writeLine(1, 2, 3)` was accepted in silence.
+///
+/// Parameter *names* are given because a diagnostic says which argument is wrong, and
+/// the span is the main module's first declaration: nothing in the program declared
+/// these, and a "declared here" note pointing into `std` has nowhere to point.
+fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
+    let Some(string) = types.interned_ref_array_of_char() else {
+        return;
+    };
+    let at = loaded
+        .modules
+        .get(loaded.main)
+        .and_then(|m| m.program.as_ref())
+        .and_then(|p| p.decls.first())
+        .map_or_else(|| Span::new(alm_core::diag::SourceId(0), 0, 0), |d| d.span);
+    let text = |name: &'static str| {
+        (
+            name,
+            Sig {
+                params: vec![Param::Value(Some(string))],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec!["text".to_owned()],
+            },
+        )
+    };
+    for (name, sig) in [
+        text("write"),
+        text("writeLine"),
+        text("writeErr"),
+        text("writeErrLine"),
+    ] {
+        debug_assert!(
+            alm_core::library::in_runtime(name).is_some(),
+            "a signature for a name the runtime does not supply"
+        );
+        out.by_name
+            .insert((alm_core::library::MODULE.to_owned(), name.to_owned()), sig);
+    }
 }

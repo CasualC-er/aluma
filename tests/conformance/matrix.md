@@ -365,6 +365,26 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a handler runs outside its own region and inside the enclosing one (ir §3.6) | `regions::tests::a_handler_runs_outside_its_own_region_and_inside_the_enclosing_one` | tested |
 | a block's entry stack is not the stack at every instruction in it (ir §8.5, abi §6.2) | `regions::tests::the_entry_stack_of_a_block_is_the_stack_before_its_first_instruction` | tested |
 
+## The runtime and the whole chain (`almrt`) — Phase 4
+
+| Rule | Test | Status |
+|---|---|---|
+| a program compiles, links and runs, giving the answer its manifest states | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+| an uncaught exception prints the [7.5] report to **standard error** and exits 1 | `tests/conformance/run-report` | tested |
+| the report names the procedure, the task, the failing expression and the call chain [7.5] | `tests/conformance/run-report` | tested |
+| the report record is captured at the raise, before any frame is popped (ir §6.3) | `tests/conformance/run-report` | tested |
+| output is buffered and reaches the file at a round boundary [8.3] | — | todo |
+| `write`, `writeLine`, `writeErr`, `writeErrLine` [9.2] | `tests/docs/guide/021-1-two-small-programs` | partial |
+| a `proc start` exits 0; an `int start` exits with its value [9.1] | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+| a `return` outside 0 to 255 in `start` raises `Overflow` at the `return` [9.1] | — | todo |
+| the options of [8.9] are read from the section `almbe` baked in, not from a switch | `abi::tests::the_options_section_matches_the_document` | partial |
+| the task block's offsets are the ones compiled code uses (abi §2) | `almrt` compile-time assertions | tested |
+| a frame's storage joins the live size at entry and leaves it at exit [8.5.1] | — | todo |
+| `--depth` is enforced at `alm_enter`, raising `StackOverflow` [8.9] | — | todo |
+| an allocation past the limit raises `OutOfMemory` and answers null [8.5] | — | todo |
+| a release frees the object, moves its generation on and uncounts its units [7.6] | — | todo |
+| a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 
 | Rule | Test | Status |

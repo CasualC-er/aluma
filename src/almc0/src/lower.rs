@@ -62,6 +62,7 @@ pub fn lower(
         record_names: record_names(types),
         shares: share_names(loaded),
         declared_exceptions: declared_exceptions(loaded),
+        main: loaded.modules[loaded.main].name.clone(),
         at: first_span(loaded),
         failed: false,
     };
@@ -215,6 +216,9 @@ struct Lowering<'a, 'd> {
     shares: BTreeMap<String, Vec<String>>,
     /// `(module, name)` of every exception the program declares [4.1].
     declared_exceptions: std::collections::BTreeSet<(String, String)>,
+    /// The main module's name, so that `start`'s `return` can be told from any other
+    /// [9.1]. Only the main module may declare `start`, which the loader checks.
+    main: String,
     /// The declaration being lowered, for the two refusals that have no span of their
     /// own: a type is interned by id, and an id carries no position.
     at: Span,
@@ -1066,6 +1070,7 @@ impl Body<'_, '_, '_> {
                 };
                 self.store(out, p, want, e.span);
                 self.release_temps(mark, e.span);
+                self.exit_status_range(out, ty, e.span);
                 Some(out)
             }
         };
@@ -1077,6 +1082,87 @@ impl Body<'_, '_, '_> {
         // call a `nil` it was recorded with a live object for.
         let after = self.fresh_label();
         self.end_block(ir::Instr::Ret { value }, after);
+    }
+
+    /// `start(): int` returns the program's exit status, which [9.1] requires to be 0
+    /// to 255, "otherwise the `return` raises `Overflow`".
+    ///
+    /// Emitted here and not in `almbe`'s `alm_start` wrapper (abi §10) because [9.1]
+    /// says *the `return`* raises: the report has to name that expression [7.5], and a
+    /// check after the call would both name the wrong one and have no frame of its own
+    /// to be reported from.
+    ///
+    /// Two comparisons and two branches, with no charge: [8.4] prices the condition of
+    /// an `if` or a `while`, and this is neither — it is a check on an operation, like
+    /// the overflow test on `+`, which the step table does not price separately.
+    fn exit_status_range(&mut self, out: ir::Place, ty: ir::TypeId, at: Span) {
+        if self.name != "start" || self.module != self.low.main {
+            return;
+        }
+        if self.low.ir_types.get(self.low.ir_types.underlying(ty)) != &ir::IrType::Int {
+            return;
+        }
+        let site = self.site(at);
+        let bool_ = self.low.ir_types.intern(ir::IrType::Bool);
+        let zero = self.low.constants.intern(ir::Constant::Int(0));
+        let max = self.low.constants.intern(ir::Constant::Int(255));
+
+        let low_ok = self.fresh_label();
+        let bad = self.fresh_label();
+        let ok = self.fresh_label();
+
+        let floor = self.temp(ty);
+        let in_range = self.temp(bool_);
+        self.push(ir::Instr::Load {
+            dst: floor,
+            constant: zero,
+        });
+        self.push(ir::Instr::Compare {
+            op: ir::CmpOp::Le,
+            dst: in_range,
+            left: floor,
+            right: out,
+        });
+        self.end_block(
+            ir::Instr::BrIf {
+                cond: in_range,
+                then_to: low_ok,
+                else_to: bad,
+            },
+            low_ok,
+        );
+
+        let ceiling = self.temp(ty);
+        let under = self.temp(bool_);
+        self.push(ir::Instr::Load {
+            dst: ceiling,
+            constant: max,
+        });
+        self.push(ir::Instr::Compare {
+            op: ir::CmpOp::Le,
+            dst: under,
+            left: out,
+            right: ceiling,
+        });
+        self.end_block(
+            ir::Instr::BrIf {
+                cond: under,
+                then_to: ok,
+                else_to: bad,
+            },
+            bad,
+        );
+
+        // `raise` ends its block: control cannot continue past it, it goes to a handler
+        // or out of the frame (ir §3.6), so there is no branch to the normal path here.
+        self.end_block(
+            ir::Instr::Raise {
+                module: String::new(),
+                name: alm_core::Predefined::Overflow.name().to_owned(),
+                site,
+            },
+            ok,
+        );
     }
 
     fn if_stmt(&mut self, arms: &[(Expr, Vec<Stmt>)], otherwise: Option<&[Stmt]>) {
@@ -1676,7 +1762,14 @@ impl Body<'_, '_, '_> {
                 Some(p)
             }
             ExprKind::Call { call, selectors } if selectors.is_empty() => {
-                let ty = self.low.expr_ty(e, want)?;
+                // `expr_ty` answers `None` for a callee with no signature — a library
+                // name, or a built-in — and says nothing about it, so `?` alone refused
+                // the program in silence. `result_type` makes the report, and is also
+                // what the selector arm below already uses.
+                let ty = match self.low.expr_ty(e, want) {
+                    Some(ty) => ty,
+                    None => self.result_type(call)?,
+                };
                 let out = self.temp(ty);
                 self.call(call, Some(out))?;
                 Some(out)
@@ -1900,11 +1993,7 @@ impl Body<'_, '_, '_> {
     /// Lower a call, with `dst` the place its result goes into.
     /// The declared result type of a call's callee.
     fn result_type(&mut self, call: &Call) -> Option<ir::TypeId> {
-        let module = call
-            .callee
-            .module
-            .as_ref()
-            .map_or_else(|| self.module.clone(), |m| m.text.clone());
+        let module = self.home_of(call);
         let result = self
             .low
             .facts
@@ -1936,17 +2025,40 @@ impl Body<'_, '_, '_> {
         Some(())
     }
 
+    /// Which module a call reaches [4.1].
+    ///
+    /// The same scope rule the checker applies: `std::name` always reaches the library,
+    /// another qualification is that module's, and an unqualified name reaches the
+    /// library only if nothing in this module hides it. Lowering has to repeat it
+    /// because the *name* is what the emitted call carries, and `std::writeLine` and a
+    /// module's own `writeLine` are two different symbols.
+    fn home_of(&self, call: &Call) -> String {
+        if let Some(m) = call.callee.module.as_ref() {
+            return m.text.clone();
+        }
+        let name = &call.callee.name.text;
+        let hidden =
+            self.named.contains_key(name) || self.low.facts.sigs.get(&self.module, name).is_some();
+        if !hidden
+            && self
+                .low
+                .facts
+                .sigs
+                .get(alm_core::library::MODULE, name)
+                .is_some()
+        {
+            return alm_core::library::MODULE.to_owned();
+        }
+        self.module.clone()
+    }
+
     /// The callee's module-qualified name and its arguments, as places.
     ///
     /// Shared with `defer`, because [5.1] says "a deferred call is an ordinary call":
     /// its arguments are evaluated and bound by exactly the same rules, and the record
     /// differs from a call only in when it runs.
     fn callee_and_args(&mut self, call: &Call) -> Option<(String, String, Vec<ir::Place>)> {
-        let module = call
-            .callee
-            .module
-            .as_ref()
-            .map_or_else(|| self.module.clone(), |m| m.text.clone());
+        let module = self.home_of(call);
         let name = call.callee.name.text.clone();
         if self.low.facts.sigs.get(&module, &name).is_none() {
             // A library name, or a built-in: both arrive with Phase 4 and Phase 6, and

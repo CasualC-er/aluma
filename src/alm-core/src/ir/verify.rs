@@ -358,7 +358,19 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    /// Does the program define this procedure, or does the runtime supply it?
+    ///
+    /// A `std` procedure implemented in `almrt` is an ordinary Alúma procedure that
+    /// happens to be written in the host language (`abi.md` §12), so a call to one is a
+    /// call to something that will exist at link time. Its *arity* is still checked,
+    /// which is the part a mismatch would turn into a wrong-sized call frame.
     fn has_procedure(&self, module: &str, name: &str) -> bool {
+        if module == crate::library::MODULE
+            && let Some(l) = crate::library::in_runtime(name)
+        {
+            let _ = l;
+            return true;
+        }
         self.program.modules.iter().any(|m| {
             m.name == module
                 && (m.procedures.iter().any(|p| p.name == name)
@@ -717,7 +729,19 @@ impl<'a> Verifier<'a> {
                         ));
                     }
                 }
-                Instr::Call { module, name, .. } => {
+                Instr::Call {
+                    module, name, args, ..
+                } => {
+                    if module == crate::library::MODULE
+                        && let Some(l) = crate::library::in_runtime(name)
+                        && args.len() != l.params as usize
+                    {
+                        bad(format!(
+                            "calls std::{name} with {} arguments; the runtime supplies it with {}",
+                            args.len(),
+                            l.params
+                        ));
+                    }
                     if !self.has_procedure(module, name) {
                         bad(format!(
                             "calls {module}::{name}, which the program does not define"

@@ -1,0 +1,118 @@
+program main=App
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 int
+  1 bool
+  2 char
+  3 refarray 2
+constants
+  0 int 2
+  1 int 9223372036854775807
+  2 text "unreachable"
+  3 int 0
+  4 int 255
+module Stats
+  proc Stats::sum params=2 result=0 places=0 defers=0
+    slot 0 : 0 param
+    slot 1 : 0 param
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 0
+    slot 5 : 0
+    site 0 "a"
+    site 1 "b"
+    site 2 "total + x"
+    site 3 "total"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      copy s2 s0
+      charge 1 stmt
+      copy s3 s1
+      charge 1 stmt
+      iadd s4 s2 s3 @2
+      copy s2 s4
+      charge 1 stmt
+      copy s5 s2
+      ret s5
+    L1:
+      ret
+  proc Stats::average params=2 result=0 places=0 defers=0
+    slot 0 : 0 param
+    slot 1 : 0 param
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 0
+    slot 5 : 0
+    site 0 "sum(a, b)"
+    site 1 "sum(a, b) div 2"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s3 = call Stats::sum(s0, s1) @0
+      load s4 k0
+      idiv s5 s3 s4 @1
+      copy s2 s5
+      ret s2
+    L1:
+      ret
+module App
+  proc App::start params=0 result=0 places=0 defers=0
+    slot 0 : 0
+    slot 1 : 0
+    slot 2 : 0
+    slot 3 : 0
+    slot 4 : 3 owns
+    slot 5 : 0
+    slot 6 : 0
+    slot 7 : 0
+    slot 8 : 1
+    slot 9 : 0
+    slot 10 : 1
+    site 0 "Stats::average(9223372036854775807, 9223372036854775807)"
+    site 1 "\"unreachable\""
+    site 2 "writeLine(\"unreachable\")"
+    site 3 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k1
+      load s3 k1
+      s1 = call Stats::average(s2, s3) @0
+      copy s0 s1
+      charge 1 stmt
+      charge 2 copy
+      newtext s4 k2 @1
+      call std::writeLine(s4) @2
+      chargedyn release s4
+      release s4 @2
+      charge 1 stmt
+      load s6 k3
+      copy s5 s6
+      load s7 k3
+      le s8 s7 s5
+      brif s8 L1 L2
+    L1:
+      load s9 k4
+      le s10 s5 s9
+      brif s10 L3 L2
+    L2:
+      raise ::Overflow @3
+    L3:
+      ret s5
+    L4:
+      ret
