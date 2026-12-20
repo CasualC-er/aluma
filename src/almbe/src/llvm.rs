@@ -204,6 +204,23 @@ struct Function<'p, 'e, 'a> {
     words: u64,
     /// Place register → the SSA pointer it holds, from `Field`, `Elem` or `Shared`.
     places: BTreeMap<u32, Reg>,
+    /// The task block, loaded once per procedure (abi §2). The handler dispatch reads
+    /// `inflight` through it.
+    task: Reg,
+    /// The static region structure, from `alm_core::ir::regions` — the same computation
+    /// the verifier checks §8.5 with, so the two cannot disagree about where a failure
+    /// goes.
+    regions: ir::regions::Regions,
+    /// The regions open at the instruction being emitted, innermost last.
+    ///
+    /// Seeded per block from `regions.at` and then **moved by `tryenter` and
+    /// `tryleave` as the block is walked**. The block's entry stack is not enough: a
+    /// `try` opens and closes inside one block, so a call three instructions after a
+    /// `tryenter` is inside the region even though the block began outside it.
+    here: Vec<u32>,
+    /// Whether anything branched to the shared exception exit, so it is emitted only
+    /// when a procedure can actually fail.
+    unwinds: bool,
 }
 
 impl<'p, 'a> Function<'p, '_, 'a> {
@@ -288,6 +305,16 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             offsets.push(words);
             words += slot_words(&e.program.types, slot.ty)?;
         }
+        let regions = ir::regions::of(proc);
+        // `verify` runs before anything is emitted and reports these as faults, so a
+        // program that reaches the backend has none. Emitting against a stack that
+        // disagrees with itself would put a failure in the wrong handler.
+        if !regions.faults.is_empty() {
+            return Err(NotYet(format!(
+                "a procedure whose open regions disagree: {}",
+                regions.faults.join("; ")
+            )));
+        }
         let mut f = Function {
             e,
             proc,
@@ -295,6 +322,10 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             offsets,
             words,
             places: BTreeMap::new(),
+            task: Reg(0),
+            regions,
+            here: Vec::new(),
+            unwinds: false,
         };
         f.body()
     }
@@ -326,6 +357,13 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             "call void @llvm.memset.p0.i64(ptr align 8 {}, i8 0, i64 {bytes}, i1 false)",
             self.frame
         ));
+        // The task block, once per procedure (abi §2). The dispatch reads `inflight`
+        // through it, and a call per dispatch would be a call on the failure path of
+        // nearly every instruction.
+        self.task = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{} = call ptr @{}()", self.task, abi::sym::TASK));
         let desc = self.descriptor()?;
         let prev_field = self.e.m.reg();
         self.e.m.line(format!(
@@ -368,9 +406,23 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
 
         for block in &self.proc.blocks {
             self.e.m.flush_left(format!("{}:", self.label(block.label)));
+            self.here = self.regions.open_at(block.label).to_vec();
             for instr in &block.instrs {
                 self.instr(instr)?;
+                match instr {
+                    Instr::TryEnter { region } => self.here.push(*region),
+                    Instr::TryLeave { .. } => {
+                        self.here.pop();
+                    }
+                    _ => {}
+                }
             }
+        }
+        self.dispatches()?;
+        if self.unwinds {
+            self.e.m.flush_left("unwind:");
+            self.exit_is_bare()?;
+            self.leave(abi::status::RAISED)?;
         }
         self.e.m.flush_left("}");
         self.e.m.flush_left("");
@@ -567,6 +619,30 @@ impl Function<'_, '_, '_> {
                 args,
                 site,
             } => self.call(*dst, module, name, args, *site),
+            // -- §3.6 Exceptions -------------------------------------------
+            // A region is not a run-time object. ir §3.6 makes the open-region stack a
+            // static property of each block and §8.5 proves it, so there is nothing to
+            // push: the region a failure belongs to is known where the failure is
+            // emitted (abi §6.2).
+            Instr::TryEnter { .. } | Instr::TryLeave { .. } => Ok(()),
+            Instr::Raise { module, name, site } => {
+                let id = abi::exception_id(self.e.program, module, name).ok_or_else(|| {
+                    NotYet(format!(
+                        "a raise of `{module}::{name}`, which is not declared"
+                    ))
+                })?;
+                self.store_site(*site);
+                self.e.m.line(format!(
+                    "call void @{}(i32 {id}, ptr null, ptr null)",
+                    abi::sym::RAISE
+                ));
+                self.fail_to()
+            }
+            // A branch and nothing else. The exception is already in flight and [5.1]
+            // keeps the original report record (A-003) — a fresh raise here would
+            // replace the very record the amendment exists to preserve. The handler
+            // runs outside its own region, so `here` is already the enclosing one.
+            Instr::Reraise => self.fail_to(),
             Instr::Ret { value } => self.ret(*value),
 
             // -- §3.8 Accounting -------------------------------------------
@@ -622,10 +698,8 @@ impl Function<'_, '_, '_> {
             ir::IntOp::Add => self.checked("sadd", dst, &ty, &l.to_string(), &r.to_string(), site),
             ir::IntOp::Sub => self.checked("ssub", dst, &ty, &l.to_string(), &r.to_string(), site),
             ir::IntOp::Mul => self.checked("smul", dst, &ty, &l.to_string(), &r.to_string(), site),
-            // Euclidean, and `DivideByZero` before anything else [7.3]. Neither is a
-            // single LLVM instruction, so both are deferred to the slice that adds them.
             ir::IntOp::Div | ir::IntOp::Mod => {
-                Err(NotYet("Euclidean `div` and `mod` [7.3]".to_owned()))
+                self.divmod(op, dst, &ty, &l.to_string(), &r.to_string(), site)
             }
         }
     }
@@ -665,6 +739,134 @@ impl Function<'_, '_, '_> {
         self.store(dst, ty, &value.to_string())
     }
 
+    /// Euclidean `div` and `mod` [7.3].
+    ///
+    /// Neither is an LLVM instruction. `sdiv` and `srem` truncate toward zero, and [7.3]
+    /// requires `0 <= a mod b < |b|`, so the truncating result is corrected when the
+    /// remainder came out negative: the quotient moves one step away from zero in the
+    /// divisor's direction and the remainder gains `|b|`.
+    ///
+    /// The corrections are `select`s rather than branches, because a branch here would
+    /// make every division two blocks and the condition is one comparison.
+    ///
+    /// Two guards come first, and their order is [7.3]'s:
+    ///
+    /// - **`DivideByZero` before anything else.** `sdiv` by zero is undefined behaviour
+    ///   in LLVM, not a trap we could catch.
+    /// - **The smallest `int` divided by `_1`**, which [7.3] names as the one overflowing
+    ///   case. `sdiv` there is also undefined behaviour, so the guard is required for
+    ///   soundness and not only for the exception. For `mod` the mathematical answer is
+    ///   0 and [7.3] does *not* make it an overflow — so instead of raising, the divisor
+    ///   fed to `srem` is forced to 1 and the result selected away. That keeps the
+    ///   operation branch-free and keeps LLVM away from the undefined case.
+    fn divmod(
+        &mut self,
+        op: ir::IntOp,
+        dst: Place,
+        ty: &str,
+        a: &str,
+        b: &str,
+        site: ir::Site,
+    ) -> Result<(), NotYet> {
+        let is_div = matches!(op, ir::IntOp::Div);
+
+        let zero = self.e.m.reg();
+        self.e.m.line(format!("{zero} = icmp eq {ty} {b}, 0"));
+        let ok = self.e.m.reg();
+        self.e.m.line(format!(
+            "br i1 {zero}, label %z{}, label %z{}",
+            zero.0, ok.0
+        ));
+        self.e.m.flush_left(format!("z{}:", zero.0));
+        self.raise_predefined(alm_core::Predefined::DivideByZero, site)?;
+        self.e.m.flush_left(format!("z{}:", ok.0));
+
+        // The one overflowing case: the smallest `int` divided by `_1` [7.3].
+        let at_min = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{at_min} = icmp eq {ty} {a}, -9223372036854775808"));
+        let minus_one = self.e.m.reg();
+        self.e.m.line(format!("{minus_one} = icmp eq {ty} {b}, -1"));
+        let worst = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{worst} = and i1 {at_min}, {minus_one}"));
+        let divisor = if is_div {
+            let fine = self.e.m.reg();
+            self.e.m.line(format!(
+                "br i1 {worst}, label %w{}, label %w{}",
+                worst.0, fine.0
+            ));
+            self.e.m.flush_left(format!("w{}:", worst.0));
+            self.raise_predefined(alm_core::Predefined::Overflow, site)?;
+            self.e.m.flush_left(format!("w{}:", fine.0));
+            b.to_owned()
+        } else {
+            // `mod` does not raise here, so `srem` must simply never see the pair.
+            let safe = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{safe} = select i1 {worst}, {ty} 1, {ty} {b}"));
+            safe.to_string()
+        };
+
+        let rem = self.e.m.reg();
+        self.e.m.line(format!("{rem} = srem {ty} {a}, {divisor}"));
+        let negative = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{negative} = icmp slt {ty} {rem}, 0"));
+        let positive = self.e.m.reg();
+        self.e
+            .m
+            .line(format!("{positive} = icmp sgt {ty} {divisor}, 0"));
+
+        let (truncated, away, toward) = if is_div {
+            let truncated = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{truncated} = sdiv {ty} {a}, {divisor}"));
+            let down = self.e.m.reg();
+            self.e.m.line(format!("{down} = sub {ty} {truncated}, 1"));
+            let up = self.e.m.reg();
+            self.e.m.line(format!("{up} = add {ty} {truncated}, 1"));
+            (truncated, down, up)
+        } else {
+            // `add` and `sub` without `nsw`: for a divisor of the smallest `int` the
+            // lone `0 - b` would wrap, while `r - b` is in range. Computing the
+            // candidate directly keeps the arithmetic inside the range it belongs to.
+            let plus = self.e.m.reg();
+            self.e.m.line(format!("{plus} = add {ty} {rem}, {divisor}"));
+            let minus = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{minus} = sub {ty} {rem}, {divisor}"));
+            (rem, plus, minus)
+        };
+        let corrected = self.e.m.reg();
+        self.e.m.line(format!(
+            "{corrected} = select i1 {positive}, {ty} {away}, {ty} {toward}"
+        ));
+        let chosen = self.e.m.reg();
+        self.e.m.line(format!(
+            "{chosen} = select i1 {negative}, {ty} {corrected}, {ty} {truncated}"
+        ));
+        let value = if is_div {
+            chosen
+        } else {
+            // The forced divisor above means `srem` ran on 1 in the overflowing case,
+            // giving 0, which is also the answer [7.3] wants there. The select makes
+            // that explicit rather than relying on it.
+            let out = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{out} = select i1 {worst}, {ty} 0, {ty} {chosen}"));
+            out
+        };
+        self.store(dst, ty, &value.to_string())
+    }
+
     /// Raise a predefined exception and leave by the exception path.
     ///
     /// The site is stored *before* the raise, because ir §6.3 captures the report record
@@ -681,9 +883,7 @@ impl Function<'_, '_, '_> {
             abi::sym::RAISE,
             which.index()
         ));
-        // No handler search here: `try` regions are the next slice, and a procedure with
-        // no open region leaves by its exit path.
-        self.unwind()
+        self.fail_to()
     }
 
     /// Record which expression of *this* frame is being evaluated (abi §3).
@@ -739,26 +939,105 @@ impl Function<'_, '_, '_> {
             "{raised} = icmp ne i32 {status}, {}",
             abi::status::OK
         ));
-        let bad = self.e.m.reg();
         let good = self.e.m.reg();
-        self.e.m.line(format!(
-            "br i1 {raised}, label %u{}, label %u{}",
-            bad.0, good.0
-        ));
-        self.e.m.flush_left(format!("u{}:", bad.0));
-        self.unwind()?;
+        let fail = self.fail_label();
+        self.e
+            .m
+            .line(format!("br i1 {raised}, label %{fail}, label %u{}", good.0));
         self.e.m.flush_left(format!("u{}:", good.0));
         Ok(())
     }
 
-    /// Leave by the exception path: the frame's exit, with status 1 (abi §6).
+    /// Where a failure in the block being emitted goes (abi §6.2).
     ///
-    /// It checks the same two things `ret` does, and for the same reason: both are exit
-    /// paths, and the exception one is the one nobody branches to explicitly, so a
-    /// missing release here would be invisible in the emitted text.
-    fn unwind(&mut self) -> Result<(), NotYet> {
-        self.exit_is_bare()?;
-        self.leave(abi::status::RAISED)
+    /// The innermost open region's dispatch block, or the frame's exception exit when no
+    /// region is open. One branch, not a handler search: the search is emitted once per
+    /// region and shared, because nearly every instruction can fail (ir §3.6) and a
+    /// search per site would be the bulk of the program.
+    fn fail_to(&mut self) -> Result<(), NotYet> {
+        let to = self.fail_label();
+        self.e.m.line(format!("br label %{to}"));
+        Ok(())
+    }
+
+    /// The label a failure in the block being emitted branches to.
+    fn fail_label(&mut self) -> String {
+        match self.here.last() {
+            Some(r) => format!("h{r}.dispatch"),
+            None => {
+                self.unwinds = true;
+                "unwind".to_owned()
+            }
+        }
+    }
+
+    /// One dispatch block per region (abi §6.2).
+    ///
+    /// Only for regions some path enters: a region no path reaches has unreachable
+    /// handlers and no stack to emit them against.
+    fn dispatches(&mut self) -> Result<(), NotYet> {
+        let entered: Vec<(u32, Option<u32>)> = self
+            .regions
+            .enclosing
+            .iter()
+            .map(|(r, outer)| (*r, *outer))
+            .collect();
+        for (r, outer) in entered {
+            let handlers = self
+                .proc
+                .regions
+                .get(r as usize)
+                .ok_or_else(|| NotYet(format!("region {r}, which the procedure does not carry")))?
+                .handlers
+                .clone();
+            self.e.m.flush_left(format!("h{r}.dispatch:"));
+            let field = self.e.m.reg();
+            self.e.m.line(format!(
+                "{field} = getelementptr inbounds i8, ptr {}, i64 {}",
+                self.task,
+                abi::task::INFLIGHT
+            ));
+            let pending = self.e.m.reg();
+            self.e.m.line(format!("{pending} = load i32, ptr {field}"));
+
+            for (hi, h) in handlers.iter().enumerate() {
+                let to = self.label(h.to);
+                if h.exceptions.is_empty() {
+                    // [5.2]'s nameless handler, which must be last: it catches whatever
+                    // is in flight, so the chain ends here and nothing outward is tried.
+                    self.e.m.line(format!("br label %{to}"));
+                    break;
+                }
+                for (ei, (module, name)) in h.exceptions.iter().enumerate() {
+                    let id = abi::exception_id(self.e.program, module, name).ok_or_else(|| {
+                        NotYet(format!(
+                            "a handler for `{module}::{name}`, which is not declared"
+                        ))
+                    })?;
+                    let hit = self.e.m.reg();
+                    self.e
+                        .m
+                        .line(format!("{hit} = icmp eq i32 {pending}, {id}"));
+                    let next = format!("h{r}.h{hi}.e{}", ei + 1);
+                    self.e
+                        .m
+                        .line(format!("br i1 {hit}, label %{to}, label %{next}"));
+                    self.e.m.flush_left(format!("{next}:"));
+                }
+            }
+            // Nothing in this region matched. Outward, and out of the frame if this is
+            // the outermost: regions nest, so the chain is static too.
+            if handlers.last().is_none_or(|h| !h.exceptions.is_empty()) {
+                match outer {
+                    Some(up) => self.e.m.line(format!("br label %h{up}.dispatch")),
+                    None => {
+                        self.unwinds = true;
+                        self.e.m.line("br label %unwind");
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The frame has nothing to run or release on the way out.

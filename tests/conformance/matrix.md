@@ -331,6 +331,8 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `release` empties its place, so releasing twice frees once (§3.2, A-011) | — | todo (`almbe`) |
 | `IndexRange`, `NilReference` and `StaleTap` are carried by `field` and `elem`, each with a site, so [7.5] can print the expression that failed | `tests/lowering.rs` (every `field` and `elem` carries `@n`) | tested |
 
+| the predefined exceptions are [7.5]'s table, in its order, read from the reference | `exception::tests::the_predefined_exceptions_are_the_ones_the_reference_lists_in_its_order` | tested |
+
 ## The runtime ABI (`documentation/abi.md`) — Phase 3b
 
 | Rule | Test | Status |
@@ -352,6 +354,16 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the call site is recorded before the call, because the callee cannot know the caller's (§3, [7.5]) | — | todo |
 | one step per frame unwound, charged on the exit path (§6, [8.4]) | — | todo |
 | `--depth` is enforced at `alm_enter`, which raises `StackOverflow` [8.9] | — | todo |
+| a `try` region is not a run-time object: `tryenter` and `tryleave` emit nothing (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a failure inside a `try` goes to that region's dispatch, not out of the frame [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| an unmatched exception chains to the enclosing region, then out of the frame (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a handler naming no exception catches whatever is in flight and must be last [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a bare `raise` is a branch and nothing else, keeping the original record [5.1], A-003 | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| the exception numbering is predefined-then-declared, in module and declaration order (§6.1) | `abi::tests::exception_ids_are_the_predefined_table_then_the_declared_ones_in_order` | tested |
+| `div` and `mod` are Euclidean, with `DivideByZero` checked first [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| the smallest `int` divided by `_1` raises `Overflow`; `mod` there is 0, not an overflow [7.3] | — | todo |
+| a handler runs outside its own region and inside the enclosing one (ir §3.6) | `regions::tests::a_handler_runs_outside_its_own_region_and_inside_the_enclosing_one` | tested |
+| a block's entry stack is not the stack at every instruction in it (ir §8.5, abi §6.2) | `regions::tests::the_entry_stack_of_a_block_is_the_stack_before_its_first_instruction` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

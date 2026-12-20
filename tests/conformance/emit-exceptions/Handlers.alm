@@ -1,0 +1,66 @@
+# `try` and `catch` within the subset `almbe` emits: no allocation, no records.
+
+exception Empty;
+exception Full;
+
+private proc risky(n: int): int
+begin
+  if n < 0 then
+    raise Empty;
+  end;
+  return 100 div n;
+end;
+
+# A handler per name, and one naming two [5.2].
+proc classify(n: int): int
+  var out: int;
+begin
+  out := 0;
+  try
+    out := risky(n);
+  catch DivideByZero do
+    out := _1;
+  catch Empty, Full do
+    out := _2;
+  end;
+  return out;
+end;
+
+# Nested regions: the inner one names nothing that can arrive, so the search goes
+# outward to the nameless handler, which [5.2] requires to be last.
+proc nested(n: int): int
+  var out: int;
+begin
+  out := 0;
+  try
+    try
+      out := risky(n);
+    catch Full do
+      out := _3;
+    end;
+  catch do
+    out := _4;
+  end;
+  return out;
+end;
+
+# A bare `raise`: the exception leaves the procedure with its original record [5.1].
+proc rethrown(n: int): int
+  var out: int;
+begin
+  out := 0;
+  try
+    out := risky(n);
+  catch Empty do
+    raise;
+  end;
+  return out;
+end;
+
+proc start()
+  var x: int;
+begin
+  x := classify(5);
+  x := nested(5);
+  x := rethrown(5);
+end;

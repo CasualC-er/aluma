@@ -40,6 +40,7 @@ predefined_exceptions! {
     IndexRange,
     NegativeSize,
     NilReference,
+    StaleTap,
     OutOfMemory,
     OutOfSteps,
     StackOverflow,
@@ -87,23 +88,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_match_the_spec_table_text() {
-        // The names as the [7.5] table spells them, written out independently of the
-        // enum so that a typo in the macro list cannot agree with itself. This is the
-        // only check that needs to exist: `ALL` and `name()` are generated from the
-        // same list as the enum, so neither can omit a variant.
-        const SPEC: &str = "Overflow LostPrecision DivideByZero IndexRange NegativeSize \
-                            NilReference OutOfMemory OutOfSteps StackOverflow DeadTask \
-                            Deadlock Closed Timeout InvalidCharacter FormatError \
-                            BadEncoding FileNotFound PermissionDenied ReadOnly BadContext \
-                            AssertFailed IOError";
-        let want: Vec<&str> = SPEC.split_whitespace().collect();
-        let got: Vec<&str> = Predefined::ALL.iter().map(|p| p.name()).collect();
-        assert_eq!(got, want);
-        assert_eq!(got.len(), 22);
-    }
-
-    #[test]
     fn no_duplicate_names() {
         let mut names: Vec<&str> = Predefined::ALL.iter().map(|p| p.name()).collect();
         names.sort_unstable();
@@ -125,5 +109,46 @@ mod tests {
         for (i, p) in Predefined::ALL.iter().enumerate() {
             assert_eq!(p.index(), i);
         }
+    }
+
+    /// The table of [7.5] is the list, in its order.
+    ///
+    /// Read from the reference rather than restated, for the reason `abi.rs` reads
+    /// `abi.md`: the index is not a private detail. It is passed to `alm_raise` and
+    /// compared against in every handler dispatch `almbe` emits, so the order is as
+    /// fixed as an opcode — and a *missing* exception is worse than a renumbered one,
+    /// because the check that should raise it has nothing to raise. `StaleTap` was
+    /// absent until this test existed.
+    #[test]
+    fn the_predefined_exceptions_are_the_ones_the_reference_lists_in_its_order() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../documentation/language_reference.md");
+        let doc = std::fs::read_to_string(&path).expect("documentation/language_reference.md");
+        let from = doc.find("### 7.5").expect("section 7.5");
+        let mut listed = Vec::new();
+        let mut started = false;
+        for line in doc[from..].lines().skip(1) {
+            if !line.starts_with('|') {
+                if started {
+                    break;
+                }
+                continue;
+            }
+            let first = line
+                .trim_matches('|')
+                .split('|')
+                .next()
+                .unwrap_or("")
+                .trim();
+            if first.bytes().all(|b| b == b'-') && !first.is_empty() {
+                started = true;
+                continue;
+            }
+            if started {
+                listed.push(first.trim_matches('`').to_owned());
+            }
+        }
+        let ours: Vec<&str> = Predefined::ALL.iter().map(|p| p.name()).collect();
+        assert_eq!(ours, listed, "[7.5]'s table and `Predefined::ALL` differ");
     }
 }

@@ -20,6 +20,7 @@
 //!   moves an observable yield point.
 
 pub mod binary;
+pub mod regions;
 pub mod verify;
 
 use std::collections::BTreeMap;

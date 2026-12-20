@@ -40,9 +40,17 @@ reaches it through a thread-local, loaded once per procedure and kept in a regis
 | 32 | `depth` | `i64` | frames entered, against `--depth` [8.9] |
 | 40 | `number` | `i64` | the task number [8.6], 0 for an initializer |
 | 48 | `flags` | `i64` | bit 0 closing [8.11], bit 1 strict steps [8.4] |
+| 56 | `inflight` | `i32` | the exception now in flight, §6.1; four bytes of padding follow |
 
 `steps` is first because it is touched most: once per charge site, which is more often
 than everything else combined.
+
+**`inflight` is a field and not an entry point** because the handler dispatch of §6.1
+reads it on the failure path of *nearly every instruction* — a selector, an arithmetic
+operation, an allocation, a call. A call there would be a call LLVM cannot see through,
+on a path that is otherwise a load and a compare. It holds the id of §6.1 and is
+meaningful only while a status of 1 is propagating; the rest of the report record stays
+with the runtime, which is the only thing that reads it.
 
 **The balance is signed and the test is `<= 0`.** [8.4]: "an operation cannot be
 interrupted: if it costs more than the budget left, it completes and the balance goes
@@ -115,8 +123,14 @@ object, which is the single worst thing this ABI could get wrong. The IR's slot 
 already carries the distinction (`Slot::owns`, `Slot::borrows`), and the verifier checks
 that a parameter never owns.
 
-`sites` is the site table of ir §6: `{ i32 line, i32 column, ptr text }` per entry, with
-`text` the snippet [7.5] prints.
+`sites` is the site table of ir §6: **`{ ptr text }` per entry**, `text` being the
+snippet [7.5] prints.
+
+No line and no column. ir §6.1 is explicit that a span cannot satisfy [7.5] — it resolves
+only against a source file that is absent when the program runs and whose host path
+ADR-008 forbids recording — which is why the snippet *text* is carried at all. A line
+number beside it would be a second coordinate system, derivable from nothing the artifact
+holds, and the report format of [7.5] has no field to print it in.
 
 ## 5. Calling convention
 
@@ -163,6 +177,51 @@ status 1 to *its* caller. There is no `invoke`, no landing pad, no personality f
 **One step per frame unwound.** [8.4] charges it, and the exit path is where it is
 charged: the explicit unwinder is the only thing that can count frames, which is the
 first reason ADR-006 gives for not using LLVM's.
+
+### 6.1 Exception ids
+
+An exception is an `i32` at run time, because that is all a handler needs to compare and
+all a status of 1 needs to carry. The numbering is **program-wide and canonical**:
+
+1. the predefined exceptions, in the order of [7.5]'s table, counted from 0;
+2. then each module's declared exceptions [4.1], in module order — the `share`-init
+   traversal of [4.2], which the artifact already fixes (ADR-008) — and within a module
+   in declaration order.
+
+Canonical because the number is in the generated code on both sides: `alm_raise` takes
+it, and every handler dispatch compares against it. Two compilers that numbered
+differently would produce artifacts that pass the fixpoint test's own comparison and
+still disagree about which handler runs.
+
+The *names* are not in the numbering. They are in the per-module table of ir §6.1, which
+the report reads, and nothing on the dispatch path needs them.
+
+### 6.2 Handler dispatch
+
+A `try` region is not a run-time object: `tryenter` and `tryleave` emit **nothing**. ir
+§3.6 says the open-region stack is a static property of each block, and §8.5 of that
+document proves it is the same on every path to a block, so the region a failure belongs
+to is known where the failure is emitted and needs no push at run time.
+
+What is emitted is **one dispatch block per region**, shared by every failure site inside
+it, rather than a handler search per site. Nearly every instruction can fail (ir §3.6),
+so a per-site search would be the bulk of the program. A dispatch block is:
+
+- load `inflight`;
+- for each handler of the region, in source order, compare against each exception it
+  names and branch to it on a match. A handler that names none — [5.2]'s nameless
+  handler, which must be last — is an unconditional branch;
+- if none matched, branch to the dispatch block of the **enclosing** region, and if there
+  is none, to the frame's exit path with status 1.
+
+The outward chain is static for the same reason: regions nest, so a region's enclosing
+region is a property of the procedure, not of the path taken to it.
+
+**A handler body runs outside its own region**, so a failure inside a handler dispatches
+to the enclosing region, never back to itself. A bare `raise` — `reraise` — is therefore
+a *branch and nothing else*: the exception is already in flight and [5.1] keeps the
+original report record (A-003), so emitting a fresh raise there would replace the record
+the amendment exists to preserve.
 
 ## 7. Entry points
 

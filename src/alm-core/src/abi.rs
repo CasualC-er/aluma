@@ -38,8 +38,15 @@ pub mod task {
     pub const NUMBER: u64 = 40;
     /// Bit 0: the task is closing [8.11]. Bit 1: `--strict-steps` [8.4].
     pub const FLAGS: u64 = 48;
-    /// The size of the block.
-    pub const SIZE: u64 = 56;
+    /// The exception now in flight ([`super::exception_id`]), meaningful only while a
+    /// status of 1 is propagating.
+    ///
+    /// A field and not an entry point: the handler dispatch reads it on the failure path
+    /// of nearly every instruction, where a call would be a call LLVM cannot see through
+    /// on a path that is otherwise a load and a compare (`abi.md` §2).
+    pub const INFLIGHT: u64 = 56;
+    /// Four bytes of padding follow `inflight`.
+    pub const SIZE: u64 = 64;
 
     /// `flags` bit 0 — the task is closing [8.11].
     pub const FLAG_CLOSING: u64 = 1;
@@ -70,9 +77,51 @@ pub mod desc {
     pub const SLOTS: u64 = 20;
     /// `{ i32 word, i32 kind }` per slot — see [`super::SlotKind`].
     pub const SLOT_MAP: u64 = 24;
-    /// `{ i32 line, i32 column, ptr text }` per site (ir §6).
+    /// `{ ptr text }` per site (ir §6): the snippet, and no line or column.
+    ///
+    /// A span cannot satisfy [7.5] — it resolves only against a source file that is gone
+    /// at run time — which is why the text is carried at all, and a line number beside it
+    /// would be a coordinate into nothing the artifact holds (`abi.md` §4).
     pub const SITES: u64 = 32;
     pub const SIZE: u64 = 40;
+}
+
+/// The run-time id of an exception (`abi.md` §6.1).
+///
+/// Predefined first, in [7.5]'s order, then the declared ones in module order and within
+/// a module in declaration order. `None` for a name the program does not declare.
+///
+/// Canonical, because the number is in the generated code on *both* sides: `alm_raise`
+/// takes it and every handler dispatch compares against it. Two compilers that numbered
+/// differently would emit artifacts that pass the fixpoint comparison and still disagree
+/// about which handler runs.
+pub fn exception_id(program: &crate::ir::Program, module: &str, name: &str) -> Option<u32> {
+    let predefined = crate::Predefined::ALL.len() as u32;
+    if (module.is_empty() || module == "std")
+        && let Some(p) = crate::Predefined::from_name(name)
+    {
+        return Some(p.index() as u32);
+    }
+    let mut next = predefined;
+    for m in &program.modules {
+        for declared in &m.exceptions {
+            if m.name == module && declared == name {
+                return Some(next);
+            }
+            next += 1;
+        }
+    }
+    None
+}
+
+/// How many ids the program uses, predefined included.
+pub fn exception_count(program: &crate::ir::Program) -> u32 {
+    crate::Predefined::ALL.len() as u32
+        + program
+            .modules
+            .iter()
+            .map(|m| m.exceptions.len() as u32)
+            .sum::<u32>()
 }
 
 /// What the release walk does with a slot (`abi.md` §4).
@@ -214,13 +263,15 @@ mod tests {
             (task::DEPTH, "depth"),
             (task::NUMBER, "number"),
             (task::FLAGS, "flags"),
+            (task::INFLIGHT, "inflight"),
         ];
         assert_eq!(rows.len(), want.len(), "fields in {rows:?}");
         for (row, (offset, name)) in rows.iter().zip(&want) {
             assert_eq!(row.0, offset.to_string(), "offset of `{name}`");
             assert_eq!(&row.1, name, "name at offset {offset}");
         }
-        // Every field is a word, so the block is exactly as long as its field count.
+        // `inflight` is an `i32` with four bytes of padding after it — the last field,
+        // so the padding is the block's own tail — and every other field is a word.
         assert_eq!(task::SIZE, want.len() as u64 * WORD);
     }
 
@@ -273,6 +324,58 @@ mod tests {
         assert_eq!(SlotKind::of(true, false, true), SlotKind::Aggregate);
         // A plain slot holds nothing to release.
         assert_eq!(SlotKind::of(false, false, false), SlotKind::Plain);
+    }
+
+    /// §6.1: predefined first, in [7.5]'s order, then the declared ones in module and
+    /// declaration order.
+    ///
+    /// The number is in the generated code on both sides — `alm_raise` takes it, every
+    /// handler dispatch compares against it — so a disagreement between two compilers
+    /// would pass the fixpoint comparison and still run the wrong handler.
+    #[test]
+    fn exception_ids_are_the_predefined_table_then_the_declared_ones_in_order() {
+        use crate::ir::{Constants, Module, Program, Types};
+
+        let module = |name: &str, exceptions: &[&str]| Module {
+            name: name.to_owned(),
+            shares: Vec::new(),
+            procedures: Vec::new(),
+            exceptions: exceptions.iter().map(|e| (*e).to_owned()).collect(),
+        };
+        let program = Program {
+            types: Types::default(),
+            constants: Constants::default(),
+            modules: vec![
+                module("First", &["Empty", "Full"]),
+                module("Second", &["Empty"]),
+            ],
+            main: "First".to_owned(),
+            options: crate::options::Options::default(),
+        };
+
+        let predefined = crate::Predefined::ALL.len() as u32;
+        // A predefined one keeps its position in [7.5]'s table, whether the program
+        // spells it bare or qualified with `std`.
+        assert_eq!(exception_id(&program, "", "Overflow"), Some(0));
+        assert_eq!(
+            exception_id(&program, "std", "DivideByZero"),
+            Some(crate::Predefined::DivideByZero.index() as u32)
+        );
+        // Declared ones follow, module order then declaration order. The same *name* in
+        // two modules is two exceptions [4.1], so they must not share an id.
+        assert_eq!(exception_id(&program, "First", "Empty"), Some(predefined));
+        assert_eq!(
+            exception_id(&program, "First", "Full"),
+            Some(predefined + 1)
+        );
+        assert_eq!(
+            exception_id(&program, "Second", "Empty"),
+            Some(predefined + 2)
+        );
+        assert_eq!(exception_count(&program), predefined + 3);
+        // A module's own name does not make a predefined one its own.
+        assert_eq!(exception_id(&program, "First", "Overflow"), None);
+        assert_eq!(exception_id(&program, "First", "Nothing"), None);
     }
 
     #[test]

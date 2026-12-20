@@ -34,7 +34,11 @@ fn assembles(text: &str) -> Result<(), String> {
     let Some(tool) = llvm_as() else {
         return Ok(());
     };
-    let dir = std::env::temp_dir().join(format!("almbe-emit-{}", std::process::id()));
+    // A directory per call, not per process: the tests in this file run in parallel and
+    // a shared one had each removing the other's input underneath it.
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("almbe-emit-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("a scratch directory");
     let path = dir.join("m.ll");
     std::fs::write(&path, text).expect("writing the .ll");
@@ -107,6 +111,86 @@ fn the_module_scaffolding_assembles() {
     assert!(
         text.contains("define i32 @\"alm.Arith.start\"(ptr %out)"),
         "a procedure returns a status and writes its result through `%out` (abi §5)"
+    );
+}
+
+/// The body of one emitted function, by mangled name.
+fn function<'a>(text: &'a str, mangled: &str) -> &'a str {
+    let head = format!("define i32 @\"{mangled}\"(");
+    let from = text
+        .find(&head)
+        .unwrap_or_else(|| panic!("no definition of {mangled}"));
+    let rest = &text[from..];
+    let to = rest.find("\n}").expect("the end of the function");
+    &rest[..to]
+}
+
+/// A failure inside a `try` goes to that region's dispatch, not out of the frame.
+///
+/// `llvm-as` cannot catch this and nor can any count of what emits: the output is
+/// perfectly well-formed either way, and the only symptom is that a handler never runs.
+/// It was wrong — `here` was read from the block's *entry* stack, and a `try` opens
+/// inside a block, so every call in `classify` branched to `unwind` and the program
+/// caught nothing at all.
+#[test]
+fn a_failure_inside_a_try_dispatches_to_its_region() {
+    let root = repo_root();
+    let dir = root.join("tests/conformance/emit-exceptions");
+    let text = emit_case(&dir, "Handlers.alm").unwrap_or_else(|why| panic!("{why}"));
+
+    // `classify` is one `try` around one call, so the call's status branch must name a
+    // dispatch block, and nothing in it may leave the frame on a failure.
+    let classify = function(&text, "alm.Handlers.classify");
+    let after_call = classify
+        .split_once("call i32 @\"alm.Handlers.risky\"")
+        .expect("the call")
+        .1;
+    let branch = after_call
+        .lines()
+        .find(|l| l.trim_start().starts_with("br i1"))
+        .expect("a status branch after the call");
+    assert!(
+        branch.contains(".dispatch"),
+        "a call inside a `try` must branch to the region's dispatch, got: {branch}"
+    );
+
+    // `nested` is a `try` inside a `try`: the inner dispatch names `Full` and, failing
+    // that, chains *outward* rather than out of the frame (abi §6.2).
+    let nested = function(&text, "alm.Handlers.nested");
+    assert!(
+        nested.contains("h1.dispatch:") && nested.contains("h0.dispatch:"),
+        "both regions need a dispatch block"
+    );
+    let inner = nested.split_once("h1.dispatch:").expect("the inner").1;
+    assert!(
+        inner
+            .lines()
+            .take_while(|l| !l.contains("h0.dispatch:"))
+            .any(|l| l.contains("br label %h0.dispatch")),
+        "an unmatched exception goes to the enclosing region, not out of the frame"
+    );
+
+    // The outer handler names nothing — [5.2]'s nameless handler — so it catches
+    // whatever is in flight and the chain stops: no comparison, and no exit.
+    let outer = nested.split_once("h0.dispatch:").expect("the outer").1;
+    let outer: Vec<&str> = outer.lines().take_while(|l| !l.ends_with(':')).collect();
+    assert!(
+        outer.iter().all(|l| !l.contains("icmp")),
+        "a nameless handler compares nothing: {outer:?}"
+    );
+
+    // `rethrown` catches `Empty` and re-raises with a bare `raise`. That is a branch and
+    // nothing else: a fresh `alm_raise` there would replace the report record [5.1]
+    // keeps (A-003), so the handler's own block must not call it.
+    let rethrown = function(&text, "alm.Handlers.rethrown");
+    let handler = rethrown.split_once("h0.dispatch:").expect("the dispatch").1;
+    let body = handler
+        .split_once("label %L")
+        .map(|(_, rest)| rest)
+        .unwrap_or(handler);
+    assert!(
+        !body.contains(&format!("@{}", alm_core::abi::sym::RAISE)),
+        "a bare `raise` must not raise again (A-003)"
     );
 }
 

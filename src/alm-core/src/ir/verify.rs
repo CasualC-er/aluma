@@ -16,8 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::regions::targets;
 use super::{
-    Block, Constant, DecOp, Instr, IrType, Label, Place, Procedure, Program, Through, TypeId, Types,
+    Block, Constant, DecOp, Instr, IrType, Place, Procedure, Program, Through, TypeId, Types,
 };
 use crate::exception::Predefined;
 use crate::steps;
@@ -539,127 +540,14 @@ impl<'a> Verifier<'a> {
 
     /// §8.5: the open-region stack is the same on every path to a block.
     ///
-    /// A worklist over the blocks rather than a dominance computation: a block reached
-    /// twice with two different stacks is the error, and seeing it that way needs no
-    /// fixpoint.
+    /// Computed by [`super::regions`], which the *backend* also reads to decide where a
+    /// failure goes (`abi.md` §6.2). The check and the thing that depends on it are one
+    /// computation on purpose: two would come apart as a failure dispatching to the
+    /// wrong handler, which no test of either half alone would catch.
     fn region_stacks(&mut self, p: &Procedure, who: &str) {
-        if p.blocks.is_empty() {
-            return;
-        }
-        let index: BTreeMap<u32, usize> = p
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.label.0, i))
-            .collect();
-        // A handler runs *outside* its own region: the region is left as the exception
-        // leaves it, so the handler's entry stack is the **enclosing** one — which for a
-        // nested `try` is not empty. Seeding every handler with an empty stack made a
-        // nested region report itself as a disagreement at the join.
-        //
-        // The enclosing stack of region `r` is the stack at its own `try.enter`, so a
-        // first walk that ignores handlers records it, and the real walk seeds from that.
-        let enclosing = self.enclosing_stacks(p, &index);
-        let mut starts: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new())];
-        for (ri, r) in p.regions.iter().enumerate() {
-            let Some(outer) = enclosing.get(&(ri as u32)) else {
-                // Never entered on any path from the entry block. Its handlers are
-                // unreachable, so there is no stack to check them with.
-                continue;
-            };
-            for h in &r.handlers {
-                if let Some(&bi) = index.get(&h.to.0) {
-                    starts.push((bi, outer.clone()));
-                }
-            }
-        }
-        let mut known: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-        let mut work = starts;
-        let mut pending = Vec::new();
-        while let Some((bi, stack)) = work.pop() {
-            match known.get(&bi) {
-                Some(seen) if *seen == stack => continue,
-                Some(seen) => {
-                    pending.push(format!(
-                        "block {bi} is reached with the open regions {seen:?} on one path and {stack:?} on another"
-                    ));
-                    continue;
-                }
-                None => {
-                    known.insert(bi, stack.clone());
-                }
-            }
-            let mut stack = stack;
-            for (ii, instr) in p.blocks[bi].instrs.iter().enumerate() {
-                match instr {
-                    Instr::TryEnter { region } => stack.push(*region),
-                    Instr::TryLeave { region } => match stack.pop() {
-                        Some(open) if open == *region => {}
-                        Some(open) => pending.push(format!(
-                            "block {bi}, instruction {ii} leaves region {region} while region {open} is the innermost open one"
-                        )),
-                        None => pending.push(format!(
-                            "block {bi}, instruction {ii} leaves region {region} with no region open"
-                        )),
-                    },
-                    _ => {}
-                }
-                for to in targets(instr) {
-                    if let Some(&next) = index.get(&to.0) {
-                        work.push((next, stack.clone()));
-                    }
-                }
-                if matches!(instr, Instr::Ret { .. }) && !stack.is_empty() {
-                    pending.push(format!(
-                        "block {bi}, instruction {ii} returns with regions {stack:?} still open"
-                    ));
-                }
-            }
-        }
-        for what in pending {
+        for what in super::regions::of(p).faults {
             self.fault(who, what);
         }
-    }
-
-    /// The open-region stack at each region's own `try.enter`.
-    ///
-    /// Walks only the ordinary edges, ignoring handlers, which is enough: a region is
-    /// entered on a normal path, and a handler runs with its own region already left.
-    fn enclosing_stacks(
-        &self,
-        p: &Procedure,
-        index: &BTreeMap<u32, usize>,
-    ) -> BTreeMap<u32, Vec<u32>> {
-        let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        let mut seen: BTreeSet<usize> = BTreeSet::new();
-        let mut work = vec![(0usize, Vec::new())];
-        while let Some((bi, stack)) = work.pop() {
-            if !seen.insert(bi) {
-                continue;
-            }
-            let Some(block) = p.blocks.get(bi) else {
-                continue;
-            };
-            let mut stack: Vec<u32> = stack;
-            for instr in &block.instrs {
-                match instr {
-                    Instr::TryEnter { region } => {
-                        out.entry(*region).or_insert_with(|| stack.clone());
-                        stack.push(*region);
-                    }
-                    Instr::TryLeave { .. } => {
-                        stack.pop();
-                    }
-                    _ => {}
-                }
-                for to in targets(instr) {
-                    if let Some(&next) = index.get(&to.0) {
-                        work.push((next, stack.clone()));
-                    }
-                }
-            }
-        }
-        out
     }
 
     // -- §8.2 and §8.4: the body ------------------------------------------
@@ -1137,16 +1025,6 @@ fn is_terminator(i: &Instr) -> bool {
     )
 }
 
-fn targets(i: &Instr) -> Vec<Label> {
-    match i {
-        Instr::Br { to } => vec![*to],
-        Instr::BrIf {
-            then_to, else_to, ..
-        } => vec![*then_to, *else_to],
-        _ => Vec::new(),
-    }
-}
-
 fn site_of(i: &Instr) -> Option<super::Site> {
     match i {
         Instr::Field { site, .. }
@@ -1396,7 +1274,7 @@ fn writes(i: &Instr) -> Vec<(Place, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Constants, Field, Handler, IntOp, Module, Region, Share, Site, Slot};
+    use crate::ir::{Constants, Field, Handler, IntOp, Label, Module, Region, Share, Site, Slot};
 
     /// `List::sum(head: tap Node): int` — a traversal, which is the shape that forced
     /// records to be nominal (`ir.md` §8.1): `Node` holds a `ref Node`.
