@@ -300,6 +300,9 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a `ref` or `tap` names a record or a fixed-length array, never a scalar or another reference [3.2, §8.1] | `check.rs::a_reference_names_a_record_or_a_fixed_length_array`, `check.rs::a_reference_to_a_record_or_a_fixed_length_array_is_accepted` | tested |
 | a charge for a row whose instruction is reserved for a later phase is rejected (§3.9) | `ir::verify::tests::a_charge_for_a_reserved_row_is_rejected` | tested |
 | a procedure parameter and a value parameter never match in a generic signature [4.4, 7.2] | `tests/conformance/check-generic-instances` | tested |
+| a procedure parameter is called like any procedure, and can be passed on to another [7.2] | `tests/conformance/run-procedure-parameters`, `tests/docs/guide/030-8-2-procedure-parameters` | tested |
+| a call through a procedure parameter matches the shape the address was taken with [7.2] | `verify.rs` — the rule itself, against the IR's `proc` type | tested |
+| taking a procedure's address is free; the call through it is charged as entering one [7.2, 8.4] | `verify.rs::charged_event`, `charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
 | lowering never refuses in silence: a `failed` with no diagnostic is an internal error | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
 | a `share` is read as `shared m k`, where `k` is its position in its module's declaration order [4.2] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
 | a module's own `share`, read without qualification, is the same instruction [4.1] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |

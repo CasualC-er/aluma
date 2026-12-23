@@ -206,7 +206,10 @@ impl Emitter<'_> {
             | IrType::Mailbox(_)
             | IrType::Reply(_)
             | IrType::View(_)
-            | IrType::Publisher(_) => "ptr".to_owned(),
+            | IrType::Publisher(_)
+            // A code address [7.2]. One word, and a pointer, so that `callp` can call
+            // through it without a cast.
+            | IrType::Procedure { .. } => "ptr".to_owned(),
             // A record is inline wherever it is written, and the frame is an array of
             // words, so a whole record is the words it occupies. Its fields are reached
             // by word offset (abi §3.1), which is why this type is needed only where a
@@ -1299,6 +1302,24 @@ impl Function<'_, '_, '_> {
                 args,
                 site,
             } => self.call(*dst, module, name, args, *site),
+            Instr::CallP {
+                dst,
+                callee,
+                args,
+                site,
+            } => self.call_through(*dst, *callee, args, *site),
+            // The address of a named procedure [7.2]. `defines` is checked for the same
+            // reason a call checks it: a name this program does not define would link
+            // against nothing, and the error would name a generated symbol.
+            Instr::ProcOf { dst, module, name } => {
+                if !self.e.defines(module, name) {
+                    return Err(NotYet(format!(
+                        "the address of `{module}::{name}`, which this program does not define"
+                    )));
+                }
+                let address = format!("@\"{}\"", abi::mangle(module, name));
+                self.store(*dst, "ptr", &address)
+            }
             // -- §3.1 Places ----------------------------------------------
             Instr::Field {
                 dst,
@@ -1852,11 +1873,43 @@ impl Function<'_, '_, '_> {
             operands.push_str(&format!(", ptr {p}"));
         }
         self.store_site(site);
+        let callee = format!("@\"{}\"", abi::mangle(module, name));
+        self.called(&callee, &operands)
+    }
+
+    /// `callp d? p args`: the same call, through the address in a place (ir §3.5).
+    ///
+    /// [7.2] makes a procedure parameter second-class, so there is nothing else it can
+    /// be: the place holds a code address, the signature is the one the IR's `Procedure`
+    /// type records, and every argument is a pointer to a place exactly as for a named
+    /// call. The only difference is the callee operand.
+    fn call_through(
+        &mut self,
+        dst: Option<Place>,
+        callee: Place,
+        args: &[Place],
+        site: ir::Site,
+    ) -> Result<(), NotYet> {
+        let mut operands = match dst {
+            Some(d) => format!("ptr {}", self.place_ptr(d)?),
+            None => "ptr null".to_owned(),
+        };
+        for a in args {
+            let p = self.place_ptr(*a)?;
+            operands.push_str(&format!(", ptr {p}"));
+        }
+        let (address, _) = self.load(callee)?;
+        self.store_site(site);
+        let address = address.to_string();
+        self.called(&address, &operands)
+    }
+
+    /// The call itself and the status branch, shared by both forms.
+    fn called(&mut self, callee: &str, operands: &str) -> Result<(), NotYet> {
         let status = self.e.m.reg();
-        self.e.m.line(format!(
-            "{status} = call i32 @\"{}\"({operands})",
-            abi::mangle(module, name)
-        ));
+        self.e
+            .m
+            .line(format!("{status} = call i32 {callee}({operands})"));
         let raised = self.e.m.reg();
         self.e.m.line(format!(
             "{raised} = icmp ne i32 {status}, {}",

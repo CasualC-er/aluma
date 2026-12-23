@@ -380,6 +380,33 @@ impl Lowering<'_, '_> {
         .resolve(ty)
     }
 
+    /// The IR type of a written `proc(...)` parameter [7.2].
+    ///
+    /// Not an `almc0` type: a procedure is not a type of the language -- it cannot be
+    /// declared, named or written anywhere but a parameter list -- so the type graph has
+    /// no entry for one and this interns the IR's directly. An unresolvable parameter
+    /// type stays `None`, as it does in the signature table: it has been reported, and
+    /// `None` matches anything rather than producing a second error at every call.
+    fn procedure_type(&mut self, module: &str, ty: &ParamType) -> Option<ir::TypeId> {
+        let ParamType::Proc { params, result, .. } = ty else {
+            return None;
+        };
+        let params: Vec<Option<ir::TypeId>> = params
+            .iter()
+            .map(|t| self.written(module, t).map(|id| self.ty(id)))
+            .collect();
+        let has_result = result.is_some();
+        let result = result
+            .as_ref()
+            .and_then(|t| self.written(module, t))
+            .map(|id| self.ty(id));
+        Some(self.ir_types.intern(ir::IrType::Procedure {
+            params,
+            result,
+            has_result,
+        }))
+    }
+
     fn record_name(&self, id: TypeId) -> (String, String) {
         self.record_names.get(&id).cloned().unwrap_or_else(|| {
             // A record with no `Named` above it cannot be written in Alúma: [3.3] has
@@ -604,10 +631,19 @@ impl Lowering<'_, '_> {
         let mut named = BTreeMap::new();
         for p in params {
             let ParamType::Value(t) = &p.ty else {
-                // A procedure parameter is second-class [7.2]: it is a code address, not
-                // a place, so it is not a frame slot and `callp` reaches it another way.
-                self.not_yet(p.name.span, "a procedure parameter");
-                return None;
+                // A procedure parameter is second-class [7.2]: a code address, which this
+                // slot holds so that the `callp` consuming it has a place to name. It owns
+                // nothing and borrows nothing -- there is no object -- so the frame's
+                // release walk passes over it (abi §4, kind 0).
+                let ty = self.procedure_type(source, &p.ty)?;
+                named.insert(p.name.text.clone(), slots.len() as u32);
+                slots.push(ir::Slot {
+                    ty,
+                    owns: false,
+                    borrows: false,
+                    parameter: true,
+                });
+                continue;
             };
             // The *source* module: a parameter's type is written in the generic module's
             // own names, and `T` is a name only there [4.4].
@@ -2558,7 +2594,46 @@ impl Body<'_, '_, '_> {
         Some(out)
     }
 
+    /// The slot a call's callee is a procedure parameter of [7.2], if it is one.
+    ///
+    /// A procedure parameter shadows everything else, as a local does [4.1], and the
+    /// checker applies the same order — so a name that is one is never also a procedure
+    /// of the module.
+    fn procedure_parameter(&self, call: &Call) -> Option<u32> {
+        if call.callee.module.is_some() {
+            return None;
+        }
+        let slot = self.named.get(&call.callee.name.text).copied()?;
+        matches!(
+            self.low.ir_types.get(self.slots[slot as usize].ty),
+            ir::IrType::Procedure { .. }
+        )
+        .then_some(slot)
+    }
+
     fn call(&mut self, call: &Call, dst: Option<ir::Place>) -> Option<()> {
+        // Through a procedure parameter: the callee is an address in a slot, not a name
+        // [7.2], so there is no signature table entry and no module to resolve.
+        if let Some(slot) = self.procedure_parameter(call) {
+            let ir::IrType::Procedure { params, .. } =
+                self.low.ir_types.get(self.slots[slot as usize].ty).clone()
+            else {
+                return None;
+            };
+            let mut args = Vec::with_capacity(call.args.len());
+            for (i, a) in call.args.iter().enumerate() {
+                let want = params.get(i).copied().flatten();
+                args.push(self.value(a, want)?);
+            }
+            let site = self.site(call.span);
+            self.push(ir::Instr::CallP {
+                dst,
+                callee: ir::Place::Slot(slot),
+                args,
+                site,
+            });
+            return Some(());
+        }
         // A built-in produces a value rather than calling a procedure, so in statement
         // position — `void min(a, b)` [6] — it is lowered and the value discarded.
         if let Some(result) = self.builtin(call, None) {
@@ -2682,6 +2757,10 @@ impl Body<'_, '_, '_> {
     /// differs from a call only in when it runs.
     fn callee_and_args(&mut self, call: &Call) -> Option<(String, String, Vec<ir::Place>)> {
         let module = self.home_of(call);
+        debug_assert!(
+            self.procedure_parameter(call).is_none(),
+            "a call through a procedure parameter is lowered by `call`, not here"
+        );
         let name = call.callee.name.text.clone();
         if self.low.facts.sigs.get(&module, &name).is_none() {
             // A polymorphic built-in the runtime supplies: `len` [9] is the one whose
@@ -2699,24 +2778,30 @@ impl Body<'_, '_, '_> {
                 return None;
             }
         }
-        let params: Vec<Option<crate::types::TypeId>> = self
+        let declared: Vec<crate::sig::Param> = self
             .low
             .facts
             .sigs
             .get(&module, &name)
-            .map(|s| {
-                s.params
-                    .iter()
-                    .map(|p| match p {
-                        crate::sig::Param::Value(t) => *t,
-                        crate::sig::Param::Proc { .. } => None,
-                    })
-                    .collect()
-            })
+            .map(|s| s.params.clone())
             .unwrap_or_default();
         let mut args = Vec::with_capacity(call.args.len());
         for (i, a) in call.args.iter().enumerate() {
-            let want = params.get(i).copied().flatten().map(|t| self.low.ty(t));
+            // A procedure parameter takes the *name* of a procedure, not a value [7.2]:
+            // the argument is an address, which is made here and nowhere else.
+            if let Some(crate::sig::Param::Proc {
+                params: want,
+                result,
+                has_result,
+            }) = declared.get(i).cloned()
+            {
+                args.push(self.procedure_argument(a, &want, result, has_result)?);
+                continue;
+            }
+            let want = match declared.get(i) {
+                Some(crate::sig::Param::Value(t)) => t.map(|t| self.low.ty(t)),
+                _ => None,
+            };
             // "An argument that is not a variable is evaluated into a temporary, and the
             // temporary is what is aliased" [7.2] — which `value` already does, since a
             // designator gives its own place and everything else a fresh slot.
@@ -2787,6 +2872,58 @@ impl Body<'_, '_, '_> {
             Some((m, n)) => Some((m, n, args)),
             None => Some((module, name, args)),
         }
+    }
+
+    /// The address of the procedure an argument names, for a `proc(...)` parameter [7.2].
+    ///
+    /// The argument is a bare name — the checker has already required that and matched
+    /// its signature — and it may itself be a procedure parameter of *this* procedure,
+    /// which [7.2] allows to be "passed to other procedures": then the address is already
+    /// in a slot and is passed on rather than made again.
+    fn procedure_argument(
+        &mut self,
+        arg: &Expr,
+        params: &[Option<crate::types::TypeId>],
+        result: Option<crate::types::TypeId>,
+        has_result: bool,
+    ) -> Option<ir::Place> {
+        let ExprKind::Designator(d) = &arg.kind else {
+            self.low
+                .not_yet(arg.span, "a procedure argument that is not a name");
+            return None;
+        };
+        if d.base.module.is_none()
+            && let Some(slot) = self.named.get(&d.base.name.text).copied()
+            && matches!(
+                self.low.ir_types.get(self.slots[slot as usize].ty),
+                ir::IrType::Procedure { .. }
+            )
+        {
+            return Some(ir::Place::Slot(slot));
+        }
+        let mut ps = Vec::with_capacity(params.len());
+        for p in params {
+            ps.push(p.map(|t| self.low.ty(t)));
+        }
+        let r = result.map(|t| self.low.ty(t));
+        let ty = self.low.ir_types.intern(ir::IrType::Procedure {
+            params: ps,
+            result: r,
+            has_result,
+        });
+        let dst = self.temp(ty);
+        let module = self.emitted_module(
+            d.base
+                .module
+                .as_ref()
+                .map_or(self.source.as_str(), |m| m.text.as_str()),
+        );
+        self.push(ir::Instr::ProcOf {
+            dst,
+            module,
+            name: d.base.name.text.clone(),
+        });
+        Some(dst)
     }
 
     /// The procedure a `generic proc` parameter stands for in the instance being

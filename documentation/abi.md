@@ -154,6 +154,15 @@ overloading — [4.1] gives one declaration per name per module — so the name 
 unique, and a mangling scheme would be a second thing the two compilers must agree on
 byte for byte.
 
+**A procedure parameter needs no exception to the rule above.** It is a pointer to a place
+holding a code address, like every other argument: the caller puts the address in a
+temporary and passes that temporary's address, and the callee reads the address with the
+two loads any parameter takes. [7.2] makes it second-class — "it cannot be assigned or
+stored" — and that is a rule about the *source* language, enforced by `almc0`, not a
+different convention here. A call through one is an indirect call with exactly the signature
+of §5; the IR's `proc` type records the shape so the call can be checked before it is
+emitted (`ir.md` §3.5).
+
 ## 6. Status, and exceptions by branch
 
 The status an Alúma procedure returns:

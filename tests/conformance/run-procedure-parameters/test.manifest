@@ -1,0 +1,9 @@
+# name: procedure parameters: called, passed on, and with no result [7.2]
+# source: documentation/language_reference.md:7.2
+mode = run
+main = ProcedureParameters.alm
+# 42 + 4 - 4.
+exit = 42
+
+[stdout]
+parameters

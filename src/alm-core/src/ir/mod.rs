@@ -83,6 +83,20 @@ pub enum IrType {
     Task,
     File,
     Listener,
+    /// A procedure parameter's type [7.2]: a code address and nothing else.
+    ///
+    /// Second-class, so it is not a place a program can assign to or store: it exists as
+    /// a frame slot only because a call through one names the slot it came in on. The
+    /// shape is here so that a call through it can be checked against the procedure whose
+    /// address was given, which is the one thing nothing else in the artifact knows. A
+    /// `None` parameter type is one the front end could not resolve and has reported;
+    /// it matches anything, as it does in the signature table.
+    Procedure {
+        params: Vec<Option<TypeId>>,
+        result: Option<TypeId>,
+        /// So that "no result" and "a result that did not resolve" stay apart.
+        has_result: bool,
+    },
     /// `type D is T;` — its own type [3.5], and a tag when `T` is a number [7.4]. Every
     /// layout question forwards to `underlying`: a tag changes what mixes with what,
     /// never a layout.
@@ -211,7 +225,9 @@ impl Types {
             | IrType::Publisher(_)
             | IrType::Task
             | IrType::File
-            | IrType::Listener => steps::SCALAR_UNITS,
+            | IrType::Listener
+            // A code address: one word, like every reference-shaped thing [8.4].
+            | IrType::Procedure { .. } => steps::SCALAR_UNITS,
             // "1, and after its owner has ended, 1 plus the units of its last version"
             // [8.4]. The second case is dynamic, so the static size is 1.
             IrType::View(_) => steps::SCALAR_UNITS,
@@ -327,6 +343,25 @@ fn key_of(ty: &IrType) -> String {
         IrType::Task => "task".to_owned(),
         IrType::File => "File".to_owned(),
         IrType::Listener => "Listener".to_owned(),
+        IrType::Procedure {
+            params,
+            result,
+            has_result,
+        } => {
+            let inner = params
+                .iter()
+                .map(|p| match p {
+                    Some(t) => t.0.to_string(),
+                    None => "?".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            match (has_result, result) {
+                (true, Some(t)) => format!("proc({inner}): {}", t.0),
+                (true, None) => format!("proc({inner}): ?"),
+                (false, _) => format!("proc({inner})"),
+            }
+        }
         IrType::Named {
             module,
             name,
@@ -695,6 +730,17 @@ pub enum Instr {
         callee: Place,
         args: Vec<Place>,
         site: Site,
+    },
+    /// The code address of a named procedure, in a place of `Procedure` type.
+    ///
+    /// The only way to make one [7.2]: "a procedure parameter ... can be passed to other
+    /// procedures. It cannot be assigned or stored", so an address is produced at the
+    /// argument that gives it and consumed by the call that receives it, and never
+    /// reaches a field, an element or a variable.
+    ProcOf {
+        dst: Place,
+        module: String,
+        name: String,
     },
     Ret {
         value: Option<Place>,
@@ -1310,6 +1356,9 @@ pub fn instr_text(i: &Instr) -> String {
             places_text(args),
             site.0
         ),
+        Instr::ProcOf { dst, module, name } => {
+            format!("procof {} {module}::{name}", place_text(*dst))
+        }
         Instr::CallP {
             dst,
             callee,

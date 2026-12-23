@@ -95,6 +95,7 @@ mod op {
     pub const BR_IF: u8 = 0x41;
     pub const CALL: u8 = 0x42;
     pub const CALL_P: u8 = 0x43;
+    pub const PROC_OF: u8 = 0x45;
     pub const RET: u8 = 0x44;
     // §3.6 exceptions
     pub const TRY_ENTER: u8 = 0x50;
@@ -208,6 +209,7 @@ mod ty {
     pub const FILE: u8 = 0x12;
     pub const LISTENER: u8 = 0x13;
     pub const NAMED: u8 = 0x14;
+    pub const PROCEDURE: u8 = 0x15;
 }
 
 // ---------------------------------------------------------------------------
@@ -433,6 +435,31 @@ impl Writer {
             IrType::Task => self.byte(ty::TASK),
             IrType::File => self.byte(ty::FILE),
             IrType::Listener => self.byte(ty::LISTENER),
+            IrType::Procedure {
+                params,
+                result,
+                has_result,
+            } => {
+                self.byte(ty::PROCEDURE);
+                self.uint(params.len() as u64);
+                for p in params {
+                    match p {
+                        Some(t) => {
+                            self.bool(true);
+                            self.type_id(*t);
+                        }
+                        None => self.bool(false),
+                    }
+                }
+                self.bool(*has_result);
+                match result {
+                    Some(t) => {
+                        self.bool(true);
+                        self.type_id(*t);
+                    }
+                    None => self.bool(false),
+                }
+            }
             IrType::Named {
                 module,
                 name,
@@ -757,6 +784,12 @@ impl Writer {
                 self.str(name);
                 self.places(args);
                 self.site(*site);
+            }
+            Instr::ProcOf { dst, module, name } => {
+                self.byte(op::PROC_OF);
+                self.place(*dst);
+                self.str(module);
+                self.str(name);
             }
             Instr::CallP {
                 dst,
@@ -1165,6 +1198,28 @@ impl Reader<'_> {
                 name: self.str("a type name")?,
                 underlying: self.type_id("an underlying type")?,
             },
+            ty::PROCEDURE => {
+                let n = self.len("a parameter count")?;
+                let mut params = Vec::with_capacity(n);
+                for _ in 0..n {
+                    params.push(if self.bool("a parameter type flag")? {
+                        Some(self.type_id("a parameter type")?)
+                    } else {
+                        None
+                    });
+                }
+                let has_result = self.bool("a result flag")?;
+                let result = if self.bool("a result type flag")? {
+                    Some(self.type_id("a result type")?)
+                } else {
+                    None
+                };
+                IrType::Procedure {
+                    params,
+                    result,
+                    has_result,
+                }
+            }
             other => {
                 return Err(ReadError::Unknown {
                     at,
@@ -1466,6 +1521,11 @@ impl Reader<'_> {
                 args: self.places()?,
                 site: self.site()?,
             },
+            op::PROC_OF => Instr::ProcOf {
+                dst: self.place()?,
+                module: self.str("a module name")?,
+                name: self.str("a procedure name")?,
+            },
             op::RET => Instr::Ret {
                 value: self.optional_place()?,
             },
@@ -1660,6 +1720,13 @@ mod tests {
             name: "Price".to_owned(),
             underlying: fx,
         });
+        // A procedure parameter's type [7.2]: a shape, with a parameter that did not
+        // resolve beside one that did, since the two are encoded differently.
+        let pr = types.intern(IrType::Procedure {
+            params: vec![Some(int), None],
+            result: Some(int),
+            has_result: true,
+        });
 
         let mut constants = Constants::default();
         let k_int = constants.intern(Constant::Int(-7));
@@ -1678,6 +1745,14 @@ mod tests {
                 ty: int,
                 owns: false,
                 borrows: true,
+                parameter: true,
+            },
+            // A procedure parameter's slot: kind 0, since a code address owns nothing
+            // and borrows nothing [7.2].
+            Slot {
+                ty: pr,
+                owns: false,
+                borrows: false,
                 parameter: true,
             },
             Slot {
@@ -1811,6 +1886,11 @@ mod tests {
                 name: "g".to_owned(),
                 args: vec![],
                 site: Site(0),
+            },
+            Instr::ProcOf {
+                dst: s0,
+                module: "M".to_owned(),
+                name: "f".to_owned(),
             },
             Instr::CallP {
                 dst: Some(s0),

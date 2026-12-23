@@ -124,6 +124,16 @@ impl<'a> Verifier<'a> {
                 IrType::Int | IrType::Bool | IrType::Char | IrType::Byte | IrType::Fixed { .. } => {
                 }
                 IrType::Task | IrType::File | IrType::Listener => {}
+                IrType::Procedure { params, result, .. } => {
+                    for (i, p) in params.iter().enumerate() {
+                        if let Some(t) = p {
+                            mentions(*t, &format!("parameter {i}"));
+                        }
+                    }
+                    if let Some(t) = result {
+                        mentions(*t, "the result");
+                    }
+                }
                 IrType::Record { fields, .. } => {
                     for f in fields {
                         mentions(f.ty, &format!("field `{}`", f.name));
@@ -794,6 +804,59 @@ impl<'a> Verifier<'a> {
                         ));
                     }
                 }
+                Instr::ProcOf { module, name, .. } => {
+                    // The only producer of a code address [7.2], so this is the only
+                    // place the name can be checked: a `callp` names a place, and by then
+                    // nothing says which procedure put its address there.
+                    if !self.has_procedure(module, name) {
+                        bad(format!(
+                            "takes the address of {module}::{name}, which the program does \
+                             not define"
+                        ));
+                    }
+                }
+                Instr::CallP {
+                    dst, args, callee, ..
+                } => {
+                    let callee_shape = self.base_type(p, *callee, &defined).map(|id| {
+                        let types = &self.program.types;
+                        types.get(types.underlying(id)).clone()
+                    });
+                    // The shape is in the callee place's type, which is what the
+                    // `Procedure` type exists for: without it a call through a parameter
+                    // could pass any number of arguments to any procedure, and the first
+                    // sign of it would be a wrong answer or a crash.
+                    if let Some(ty) = callee_shape {
+                        if let IrType::Procedure {
+                            params, has_result, ..
+                        } = &ty
+                        {
+                            let has_result = *has_result;
+                            if params.len() != args.len() {
+                                bad(format!(
+                                    "calls through a procedure parameter of {} arguments \
+                                     with {}",
+                                    params.len(),
+                                    args.len()
+                                ));
+                            }
+                            if has_result != dst.is_some() {
+                                bad(if has_result {
+                                    "calls through a procedure parameter that has a \
+                                     result, without a place to put it (abi §5)"
+                                        .to_owned()
+                                } else {
+                                    "puts a result somewhere, but the procedure parameter \
+                                     called has none"
+                                        .to_owned()
+                                });
+                            }
+                        } else {
+                            bad("calls through a place that is not a procedure parameter"
+                                .to_owned());
+                        }
+                    }
+                }
                 Instr::Raise { module, name, .. } => {
                     if !self.has_exception(module, name) {
                         bad(format!(
@@ -1148,6 +1211,10 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
             ..
         } => Some(steps::Event::TapReach),
         Instr::Borrow { .. } => Some(steps::Event::TapConvert),
+        // Taking a procedure's address is free: [8.4] charges entering a procedure, and
+        // the `callp` that consumes this is where that is charged, exactly as for a
+        // `call`. Naming one costs nothing because nothing happens.
+        Instr::ProcOf { .. } => None,
 
         // Priced at run time.
         Instr::Dec { op, .. } => Some(match op {
@@ -1277,7 +1344,7 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         | Instr::Borrow { src, .. } => {
             vec![(*src, "the source")]
         }
-        Instr::Nil { .. } => Vec::new(),
+        Instr::Nil { .. } | Instr::ProcOf { .. } => Vec::new(),
         Instr::Release { place, .. } => vec![(*place, "the place released")],
         Instr::Int { left, right, .. }
         | Instr::Dec { left, right, .. }

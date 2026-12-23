@@ -213,7 +213,17 @@ live-size count [8.5.1].
 | `brif p L1 L2` | on a `bool` place |
 | `call d? f args` | a named procedure; 1 step to enter [8.4] |
 | `callp d? p args` | through a procedure parameter [7.2]; same cost |
+| `procof d M::f` | the code address of a named procedure, in a place of `proc` type [7.2]; free |
 | `ret p?` | leaves the frame: result, then deferred calls, then the frame's owners |
+
+**A procedure parameter is a type in the table, and `procof` is its only producer.**
+[7.2] makes one second-class: "it cannot be assigned or stored", so an address is made at
+the argument that gives it and consumed by the call that receives it, and reaches no field,
+element or variable. The IR's `proc` type carries the parameter and result types for one
+reason: `callp` names a *place*, and by then nothing else in the artifact says which
+procedure put an address there, so the shape in the type is what lets the verifier check
+the call at all. `procof` is free — [8.4] charges entering a procedure, and the `callp`
+that consumes the address is where that charge sits, exactly as for a `call`.
 
 `exit`, `next`, `if` and `while` are all `br` and `brif`; the language has no `goto` and
 no `case`, so every branch target is a block of the procedure being lowered.
