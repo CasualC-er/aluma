@@ -188,6 +188,10 @@ pub mod sym {
     /// `(ptr place, ptr type) -> i64` — release a graph, returning the objects freed,
     /// which is what [8.4] prices the release by.
     pub const RELEASE: &str = "alm_release";
+    /// `(ptr place, ptr type) -> i64` — release the references *inside* storage the
+    /// caller holds, without freeing the storage: slot kind 3, an inline record or
+    /// fixed-length array [7.6].
+    pub const RELEASE_INLINE: &str = "alm_release_inline";
     /// `(i32 exception, ptr module, ptr name) -> void` — capture the report record
     /// (ir §6.3) and set the exception in flight.
     pub const RAISE: &str = "alm_raise";
@@ -236,7 +240,7 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 21] = [
+    pub const ALL: [&str; 22] = [
         TASK,
         ENTER,
         LEAVE,
@@ -244,6 +248,7 @@ pub mod sym {
         YIELD,
         NEW,
         RELEASE,
+        RELEASE_INLINE,
         RAISE,
         REPORT,
         TAP,

@@ -580,6 +580,23 @@ unsafe fn release_inline(at: *mut u8, ty: *const TypeDesc) -> i64 {
     freed
 }
 
+/// `(ptr place, ptr type) -> i64` — release the references inside storage the caller
+/// holds, without freeing the storage (abi §7).
+///
+/// Slot kind 3: a local, a field or an element whose type is a record or a fixed-length
+/// array that holds owning references. The storage is the frame's or the enclosing
+/// object's, so there is no object header in front of it and `alm_release` -- which reads
+/// one -- would walk whatever happened to lie there. Generated code calls this at a
+/// return; the frame walk of abi §12.2 reaches the same slots by the same rule when an
+/// exception leaves instead.
+///
+/// # Safety
+/// `place` is the aggregate's storage and `ty` describes it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_release_inline(place: *mut u8, ty: *const TypeDesc) -> i64 {
+    unsafe { release_inline(place, ty) }
+}
+
 /// `(ptr payload) -> i64` — the tap word for a reference (abi §11).
 ///
 /// `(handle << 32) | generation`. The handle comes out of the object's own prefix, which

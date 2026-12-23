@@ -70,6 +70,11 @@ fn compile(compiler: &Path, dir: &Path, main: &str, path: &Path, to: &Path) -> O
         .arg(to)
         .arg("--path")
         .arg(path)
+        // The standard library, as every other gate passes it: `lib/std` declares
+        // `stringEqual` and the rest of [9.4], and a program that gives one of them to a
+        // generic module as an argument calls a procedure that is only there with it.
+        .arg("--std")
+        .arg(repo_root().join("lib/std"))
         .arg(dir.join(main))
         .output()
         .expect("the compiler runs");
@@ -180,6 +185,8 @@ fn the_artifact_carries_the_options_that_shaped_it() {
         .arg("12345")
         .arg("--path")
         .arg(&dir)
+        .arg("--std")
+        .arg(root.join("lib/std"))
         .arg(dir.join("Unwind.alm"))
         .output()
         .expect("the compiler runs");

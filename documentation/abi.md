@@ -251,6 +251,7 @@ the amendment exists to preserve.
 | `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
 | `alm_new` | `(ptr type, i64 n) -> ptr` | allocate, payload zeroed; `n` is the length, 0 for a record |
 | `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
+| `alm_release_inline` | `(ptr place, ptr type) -> i64` | release the references **inside** storage the caller already holds; the storage itself is not freed |
 | `alm_raise` | `(i32 exception, ptr module, ptr name) -> void` | capture the record, set in flight |
 | `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
 | `alm_tap` | `(ptr payload) -> i64` | the tap word for a reference: `(handle << 32) | generation` |
@@ -297,6 +298,13 @@ either would commit the generated code to the table's layout, which is runtime
 bookkeeping and outside live size, and `almbe` would then have to be rebuilt whenever the
 runtime's bookkeeping changed. `alm_deref` answers null having already raised, for the
 same reason `alm_new` does: its result is the object, so it has no status to return.
+
+**`alm_release_inline` exists because a record is where it is written.** A local whose
+type is a record holding references is not a reference: the frame slot *is* the record,
+with no object and no prefix in front of it, so `alm_release` -- which reads the prefix of
+the object a place points at -- cannot be used on one. It is the entry point for slot kind
+3 of §4, and the counterpart of the kind-3 arm of the frame walk in §12.2, which is why
+the exception path already released such a slot correctly while the return path did not.
 
 **`alm_release` returns a count** because [8.4] prices a release per object and the count
 is not known until the walk is done; the charge before it is a `chargedyn`, and this is

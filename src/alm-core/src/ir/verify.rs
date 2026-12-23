@@ -364,6 +364,29 @@ impl<'a> Verifier<'a> {
     /// happens to be written in the host language (`abi.md` §12), so a call to one is a
     /// call to something that will exist at link time. Its *arity* is still checked,
     /// which is the part a mismatch would turn into a wrong-sized call frame.
+    /// The result type of a procedure the program defines, if it has one.
+    ///
+    /// `None` for a procedure with no result *and* for one this program does not define:
+    /// the runtime's own procedures (abi §12) are declared nowhere in the artifact, so
+    /// nothing here knows their shapes, and `defined_here` is what tells the two apart.
+    fn result_of(&self, module: &str, name: &str) -> Option<TypeId> {
+        self.program
+            .modules
+            .iter()
+            .find(|m| m.name == module)?
+            .procedures
+            .iter()
+            .find(|p| p.name == name)?
+            .result
+    }
+
+    fn defined_here(&self, module: &str, name: &str) -> bool {
+        self.program
+            .modules
+            .iter()
+            .any(|m| m.name == module && m.procedures.iter().any(|p| p.name == name))
+    }
+
     fn has_procedure(&self, module: &str, name: &str) -> bool {
         // Either kind of runtime symbol: a library procedure the runtime supplies, or
         // one of the helpers the compiler alone emits (`library::EMITTED`). Both are
@@ -731,7 +754,11 @@ impl<'a> Verifier<'a> {
                     }
                 }
                 Instr::Call {
-                    module, name, args, ..
+                    dst,
+                    module,
+                    name,
+                    args,
+                    ..
                 } => {
                     if module == crate::library::MODULE
                         && let Some(l) = crate::library::supplied(name)
@@ -746,6 +773,24 @@ impl<'a> Verifier<'a> {
                     if !self.has_procedure(module, name) {
                         bad(format!(
                             "calls {module}::{name}, which the program does not define"
+                        ));
+                    }
+                    // abi §5 gives the callee a pointer to the result place, and a callee
+                    // with a result stores through it on every path out. A call that names
+                    // no destination hands it a null pointer, so the two must agree: a
+                    // discarded result is a temporary, not an absent place (`void f(x)` on
+                    // a procedure that has one). Nothing checked this, and the way it
+                    // fails is a store to address zero inside the callee.
+                    if self.result_of(module, name).is_some() {
+                        if dst.is_none() {
+                            bad(format!(
+                                "calls {module}::{name}, which has a result, without a \
+                                 place to put it (abi §5)"
+                            ));
+                        }
+                    } else if dst.is_some() && self.defined_here(module, name) {
+                        bad(format!(
+                            "puts a result somewhere, but {module}::{name} has none"
                         ));
                     }
                 }

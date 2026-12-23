@@ -63,6 +63,13 @@ pub fn lower(
         shares: share_names(loaded),
         declared_exceptions: declared_exceptions(loaded),
         main: loaded.modules[loaded.main].name.clone(),
+        generic_modules: loaded
+            .modules
+            .iter()
+            .filter(|m| m.program.as_ref().is_some_and(|p| !p.generics.is_empty()))
+            .map(|m| m.name.clone())
+            .collect(),
+        instance: None,
         at: first_span(loaded),
         failed: false,
     };
@@ -74,6 +81,10 @@ pub fn lower(
     let mut modules = Vec::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
+        // A generic module is emitted once per instance, below, and never as itself.
+        if !program.generics.is_empty() {
+            continue;
+        }
         let mut procedures = Vec::new();
         let mut exceptions = Vec::new();
         let mut shares = Vec::new();
@@ -81,13 +92,13 @@ pub fn lower(
             l.at = decl.span;
             match &decl.kind {
                 DeclKind::Proc { .. } => {
-                    if let Some(p) = l.procedure(&m.name, decl) {
+                    if let Some(p) = l.procedure(&m.name, &m.name, decl) {
                         procedures.push(p);
                     }
                 }
                 DeclKind::Exception { name, .. } => exceptions.push(name.text.clone()),
                 DeclKind::Share { name, ty, value } => {
-                    if let Some(share) = l.share(&m.name, name, ty, value) {
+                    if let Some(share) = l.share(&m.name, &m.name, name, ty, value) {
                         shares.push(share);
                     }
                 }
@@ -101,6 +112,48 @@ pub fn lower(
             exceptions,
         });
     }
+
+    // One copy of each generic module per instance [4.4]. The source module is the same
+    // every time; what changes is the name it is emitted under and the arguments put into
+    // every type it mentions.
+    for n in 0..types.instances.len() {
+        let Some(entry) = types.instances.get(n).cloned() else {
+            continue;
+        };
+        let Some(m) = loaded.modules.iter().find(|m| m.name == entry.generic) else {
+            continue;
+        };
+        let Some(program) = &m.program else { continue };
+        l.instance = Some(n);
+        let emitted = types.instances.module_name(n);
+        let mut procedures = Vec::new();
+        let mut exceptions = Vec::new();
+        let mut shares = Vec::new();
+        for decl in &program.decls {
+            l.at = decl.span;
+            match &decl.kind {
+                DeclKind::Proc { .. } => {
+                    if let Some(p) = l.procedure(&m.name, &emitted, decl) {
+                        procedures.push(p);
+                    }
+                }
+                DeclKind::Exception { name, .. } => exceptions.push(name.text.clone()),
+                DeclKind::Share { name, ty, value } => {
+                    if let Some(share) = l.share(&m.name, &emitted, name, ty, value) {
+                        shares.push(share);
+                    }
+                }
+                _ => {}
+            }
+        }
+        modules.push(ir::Module {
+            name: emitted,
+            shares,
+            procedures,
+            exceptions,
+        });
+    }
+    l.instance = None;
 
     if l.failed {
         // The invariant this enforces: lowering never refuses in silence. Thirteen sites
@@ -219,6 +272,15 @@ struct Lowering<'a, 'd> {
     /// The main module's name, so that `start`'s `return` can be told from any other
     /// [9.1]. Only the main module may declare `start`, which the loader checks.
     main: String,
+    /// The generic modules of the program [4.4]. They are not emitted: "the types,
+    /// exceptions, shared values and procedures of an instance exist once per instance",
+    /// so what is emitted is one copy per instance, and the module itself would be a copy
+    /// with its parameters still in it.
+    generic_modules: std::collections::BTreeSet<String>,
+    /// The instance being emitted, if one is [4.4]. Every type read out of the checker's
+    /// facts is substituted through it: the module was checked once, with its parameters
+    /// opaque, so its facts name the parameters and not the arguments.
+    instance: Option<usize>,
     /// The declaration being lowered, for the two refusals that have no span of their
     /// own: a type is interned by id, and an id carries no position.
     at: Span,
@@ -274,7 +336,9 @@ impl Lowering<'_, '_> {
         // table's order is a function of the program text (ADR-008).
         for i in 0..self.types.len() {
             let id = TypeId(i as u32);
-            if matches!(self.types.kind(id), TypeKind::Record { .. }) {
+            if let TypeKind::Record { module, .. } = self.types.kind(id)
+                && !self.generic_modules.contains(module)
+            {
                 let (module, name) = self.record_name(id);
                 let ir_id = self.ir_types.declare_record(&module, &name);
                 self.translated.insert(id, ir_id);
@@ -283,9 +347,12 @@ impl Lowering<'_, '_> {
         // And now their fields, which may refer back to any of them.
         for i in 0..self.types.len() {
             let id = TypeId(i as u32);
-            let TypeKind::Record { fields, .. } = self.types.kind(id) else {
+            let TypeKind::Record { fields, module } = self.types.kind(id) else {
                 continue;
             };
+            if self.generic_modules.contains(module) {
+                continue;
+            }
             let fields = fields.clone();
             let mut out = Vec::with_capacity(fields.len());
             let mut offset = 1; // Past the header word [8.4].
@@ -328,6 +395,13 @@ impl Lowering<'_, '_> {
 
     /// Translate an `almc0` type to an IR type.
     fn ty(&mut self, id: TypeId) -> ir::TypeId {
+        // The generic module was checked once [4.4], so its facts name its parameters.
+        // This is where the instance's arguments go in, and it is the only place: every
+        // type the IR holds comes through here.
+        let id = match self.instance {
+            Some(n) => self.types.substituted(n, id).unwrap_or(id),
+            None => id,
+        };
         if let Some(got) = self.translated.get(&id) {
             return *got;
         }
@@ -466,7 +540,14 @@ impl Lowering<'_, '_> {
 /// The frame being built, and the block being filled.
 struct Body<'a, 'b, 'd> {
     low: &'a mut Lowering<'b, 'd>,
+    /// The name the module is emitted under, which an instance's is not its file's
+    /// [4.4]. Every name that reaches the IR, and every lookup in a table keyed by the
+    /// emitted program -- the signature table -- takes this one.
     module: String,
+    /// The module the source is in. Every lookup against the *source* -- a written type,
+    /// a declared exception, an instance alias -- takes this one, because a generic
+    /// module is checked once and its names are its own.
+    source: String,
     name: String,
     slots: Vec<ir::Slot>,
     params: u32,
@@ -511,7 +592,7 @@ struct Body<'a, 'b, 'd> {
 }
 
 impl Lowering<'_, '_> {
-    fn procedure(&mut self, module: &str, decl: &Decl) -> Option<ir::Procedure> {
+    fn procedure(&mut self, source: &str, module: &str, decl: &Decl) -> Option<ir::Procedure> {
         let DeclKind::Proc {
             name, params, body, ..
         } = &decl.kind
@@ -528,7 +609,9 @@ impl Lowering<'_, '_> {
                 self.not_yet(p.name.span, "a procedure parameter");
                 return None;
             };
-            let Some(id) = self.written(module, t) else {
+            // The *source* module: a parameter's type is written in the generic module's
+            // own names, and `T` is a name only there [4.4].
+            let Some(id) = self.written(source, t) else {
                 self.gave_up(
                     p.name.span,
                     "the type of this parameter is not in the type graph",
@@ -548,7 +631,7 @@ impl Lowering<'_, '_> {
         }
         let params = slots.len() as u32;
         for v in &body.vars {
-            let Some(id) = self.written(module, &v.ty) else {
+            let Some(id) = self.written(source, &v.ty) else {
                 self.gave_up(
                     v.name.span,
                     "the type of this variable is not in the type graph",
@@ -575,6 +658,7 @@ impl Lowering<'_, '_> {
         let mut b = Body {
             low: self,
             module: module.to_owned(),
+            source: source.to_owned(),
             name: name.text.clone(),
             slots,
             params,
@@ -647,12 +731,13 @@ impl Lowering<'_, '_> {
     /// budget, the memory limit and the shared-region limit all apply to it separately.
     fn share(
         &mut self,
+        source: &str,
         module: &str,
         name: &crate::ast::Ident,
         ty: &crate::ast::Type,
         value: &Expr,
     ) -> Option<ir::Share> {
-        let Some(id) = self.written(module, ty) else {
+        let Some(id) = self.written(source, ty) else {
             self.gave_up(
                 name.span,
                 "the type of this `share` is not in the type graph",
@@ -663,6 +748,7 @@ impl Lowering<'_, '_> {
         let mut b = Body {
             low: self,
             module: module.to_owned(),
+            source: source.to_owned(),
             // Not a procedure name a call could reach: [4.2] makes a share a value, not
             // a procedure, and the report prints this form rather than a qualified name.
             name: format!("(initialization of {module}::{})", name.text),
@@ -1020,6 +1106,26 @@ impl Body<'_, '_, '_> {
         let site = self.site(at);
         let owns = self.low.ir_types.owns_references(ty);
         if owns {
+            // A-013: a source that lies *inside* an object is emptied before the target is
+            // released, because the target's release may reach it. `s.top := s.top.link`
+            // is the case, and it is the commonest way to walk a chain there is: releasing
+            // `s.top` first frees the cell the source is a field of, and the rest of the
+            // list with it, and the move then reads freed storage.
+            //
+            // Which sources can lie inside the object: a computed place is the end of a
+            // `field`/`elem` chain, so it can. A frame slot cannot -- no heap object owns
+            // a frame -- which is why `s.top := c` needs none of this and keeps the shape
+            // the snapshots have.
+            let from = if matches!(from, ir::Place::Computed(_)) {
+                let held = self.temp(ty);
+                self.push(ir::Instr::Move {
+                    dst: held,
+                    src: from,
+                });
+                held
+            } else {
+                from
+            };
             // "If the target is not `nil`, the object it held is released first, before
             // the move" [7.6]. Unconditionally emitted: whether it is `nil` is a run-time
             // question, and `release` on `nil` is a no-op.
@@ -2465,6 +2571,25 @@ impl Body<'_, '_, '_> {
         }
         let (module, name, args) = self.callee_and_args(call)?;
         let site = self.site(call.span);
+        // `void f(x)` on a procedure that *has* a result still needs somewhere to put it:
+        // abi §5 gives the callee a pointer to the result place and the callee stores
+        // through it unconditionally, so a discarded result has to be a temporary and not
+        // a null pointer. An owning one is released at the end of the statement (A-011),
+        // which is what [6] says happens to a discarded owning result anyway.
+        let dst = match dst {
+            Some(place) => Some(place),
+            None => self
+                .low
+                .facts
+                .sigs
+                .get(&module, &name)
+                .filter(|sig| sig.has_result)
+                .and_then(|sig| sig.result)
+                .map(|id| {
+                    let ty = self.low.ty(id);
+                    self.temp(ty)
+                }),
+        };
         self.push(ir::Instr::Call {
             dst,
             module,
@@ -2484,11 +2609,16 @@ impl Body<'_, '_, '_> {
     /// module's own `writeLine` are two different symbols.
     fn home_of(&self, call: &Call) -> String {
         if let Some(m) = call.callee.module.as_ref() {
-            return m.text.clone();
+            return self.emitted_module(&m.text);
         }
         let name = &call.callee.name.text;
-        let hidden =
-            self.named.contains_key(name) || self.low.facts.sigs.get(&self.module, name).is_some();
+        let hidden = self.named.contains_key(name)
+            || self
+                .low
+                .facts
+                .sigs
+                .get(&self.emitted_self(), name)
+                .is_some();
         // A signature, a runtime-supplied name with none, or one of [9]'s polymorphic
         // built-ins: `len` is polymorphic over "any array" and so has no signature to
         // find, and the numeric built-ins of [9.5] have result types no signature can
@@ -2506,7 +2636,43 @@ impl Body<'_, '_, '_> {
         if !hidden && in_library {
             return alm_core::library::MODULE.to_owned();
         }
+        self.emitted_self()
+    }
+
+    /// The name the module being lowered is emitted under.
+    ///
+    /// Not `self.module`, which is the module the *source* is in: while an instance is
+    /// being emitted those differ, and every name that goes into the IR takes this one
+    /// [4.4].
+    fn emitted_self(&self) -> String {
         self.module.clone()
+    }
+
+    /// The instance an alias names, in the copy being emitted.
+    ///
+    /// A generic module that instantiates another one with its own parameters names a
+    /// different instance in each of its copies [4.4], which is why the binding under the
+    /// emitted name is tried first; the fallback is for an alias written in a plain
+    /// module, where the two names are the same.
+    fn alias_instance(&self, written: &str) -> Option<usize> {
+        let scope = self.emitted_self();
+        self.low
+            .types
+            .instances
+            .of_alias(&scope, written)
+            .or_else(|| self.low.types.instances.of_alias(&self.source, written))
+    }
+
+    /// The module a written name belongs to in the **IR**: an instance alias resolves to
+    /// the instance, whose procedures and exceptions exist once per instance [4.4].
+    fn emitted_module(&self, written: &str) -> String {
+        if let Some(n) = self.alias_instance(written) {
+            return self.low.types.instances.module_name(n);
+        }
+        if written == self.module {
+            return self.emitted_self();
+        }
+        written.to_owned()
     }
 
     /// The callee's module-qualified name and its arguments, as places.
@@ -2613,7 +2779,28 @@ impl Body<'_, '_, '_> {
             }
             args.push(place);
         }
-        Some((module, name, args))
+        // A `generic proc` parameter is a call to whatever that instance was given
+        // [4.4]: "a procedure parameter is called like any procedure", and the procedure
+        // it is, is the argument. Every other callee is already the emitted name, since
+        // that is what the signature table was keyed by above.
+        match self.bound_procedure(call, &name) {
+            Some((m, n)) => Some((m, n, args)),
+            None => Some((module, name, args)),
+        }
+    }
+
+    /// The procedure a `generic proc` parameter stands for in the instance being
+    /// emitted, if this call names one [4.4].
+    fn bound_procedure(&self, call: &Call, name: &str) -> Option<(String, String)> {
+        if call.callee.module.is_some() {
+            return None;
+        }
+        let entry = self.low.types.instances.get(self.low.instance?)?;
+        match entry.bind.get(name)? {
+            crate::instance::Argument::Proc(module, name) => Some((module.clone(), name.clone())),
+            // A type or a constant parameter: not a callee, and the checker said so.
+            _ => None,
+        }
     }
 }
 
@@ -2755,14 +2942,16 @@ impl Body<'_, '_, '_> {
     fn exception_name(&self, q: &crate::ast::QIdent) -> (String, String) {
         let name = q.name.text.clone();
         if let Some(m) = &q.module {
-            return (m.text.clone(), name);
+            return (self.emitted_module(&m.text), name);
         }
         if self
             .low
             .declared_exceptions
-            .contains(&(self.module.clone(), name.clone()))
+            .contains(&(self.source.clone(), name.clone()))
         {
-            return (self.module.clone(), name);
+            // "Different arguments give different instances, with different types and
+            // exceptions" [4.4]: the exception belongs to the copy being emitted.
+            return (self.emitted_self(), name);
         }
         (String::new(), name)
     }

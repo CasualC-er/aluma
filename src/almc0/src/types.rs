@@ -28,6 +28,7 @@ use alm_core::span::Span;
 
 use crate::ast::{self, DeclKind};
 use crate::consts::{ConstValue, Consts, evaluate_expr};
+use crate::instance::{Argument, Instances};
 use crate::load::Loaded;
 
 /// An interned type.
@@ -129,6 +130,15 @@ pub struct Types {
     interned: BTreeMap<String, TypeId>,
     /// `module::name` of every declared type.
     declared: BTreeMap<(String, String), TypeId>,
+    /// The generic instances of the program [4.4]. An instance is a module of the
+    /// compiled program that no file declares, so its declared types live in `declared`
+    /// under the instance's own module name.
+    pub instances: Instances,
+    /// `(instance, a type of the generic module)` → the same type with that instance's
+    /// arguments put in. Memoized because a record's fields and an argument's own
+    /// instances walk the same types repeatedly, and because two walks that disagreed
+    /// would break name equivalence [3.5].
+    substituted: BTreeMap<(usize, TypeId), TypeId>,
 }
 
 impl Types {
@@ -148,6 +158,27 @@ impl Types {
         self.declared
             .get(&(module.to_owned(), name.to_owned()))
             .copied()
+    }
+
+    /// The module name an alias stands for, when the alias is a generic instance [4.4].
+    ///
+    /// "The visible names of the instance are written `Name::member`" and "the import
+    /// name is only a local name for it": `Name` is not a module of the program, so
+    /// every lookup through it has to be redirected to the instance's own module.
+    pub fn instance_module(&self, written_in: &str, alias: &str) -> Option<String> {
+        self.instances
+            .of_alias(written_in, alias)
+            .map(|n| self.instances.module_name(n))
+    }
+
+    /// This type with instance `n`'s arguments put in, if it was substituted.
+    ///
+    /// Lowering asks this of every type it reads out of the checker's facts while it is
+    /// emitting an instance: the generic module is checked once [4.4], so its facts name
+    /// the module's own types and its parameters, and only this map knows what those are
+    /// in the copy being emitted.
+    pub fn substituted(&self, instance: usize, id: TypeId) -> Option<TypeId> {
+        self.substituted.get(&(instance, id)).copied()
     }
 
     fn add(&mut self, kind: TypeKind) -> TypeId {
@@ -476,6 +507,71 @@ pub fn build(
         }
     }
 
+    // The instances next, before any body: a declared type may be an instance's
+    // (`type Names is Table::Table;`), so the instance's types need their ids first. The
+    // arguments are resolved here too, and need only ids themselves, which every declared
+    // type now has.
+    let mut inst = Instantiator {
+        consts,
+        options,
+        params: loaded
+            .modules
+            .iter()
+            .filter_map(|m| m.program.as_ref().map(|p| (m.name.clone(), p)))
+            .filter(|(_, p)| !p.generics.is_empty())
+            .map(|(name, p)| (name, p.generics.clone()))
+            .collect(),
+        declared_names: loaded
+            .modules
+            .iter()
+            .filter_map(|m| m.program.as_ref().map(|p| (m.name.clone(), p)))
+            .map(|(name, p)| {
+                let names = p
+                    .decls
+                    .iter()
+                    .filter_map(|d| match &d.kind {
+                        DeclKind::Type { name, .. } => Some(name.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (name, names)
+            })
+            .collect(),
+        declared_procs: loaded
+            .modules
+            .iter()
+            .filter_map(|m| m.program.as_ref().map(|p| (m.name.clone(), p)))
+            .map(|(name, p)| {
+                let procs = p
+                    .decls
+                    .iter()
+                    .filter_map(|d| match &d.kind {
+                        DeclKind::Proc { name, .. } => Some(name.text.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                (name, procs)
+            })
+            .collect(),
+        queue: Vec::new(),
+    };
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        for (alias, line, at) in instance_lines(program) {
+            // A generic module's own instance lines are interned here with its parameters
+            // standing for themselves; `remap_module` turns those into the real instances
+            // once the outer arguments are known [4.4].
+            let Some((args, bind)) =
+                inst.arguments(&mut types, &m.name, line, &BTreeMap::new(), diags)
+            else {
+                continue;
+            };
+            if let Some(n) = inst.discover(&mut types, &line.generic.text, args, bind, at, diags) {
+                types.instances.bind_alias(&m.name, alias, n);
+            }
+        }
+    }
+
     // Now build each declared type's body.
     for (module, name, id, ty) in &pending {
         let underlying = {
@@ -493,6 +589,56 @@ pub fn build(
             name: name.clone(),
             underlying,
         };
+    }
+
+    // With the generic modules' bodies built, each instance's copy of them can be made.
+    // Filling one can discover another -- a generic module that instantiates a second one
+    // with a type built from its own parameter -- so this drains rather than iterates.
+    while let Some(n) = inst.queue.pop() {
+        let Some(entry) = types.instances.get(n).cloned() else {
+            continue;
+        };
+        let names = inst
+            .declared_names
+            .get(&entry.generic)
+            .cloned()
+            .unwrap_or_default();
+        for name in names {
+            // Every declared type, not only the ones another type reaches: a procedure
+            // body may name any of them, and `Lookup` must find the instance's copy.
+            if let Some(id) = types.declared(&entry.generic, &name) {
+                let put = inst.substitute(&mut types, n, id, diags);
+                types
+                    .declared
+                    .insert((types.instances.module_name(n), name), put);
+            }
+        }
+        // And every other type the generic module's own declarations can mention: the
+        // types of its procedures' parameters and results, which are not declared types
+        // and so have no copy of their own, but which the signature table and lowering
+        // must be able to ask about. A type that cannot mention the module is left out,
+        // since substituting it is the identity.
+        for id in mentions(&types, &entry.generic) {
+            inst.substitute(&mut types, n, id, diags);
+        }
+        // And the generic module's own instance aliases, bound again under this
+        // instance's name. `Pairs is Pair(T)` inside a generic module names a different
+        // instance in every copy of it [4.4], and lowering resolves `Pairs::swap` by the
+        // name of the module it is emitting, not by the name of the file.
+        let aliases: Vec<(String, usize)> = types
+            .instances
+            .aliases_of(&entry.generic)
+            .into_iter()
+            .collect();
+        for (alias, k) in aliases {
+            let inner = types.instances.module_name(k);
+            let put = inst.remap_module(&mut types, n, &inner, &entry, diags);
+            if let Some(k2) = instance_number(&put) {
+                types
+                    .instances
+                    .bind_alias(&types.instances.module_name(n), &alias, k2);
+            }
+        }
     }
 
     // The bodies of procedures and shared values use types too, and building them
@@ -597,11 +743,17 @@ impl Lookup<'_> {
     }
 
     pub fn named(&mut self, q: &ast::QIdent) -> Option<TypeId> {
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        // An instance alias is not a module of the program [4.4]: `Numbers::Stack` is a
+        // type of the instance, not of the generic module, and the two differ in exactly
+        // the way that matters -- `Stack(int)` and `Stack(bool)` would otherwise be one
+        // type.
+        let redirected = self.types.instance_module(self.module, written);
+        let module = redirected.as_deref().unwrap_or(written);
         if let Some(id) = self.types.declared(module, &q.name.text) {
             return Some(id);
         }
@@ -790,11 +942,14 @@ impl Builder<'_, '_> {
 
     /// A named type, possibly qualified, possibly the library's.
     fn named(&mut self, q: &ast::QIdent) -> TypeId {
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        // See `Lookup::named`: an instance alias names the instance's module [4.4].
+        let redirected = self.types.instance_module(self.module, written);
+        let module = redirected.as_deref().unwrap_or(written);
         if let Some(id) = self.types.declared(module, &q.name.text) {
             return id;
         }
@@ -1108,6 +1263,488 @@ fn step(
     reaches_by_value(types, next, target, path)
 }
 
+/// The hard limit on how many instances one program may have.
+///
+/// [4.4] bounds the *nesting* of instantiations at 32, which `generic::depth` reports.
+/// That bound alone does not bound the count: a generic module that instantiates itself
+/// with a type built from its own parameter grows a new instance at every step, and the
+/// nesting chain is one module long. This is the backstop, so that a program which does
+/// that stops with a diagnostic rather than filling memory.
+const MAX_INSTANCES: usize = 4096;
+
+/// Every instance line of the program, in the order a reader meets them.
+///
+/// The top `import` line first, then the declarations in order, because an instance
+/// imported among the declarations "can name types, constants and procedures declared
+/// above it in the same file" [4.4] -- so the order the file is read in is the order the
+/// arguments resolve in.
+fn instance_lines(program: &ast::Program) -> Vec<(&str, &ast::Instance, Span)> {
+    let mut out = Vec::new();
+    for line in &program.imports {
+        for item in &line.items {
+            if let Some(i) = &item.instance {
+                out.push((item.name.text.as_str(), i, item.span));
+            }
+        }
+    }
+    for decl in &program.decls {
+        if let DeclKind::Instance(line) = &decl.kind {
+            for item in &line.items {
+                if let Some(i) = &item.instance {
+                    out.push((item.name.text.as_str(), i, item.span));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Makes the instances of the program and their types [4.4].
+struct Instantiator<'a> {
+    consts: &'a Consts,
+    options: &'a alm_core::options::Options,
+    /// The `generic` lines of every generic module.
+    params: BTreeMap<String, Vec<ast::GenericParam>>,
+    /// The declared type names of every module, so an instance can be given the same
+    /// ones under its own module name.
+    declared_names: BTreeMap<String, Vec<String>>,
+    /// The procedures every module declares, to decide where an unqualified `generic
+    /// proc` argument comes from: "a module that declares its own procedure of a library
+    /// name hides it" [4.1].
+    declared_procs: BTreeMap<String, std::collections::BTreeSet<String>>,
+    /// Instances whose types have not been filled in yet.
+    queue: Vec<usize>,
+}
+
+impl Instantiator<'_> {
+    /// Intern an instance and give its types their ids, queueing it to be filled in.
+    fn discover(
+        &mut self,
+        types: &mut Types,
+        generic: &str,
+        args: Vec<Argument>,
+        bind: BTreeMap<String, Argument>,
+        at: Span,
+        diags: &mut Diagnostics,
+    ) -> Option<usize> {
+        let before = types.instances.len();
+        let n = types.instances.intern(generic, args, bind, at);
+        if n + 1 == before {
+            // Already known, and already queued or filled.
+            return Some(n);
+        }
+        if types.instances.len() > MAX_INSTANCES {
+            diags.error(
+                at,
+                format!(
+                    "this program asks for more than {MAX_INSTANCES} generic instances, \
+                     which means a generic module instantiates itself with a type built \
+                     from its own parameter [4.4]"
+                ),
+            );
+            return None;
+        }
+        let module = types.instances.module_name(n);
+        // A placeholder per declared type, before any body is substituted: an instance's
+        // types refer to each other exactly as the generic module's do [4.3].
+        for name in self
+            .declared_names
+            .get(generic)
+            .cloned()
+            .unwrap_or_default()
+        {
+            let id = types.add(TypeKind::Error);
+            types.declared.insert((module.clone(), name), id);
+        }
+        self.queue.push(n);
+        Some(n)
+    }
+
+    /// The arguments of one instance line, in identity form.
+    ///
+    /// `outer` is the binding of the module that wrote the line, which is empty for an
+    /// ordinary module and holds the parameters of a generic module that instantiates
+    /// another one with its own parameters [4.4].
+    fn arguments(
+        &mut self,
+        types: &mut Types,
+        written_in: &str,
+        inst: &ast::Instance,
+        outer: &BTreeMap<String, Argument>,
+        diags: &mut Diagnostics,
+    ) -> Option<(Vec<Argument>, BTreeMap<String, Argument>)> {
+        let want = self.params.get(&inst.generic.text)?.clone();
+        let mut args = Vec::with_capacity(want.len());
+        let mut bind = BTreeMap::new();
+        for (i, param) in want.iter().enumerate() {
+            let given = inst.args.get(i);
+            let argument = match (param, given) {
+                (ast::GenericParam::Type { .. }, Some(ast::GenericArg::Type(t))) => {
+                    let id = {
+                        let mut builder = Builder {
+                            module: written_in,
+                            types,
+                            consts: self.consts,
+                            options: self.options,
+                            diags,
+                        };
+                        builder.build(t)
+                    };
+                    // A generic module giving its own parameter as an argument: the
+                    // argument is that parameter's *value* in the instance being built,
+                    // not the parameter itself [4.4].
+                    match types.kind(id).clone() {
+                        TypeKind::Parameter { ref name, .. } => match outer.get(name) {
+                            Some(a) => a.clone(),
+                            None => Argument::Type(id),
+                        },
+                        _ => Argument::Type(id),
+                    }
+                }
+                (ast::GenericParam::Const { .. }, Some(ast::GenericArg::Expr(e))) => {
+                    // Reported by `generic::check`, which has the signature table this
+                    // pass runs before; here a value that does not resolve is only an
+                    // argument that cannot be compared.
+                    let mut quiet = Diagnostics::new();
+                    match evaluate_expr(written_in, self.consts, e, &mut quiet) {
+                        Some(v) => Argument::Const(v),
+                        None => types.instances.unknown(),
+                    }
+                }
+                (ast::GenericParam::Proc { .. }, Some(given)) => {
+                    match procedure_argument(given) {
+                        Some((module, name)) => {
+                            // The home module as lowering will call it: an alias is the
+                            // instance's module, an unqualified name is this module's,
+                            // and a parameter of the writing module is whatever that
+                            // parameter is bound to here.
+                            let written = module.as_deref().unwrap_or(written_in);
+                            if module.is_none()
+                                && let Some(a) = outer.get(&name)
+                            {
+                                a.clone()
+                            } else {
+                                Argument::Proc(
+                                    self.home_of(types, written_in, written, &name),
+                                    name,
+                                )
+                            }
+                        }
+                        None => types.instances.unknown(),
+                    }
+                }
+                // A kind mismatch or a missing argument: both are resolution's errors
+                // [4.4], already reported there.
+                _ => types.instances.unknown(),
+            };
+            bind.insert(parameter_name(param).to_owned(), argument.clone());
+            args.push(argument);
+        }
+        Some((args, bind))
+    }
+
+    /// Which module a `generic proc` argument's procedure is declared in.
+    ///
+    /// The same scope order as a call's [4.1]: the writing module's own declaration
+    /// first, then the library, and an instance alias names the instance. Reading it as
+    /// the writing module whatever the name was is what made a `stringEqual` argument
+    /// come out as a procedure of the *importing* module, which no program defines.
+    fn home_of(&self, types: &Types, written_in: &str, written: &str, name: &str) -> String {
+        if let Some(instance) = types.instance_module(written_in, written) {
+            return instance;
+        }
+        if written != written_in {
+            return written.to_owned();
+        }
+        if self
+            .declared_procs
+            .get(written_in)
+            .is_some_and(|p| p.contains(name))
+        {
+            return written_in.to_owned();
+        }
+        let library = alm_core::library::MODULE;
+        if self
+            .declared_procs
+            .get(library)
+            .is_some_and(|p| p.contains(name))
+            || alm_core::library::in_runtime(name).is_some()
+            || crate::library::lookup(name)
+                .is_some_and(|l| l.kind == crate::library::LibraryKind::Procedure)
+        {
+            return library.to_owned();
+        }
+        written_in.to_owned()
+    }
+
+    /// `id` with instance `n`'s arguments put in.
+    fn substitute(
+        &mut self,
+        types: &mut Types,
+        n: usize,
+        id: TypeId,
+        diags: &mut Diagnostics,
+    ) -> TypeId {
+        if let Some(got) = types.substituted.get(&(n, id)) {
+            return *got;
+        }
+        let Some(entry) = types.instances.get(n).cloned() else {
+            return id;
+        };
+        // Claim the slot before walking, so a type that reaches itself through `ref`
+        // does not recur forever [4]. It is replaced below with the real answer; a `ref`
+        // back to this type reads the placeholder's id, which is the right id, because
+        // that is the id this walk is computing.
+        let placeholder = match types.kind(id).clone() {
+            // Only a type of the generic module itself has a copy waiting under the
+            // instance's name. A type of another instance is remapped, not copied, and
+            // taking a same-named placeholder for it would be the wrong id.
+            TypeKind::Named {
+                ref module,
+                ref name,
+                ..
+            } if *module == entry.generic => types
+                .declared(&types.instances.module_name(n), name)
+                .unwrap_or(id),
+            _ => id,
+        };
+        types.substituted.insert((n, id), placeholder);
+        let out = match types.kind(id).clone() {
+            TypeKind::Parameter { module, name } if module == entry.generic => {
+                match entry.bind.get(&name) {
+                    Some(Argument::Type(t)) => *t,
+                    // A constant or a procedure given where a type parameter is
+                    // declared, or an argument already reported: resolution said so.
+                    _ => types.add(TypeKind::Error),
+                }
+            }
+            TypeKind::Named {
+                module,
+                name,
+                underlying,
+            } => {
+                let home = self.remap_module(types, n, &module, &entry, diags);
+                let u = self.substitute(types, n, underlying, diags);
+                match types.declared(&home, &name) {
+                    Some(target) => {
+                        // The instance's own copy of a type of the generic module: fill
+                        // its body in, since this walk is what fills it.
+                        if home != module {
+                            types.kinds[target.0 as usize] = TypeKind::Named {
+                                module: home,
+                                name,
+                                underlying: u,
+                            };
+                        }
+                        target
+                    }
+                    None => id,
+                }
+            }
+            TypeKind::Record { module, fields } => {
+                let home = self.remap_module(types, n, &module, &entry, diags);
+                let mut built = Vec::with_capacity(fields.len());
+                for f in fields {
+                    let ty = self.substitute(types, n, f.ty, diags);
+                    built.push(Field { ty, ..f });
+                }
+                // Never interned: every `record` declaration is its own type [3.5], and
+                // an instance's record is its own again -- "different arguments give
+                // different instances, with different types" [4.4].
+                types.add(TypeKind::Record {
+                    module: home,
+                    fields: built,
+                })
+            }
+            TypeKind::Array { length, element } => {
+                let e = self.substitute(types, n, element, diags);
+                types.intern(
+                    format!("array[{length}]of{}", e.0),
+                    TypeKind::Array { length, element: e },
+                )
+            }
+            TypeKind::Ref(t) => self.wrap(types, n, t, "ref", TypeKind::Ref, diags),
+            TypeKind::Tap(t) => self.wrap(types, n, t, "tap", TypeKind::Tap, diags),
+            TypeKind::RefArray(t) => {
+                self.wrap(types, n, t, "refarrayof", TypeKind::RefArray, diags)
+            }
+            TypeKind::TapArray(t) => {
+                self.wrap(types, n, t, "taparrayof", TypeKind::TapArray, diags)
+            }
+            TypeKind::Inbox(t) => self.wrap(types, n, t, "inboxof", TypeKind::Inbox, diags),
+            TypeKind::Mailbox(t) => self.wrap(types, n, t, "mailboxof", TypeKind::Mailbox, diags),
+            TypeKind::Reply(t) => self.wrap(types, n, t, "replyof", TypeKind::Reply, diags),
+            TypeKind::View(t) => self.wrap(types, n, t, "viewof", TypeKind::View, diags),
+            TypeKind::Publisher(t) => {
+                self.wrap(types, n, t, "publisherof", TypeKind::Publisher, diags)
+            }
+            TypeKind::Task(Some(t)) => {
+                let i = self.substitute(types, n, t, diags);
+                types.intern(format!("taskof{}", i.0), TypeKind::Task(Some(i)))
+            }
+            // Nothing a parameter can hide in.
+            _ => id,
+        };
+        types.substituted.insert((n, id), out);
+        out
+    }
+
+    fn wrap(
+        &mut self,
+        types: &mut Types,
+        n: usize,
+        inner: TypeId,
+        label: &str,
+        make: fn(TypeId) -> TypeKind,
+        diags: &mut Diagnostics,
+    ) -> TypeId {
+        let i = self.substitute(types, n, inner, diags);
+        // `label` is the whole key but the inner id: `ref`, `tap`, `refarrayof`,
+        // `inboxof` and so on, spelled as `Builder` writes them, because two spellings of
+        // one type must be one id [3.5].
+        types.intern(format!("{label}{}", i.0), make(i))
+    }
+
+    /// Which module a type belongs to, once instance `n`'s arguments are put in.
+    ///
+    /// Three cases. A type of the generic module itself becomes the instance's own. A
+    /// type of *another* instance -- which is what a generic module that instantiates
+    /// one with its own parameters produces -- becomes the type of the instance those
+    /// arguments really name, which may be a new one. Anything else is a plain module,
+    /// where no parameter can appear.
+    fn remap_module(
+        &mut self,
+        types: &mut Types,
+        n: usize,
+        module: &str,
+        entry: &crate::instance::Entry,
+        diags: &mut Diagnostics,
+    ) -> String {
+        if module == entry.generic {
+            return types.instances.module_name(n);
+        }
+        let Some(k) = instance_number(module) else {
+            return module.to_owned();
+        };
+        let Some(inner) = types.instances.get(k).cloned() else {
+            return module.to_owned();
+        };
+        let mut args = Vec::with_capacity(inner.args.len());
+        let mut bind = BTreeMap::new();
+        for (name, a) in inner.bind.iter() {
+            let put = match a {
+                Argument::Type(t) => {
+                    let s = self.substitute(types, n, *t, diags);
+                    Argument::Type(s)
+                }
+                other => other.clone(),
+            };
+            bind.insert(name.clone(), put);
+        }
+        for a in &inner.args {
+            args.push(match a {
+                Argument::Type(t) => {
+                    let s = self.substitute(types, n, *t, diags);
+                    Argument::Type(s)
+                }
+                other => other.clone(),
+            });
+        }
+        if args == inner.args {
+            return module.to_owned();
+        }
+        match self.discover(types, &inner.generic, args, bind, inner.at, diags) {
+            Some(k2) => types.instances.module_name(k2),
+            None => module.to_owned(),
+        }
+    }
+}
+
+/// Every type that mentions a generic module: its parameters, its declared types, its
+/// records, and everything built from those.
+///
+/// Substituting a type outside this set is the identity, so the set is what an instance
+/// has to be given a copy of. Computed as a fixpoint because `ref array of Entry` mentions
+/// the module only through two layers.
+fn mentions(types: &Types, generic: &str) -> Vec<TypeId> {
+    let mut hit = vec![false; types.kinds.len()];
+    loop {
+        let mut grew = false;
+        for (i, kind) in types.kinds.iter().enumerate() {
+            if hit[i] {
+                continue;
+            }
+            let found = match kind {
+                TypeKind::Parameter { module, .. } | TypeKind::Record { module, .. } => {
+                    module == generic
+                }
+                TypeKind::Named {
+                    module, underlying, ..
+                } => module == generic || hit[underlying.0 as usize],
+                TypeKind::Array { element, .. } => hit[element.0 as usize],
+                TypeKind::Ref(t)
+                | TypeKind::RefArray(t)
+                | TypeKind::Tap(t)
+                | TypeKind::TapArray(t)
+                | TypeKind::Inbox(t)
+                | TypeKind::Mailbox(t)
+                | TypeKind::Reply(t)
+                | TypeKind::View(t)
+                | TypeKind::Publisher(t)
+                | TypeKind::Task(Some(t)) => hit[t.0 as usize],
+                _ => false,
+            };
+            if found {
+                hit[i] = true;
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    hit.iter()
+        .enumerate()
+        .filter(|(_, h)| **h)
+        .map(|(i, _)| TypeId(i as u32))
+        .collect()
+}
+
+/// The instance number a module name carries, for a name this compiler made.
+fn instance_number(module: &str) -> Option<usize> {
+    module.rsplit_once('$').and_then(|(_, n)| n.parse().ok())
+}
+
+fn parameter_name(param: &ast::GenericParam) -> &str {
+    match param {
+        ast::GenericParam::Type { name, .. }
+        | ast::GenericParam::Const { name, .. }
+        | ast::GenericParam::Proc { name, .. } => &name.text,
+    }
+}
+
+/// The name a `generic proc` argument gives, as `(module, name)`.
+fn procedure_argument(given: &ast::GenericArg) -> Option<(Option<String>, String)> {
+    // A bare name parses as either, since "`Count` could be a type name or a constant"
+    // and so could a procedure's [10].
+    match given {
+        ast::GenericArg::Type(t) => match &t.kind {
+            ast::TypeKind::Named(q) => Some((
+                q.module.as_ref().map(|m| m.text.clone()),
+                q.name.text.clone(),
+            )),
+            _ => None,
+        },
+        ast::GenericArg::Expr(e) => match &e.kind {
+            ast::ExprKind::Designator(d) if d.selectors.is_empty() => Some((
+                d.base.module.as_ref().map(|m| m.text.clone()),
+                d.base.name.text.clone(),
+            )),
+            _ => None,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1141,6 +1778,127 @@ mod tests {
         let rendered = diags.items().iter().map(|d| d.render(&sources)).collect();
         let _ = std::fs::remove_dir_all(&dir);
         (types, rendered)
+    }
+
+    /// Build the type graph of a program with a generic module beside it.
+    fn graph_with(main: &str, module: &str, generic: &str) -> Types {
+        let dir = std::env::temp_dir().join(format!(
+            "almc0-generic-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("a writable temporary directory");
+        std::fs::write(dir.join("Main.alm"), main).expect("writable");
+        std::fs::write(dir.join(format!("{module}.alm")), generic).expect("writable");
+        let mut sources = SourceMap::new();
+        let mut diags = Diagnostics::new();
+        let search = [dir.to_string_lossy().into_owned()];
+        let loaded = crate::load::load(
+            &dir.join("Main.alm"),
+            &search,
+            None,
+            &mut sources,
+            &mut diags,
+        );
+        assert!(
+            !diags.has_errors(),
+            "the test source must parse: {:?}",
+            diags
+                .items()
+                .iter()
+                .map(|d| d.render(&sources))
+                .collect::<Vec<_>>()
+        );
+        let consts = crate::consts::evaluate(&loaded, &mut diags);
+        let options = alm_core::options::Options::default();
+        let types = build(&loaded, &consts, &options, &mut diags);
+        let errs: Vec<String> = diags.items().iter().map(|d| d.render(&sources)).collect();
+        assert!(errs.is_empty(), "unexpected diagnostics: {errs:#?}");
+        let _ = std::fs::remove_dir_all(&dir);
+        types
+    }
+
+    const CELL: &str = "generic type T;\n\
+                        type Cell is record value: T; end;\n\
+                        proc put(c: Cell, x: T)\n\
+                        begin\n\
+                        c.value := x;\n\
+                        end;\n";
+
+    #[test]
+    fn two_names_for_the_same_arguments_are_one_instance() {
+        // [4.4]: "The same generic module with the same arguments is one instance,
+        // wherever it is imported ... The import name is only a local name for it."
+        let t = graph_with(
+            "import A is Holder(int), B is Holder(int);\n\
+             proc start()\n\
+             var x: A::Cell;\n\
+             var y: B::Cell;\n\
+             begin\n\
+             end;\n",
+            "Holder",
+            CELL,
+        );
+        assert_eq!(t.instances.len(), 1, "{:?}", t.instances);
+        let a = t.declared("Holder$0", "Cell").expect("the instance's type");
+        assert_eq!(t.instance_module("Main", "A").as_deref(), Some("Holder$0"));
+        assert_eq!(t.instance_module("Main", "B").as_deref(), Some("Holder$0"));
+        // And it is not the generic module's own type: that one still holds `T`.
+        let generic = t.declared("Holder", "Cell").expect("the generic's type");
+        assert_ne!(a, generic);
+    }
+
+    #[test]
+    fn different_arguments_are_different_instances_with_different_types() {
+        // [4.4]: "Different arguments give different instances, with different types and
+        // exceptions."
+        let t = graph_with(
+            "import A is Holder(int), B is Holder(bool);\n\
+             proc start()\n\
+             var x: A::Cell;\n\
+             var y: B::Cell;\n\
+             begin\n\
+             end;\n",
+            "Holder",
+            CELL,
+        );
+        assert_eq!(t.instances.len(), 2, "{:?}", t.instances);
+        let a = t
+            .declared("Holder$0", "Cell")
+            .expect("the first instance's");
+        let b = t
+            .declared("Holder$1", "Cell")
+            .expect("the second instance's");
+        assert_ne!(a, b);
+        // The argument reached the field, which is the whole point of substituting.
+        let field = |id: TypeId| match t.kind(t.underlying(id)) {
+            TypeKind::Record { fields, .. } => fields[0].ty,
+            other => panic!("not a record: {other:?}"),
+        };
+        assert_eq!(t.kind(field(a)), &TypeKind::Int);
+        assert_eq!(t.kind(field(b)), &TypeKind::Bool);
+    }
+
+    #[test]
+    fn a_procedures_parameter_type_is_substituted_too() {
+        // The signature table and lowering both read these, and they are not declared
+        // types, so they have no copy of their own: `substituted` is what answers for
+        // them [4.4].
+        let t = graph_with(
+            "import A is Holder(int);\n\
+             proc start()\n\
+             var x: A::Cell;\n\
+             begin\n\
+             end;\n",
+            "Holder",
+            CELL,
+        );
+        let parameter = t.declared("Holder", "T").expect("the type parameter");
+        assert_eq!(
+            t.substituted(0, parameter).map(|id| t.kind(id)),
+            Some(&TypeKind::Int)
+        );
     }
 
     fn clean(source: &str) -> Types {

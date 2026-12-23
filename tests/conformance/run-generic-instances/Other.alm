@@ -1,0 +1,15 @@
+# The *same* instance as the main module's `Ints`, under a different local name: "the
+# same generic module with the same arguments is one instance, wherever it is imported.
+# The import name is only a local name for it" [4.4].
+
+import Numbers is Box(int);
+
+proc fill(b: Numbers::Box)
+begin
+  Numbers::push(b, 7);
+end;
+
+proc drain(b: Numbers::Box): int
+begin
+  return Numbers::pop(b);
+end;

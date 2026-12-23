@@ -1,0 +1,9 @@
+# name: generic instances: one per argument list, shared across importers, with their own
+# types and exceptions [4.4]
+# source: documentation/language_reference.md:4.4
+mode = run
+main = GenericInstances.alm
+# 7 drained + 38 + 4 + 1 for the `bool` + 1 for the right handler, and both boxes empty.
+exit = 51
+
+[stdout]

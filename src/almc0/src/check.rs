@@ -1266,11 +1266,13 @@ impl Checker<'_, '_> {
         {
             return Typed::Known(*id);
         }
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        let home = self.symbol_home(written);
+        let module = home.as_str();
         if let Some(names) = self.symbols.modules.get(module)
             && let Some(symbol) = names.by_name.get(&q.name.text)
         {
@@ -1298,7 +1300,10 @@ impl Checker<'_, '_> {
                 // signature table. What cannot be *done* with it — assignment — is
                 // `is_variable`'s business, not this one's.
                 SymbolKind::Share => {
-                    return match self.sigs.share(module, &q.name.text) {
+                    // The *instance's* share, not the generic module's: "shared values
+                    // ... exist once per instance" [4.4], and only the instance's entry
+                    // has the arguments put in.
+                    return match self.sigs.share(&self.sig_home(Some(written)), &q.name.text) {
                         Some(Some(id)) => Typed::Known(id),
                         // Declared, but its type did not resolve: already reported.
                         Some(None) | None => Typed::Unknown,
@@ -1455,10 +1460,7 @@ impl Checker<'_, '_> {
         {
             return Some(*has_result);
         }
-        let module = match &call.callee.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(call.callee.module.as_ref().map(|m| m.text.as_str()));
         self.sigs
             .get(&module, &call.callee.name.text)
             .map(|s| s.has_result)
@@ -1471,6 +1473,33 @@ impl Checker<'_, '_> {
         self.types
             .interned_ref_array_of_char()
             .map_or(Typed::Unknown, Typed::Known)
+    }
+
+    /// The module a qualified name means in the **signature** table.
+    ///
+    /// An instance alias is not a module of the program [4.4]: `Numbers::push` is a
+    /// procedure of the instance, and the instance's procedures "exist once per
+    /// instance" with the arguments put in, so the table holds them under the instance's
+    /// own module name and not the generic module's.
+    fn sig_home(&self, written: Option<&str>) -> String {
+        let written = written.unwrap_or(self.module);
+        self.types
+            .instance_module(self.module, written)
+            .unwrap_or_else(|| written.to_owned())
+    }
+
+    /// The module a qualified name means in the **symbol** table.
+    ///
+    /// The other direction: the symbol table is built from source, and an instance has no
+    /// source of its own, so a name into an instance is looked up in the generic module
+    /// that declares it. Which of the two a lookup wants is the difference between asking
+    /// *whether* a name exists and asking what its type is.
+    fn symbol_home(&self, written: &str) -> String {
+        self.symbols
+            .modules
+            .get(self.module)
+            .and_then(|m| m.instances.get(written))
+            .map_or_else(|| written.to_owned(), |(generic, _)| generic.clone())
     }
 
     /// How a callee is written, for a diagnostic.
@@ -1510,10 +1539,7 @@ impl Checker<'_, '_> {
                 Typed::Unknown
             });
         }
-        let module = match &call.callee.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(call.callee.module.as_ref().map(|m| m.text.as_str()));
         let sig = self.sigs.get(&module, &call.callee.name.text)?.clone();
         self.check_args(call, &sig.params, Some(sig.span));
         Some(if sig.has_result {
@@ -1666,10 +1692,7 @@ impl Checker<'_, '_> {
             }
             return;
         }
-        let module = match &d.base.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(d.base.module.as_ref().map(|m| m.text.as_str()));
         let Some(sig) = self.sigs.get(&module, &d.base.name.text).cloned() else {
             // Not a procedure at all. If it is a variable, the type error below says so;
             // if it is nothing, resolution has already reported it.
@@ -1969,10 +1992,7 @@ impl Checker<'_, '_> {
             );
             return Typed::Unknown;
         };
-        let module = match &d.base.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(d.base.module.as_ref().map(|m| m.text.as_str()));
         let Some(sig) = self.sigs.get(&module, &d.base.name.text).cloned() else {
             self.diags.error(
                 call.args[0].span,
@@ -2372,11 +2392,13 @@ impl Checker<'_, '_> {
         if q.module.is_none() && self.locals.contains_key(&q.name.text) {
             return true;
         }
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        let home = self.symbol_home(written);
+        let module = home.as_str();
         self.symbols
             .modules
             .get(module)
@@ -2391,11 +2413,13 @@ impl Checker<'_, '_> {
         if q.module.is_none() && self.locals.contains_key(&q.name.text) {
             return None;
         }
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        let home = self.symbol_home(written);
+        let module = home.as_str();
         let Some(symbol) = self
             .symbols
             .modules

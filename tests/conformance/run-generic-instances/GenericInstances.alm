@@ -1,0 +1,34 @@
+import Other, Ints is Box(int), Flags is Box(bool);
+
+proc start(): int
+  var a: Ints::Box;
+  var b: Flags::Box;
+  var total: int;
+begin
+  # Built here, filled in another module, drained here: one instance, three names.
+  Other::fill(a);
+  total := Other::drain(a);
+
+  Ints::push(a, 4);
+  Ints::push(a, 38);
+  total := total + Ints::pop(a) + Ints::pop(a);
+
+  # A different argument is a different instance, with its own types [4.4].
+  Flags::push(b, true);
+  if Flags::pop(b) then
+    total := total + 1;
+  end;
+
+  # "Different arguments give different instances, with ... different exceptions": the
+  # handler names `Ints`'s, and `Flags`'s empty box must not be caught by it.
+  try
+    void Flags::pop(b);
+  catch Ints::Empty do
+    writeLine("wrong instance");
+  catch Flags::Empty do
+    total := total + 1;
+  end;
+
+  # And the generic module's own count, once per instance.
+  return total + Ints::count(a) + Flags::count(b);
+end;

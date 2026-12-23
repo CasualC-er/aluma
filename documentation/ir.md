@@ -154,8 +154,13 @@ free.
 | `nil d` | set a reference or tap place to `nil` |
 | `release p` | release the object `p` owns, depth first in field and index order, and leave `p` `nil`; 1 step per object [8.4] |
 
-`move` and `release` are separate because overwriting a non-`nil` owner does both, in
-that order — release the old object, then move — and the step charges differ.
+`move` and `release` are separate because overwriting a non-`nil` owner does both, and the
+step charges differ. The order is A-013's: where the source is a computed place — the end of
+a `field` or `elem` chain, so it can lie inside the object about to be released — a `move`
+into an owning temporary comes *first*, then the `release`, then the `move` into the target.
+Where the source is a frame slot no temporary is emitted, because no object owns a frame and
+the release cannot reach it. Lowering that releases first and then moves out of a field
+frees the chain it is walking.
 
 **`release` empties the place, so it is idempotent.** Releasing `nil` is a no-op, and a
 place that has been released holds `nil`, so releasing it again costs nothing and frees

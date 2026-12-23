@@ -166,11 +166,27 @@ fn the_statement_condition_and_entry_charges_match_the_source() {
             &mut sources,
             &mut diags,
         );
+        // A generic module is emitted once per instance and not at all as itself [4.4],
+        // so its statements are owed once per copy. The type graph is what knows how many
+        // there are, and counting the source once was wrong in both directions: too few
+        // charges for two instances, and too many for a generic module nobody imports.
+        let consts = almc0::consts::evaluate(&loaded, &mut diags);
+        let types = almc0::types::build(&loaded, &consts, &Options::default(), &mut diags);
         let mut expected = Expected::default();
         for m in &loaded.modules {
-            if let Some(program) = &m.program {
-                count_program(program, &mut expected);
-            }
+            let Some(program) = &m.program else { continue };
+            let copies = if program.generics.is_empty() {
+                1
+            } else {
+                (0..types.instances.len())
+                    .filter(|n| types.instances.get(*n).is_some_and(|e| e.generic == m.name))
+                    .count()
+            };
+            let mut one = Expected::default();
+            count_program(program, &mut one);
+            expected.statements += one.statements * copies;
+            expected.conditions += one.conditions * copies;
+            expected.procedures += one.procedures * copies;
         }
 
         let found = count_charges(&ir);

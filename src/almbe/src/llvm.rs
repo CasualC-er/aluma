@@ -106,7 +106,7 @@ impl Emitter<'_> {
         // design, because exceptions are status-and-branch (ADR-006). Nothing is
         // `readnone` or `willreturn` — every one of them reads or writes the task block,
         // and `alm_yield` parks, so `willreturn` would be false (abi §8).
-        for (sym, sig) in [
+        let runtime = [
             (abi::sym::TASK, "ptr @alm_task()"),
             (abi::sym::ENTER, "i32 @alm_enter(ptr)"),
             (abi::sym::LEAVE, "void @alm_leave(ptr)"),
@@ -114,6 +114,10 @@ impl Emitter<'_> {
             (abi::sym::YIELD, "void @alm_yield()"),
             (abi::sym::NEW, "ptr @alm_new(ptr, i64)"),
             (abi::sym::RELEASE, "i64 @alm_release(ptr, ptr)"),
+            (
+                abi::sym::RELEASE_INLINE,
+                "i64 @alm_release_inline(ptr, ptr)",
+            ),
             (abi::sym::RAISE, "void @alm_raise(i32, ptr, ptr)"),
             (abi::sym::REPORT, "void @alm_report()"),
             (abi::sym::TAP, "i64 @alm_tap(ptr)"),
@@ -134,8 +138,14 @@ impl Emitter<'_> {
             ),
             (abi::sym::DEC_FITS, "i32 @alm_dec_fits(ptr, i64, i64)"),
             (abi::sym::DEC_SCALE, "i64 @alm_dec_scale(ptr)"),
-        ] {
-            debug_assert!(abi::sym::ALL.contains(&sym));
+        ];
+        // Both directions. The first says nothing is declared that the ABI does not list;
+        // the second, that nothing the ABI lists goes undeclared -- which is the one that
+        // matters, because a missing declaration is not an error here but an undefined
+        // value thousands of lines later, in whichever program first calls it.
+        debug_assert!(runtime.iter().all(|(s, _)| abi::sym::ALL.contains(s)));
+        debug_assert_eq!(runtime.len(), abi::sym::ALL.len());
+        for (_, sig) in runtime {
             self.m.global(format!("declare {sig} nounwind"));
         }
         self.m.global("");
@@ -1049,7 +1059,8 @@ impl Function<'_, '_, '_> {
                 // otherwise free the moved-from slot as well.
                 let (v, ty) = self.load(*src)?;
                 self.store(*dst, &ty, &v.to_string())?;
-                self.store(*src, &ty, "null")
+                let empty = Self::zero_of(&ty);
+                self.store(*src, &ty, empty)
             }
             Instr::Taken { dst, src } => {
                 // Not a copy where the source is a `ref`: a tap is
@@ -1105,7 +1116,7 @@ impl Function<'_, '_, '_> {
             }
             Instr::Nil { dst } => {
                 let ty = self.place_ty(*dst)?;
-                let zero = if ty == "ptr" { "null" } else { "0" };
+                let zero = Self::zero_of(&ty);
                 self.store(*dst, &ty, zero)
             }
 
@@ -2020,6 +2031,23 @@ impl Function<'_, '_, '_> {
     /// Charged one step [8.4], which is the difference the step table prices between a
     /// `tap` and a `ref`.
     ///
+    /// The zero of an LLVM type, as a constant to store.
+    ///
+    /// Three forms, because LLVM will not take one for another: `null` for a pointer, `0` for
+    /// an integer, and `zeroinitializer` for everything built out of them. A reference whose
+    /// place is more than one word -- a `ref array of T`, which carries a length beside the
+    /// payload -- is the third, and emptying one with `null` was not valid IR at all. [3.3]
+    /// makes these one rule ("aggregates zero in every part"), and so does `zeroinitializer`.
+    fn zero_of(ty: &str) -> &'static str {
+        if ty == "ptr" {
+            "null"
+        } else if ty.starts_with('i') {
+            "0"
+        } else {
+            "zeroinitializer"
+        }
+    }
+
     /// A `nil` tap dereferences to null and raises nothing — that is `NilReference`,
     /// which the caller checks next. Only a *stale* tap raises here, and the two are told
     /// apart by whether the tap word itself was 0.
@@ -2246,8 +2274,13 @@ impl Function<'_, '_, '_> {
         if let Some(Place::Slot(i)) = moved_out
             && self.proc.slots[i as usize].owns
         {
+            // Zeroed at its own width: a record slot emptied with a pointer-wide `null`
+            // would clear its first field and leave the rest naming objects the caller now
+            // owns -- two owners for one object, which [7.6] does not allow.
+            let ty = self.place_ty(Place::Slot(i))?;
+            let zero = Self::zero_of(&ty);
             let word = self.slot_word(i);
-            self.e.m.line(format!("store ptr null, ptr {word}"));
+            self.e.m.line(format!("store {ty} {zero}, ptr {word}"));
         }
         // The `fixed` slots are here too, for the reason the slot map gives: the frame
         // owns a decimal's storage even though a decimal is a value (abi §11.1).
@@ -2264,13 +2297,35 @@ impl Function<'_, '_, '_> {
             let ty = self.proc.slots[i as usize].ty;
             let descriptor = self.e.descriptor_of(ty)?;
             let word = self.slot_word(i);
+            // A slot whose type is a record or a fixed-length array *is* the aggregate:
+            // the frame holds the storage, with no object header in front of it, so what
+            // it gives back is what the aggregate's fields own and not the storage
+            // (abi §7). Releasing one as if it were a reference read the words before the
+            // slot as an object prefix, and followed a length and a handle made of
+            // whatever was there.
+            let inline = matches!(
+                self.e
+                    .program
+                    .types
+                    .get(self.e.program.types.underlying(ty)),
+                IrType::Record { .. } | IrType::Array { .. }
+            );
+            let entry = if inline {
+                abi::sym::RELEASE_INLINE
+            } else {
+                abi::sym::RELEASE
+            };
             let freed = self.e.m.reg();
             self.e.m.line(format!(
-                "{freed} = call i64 @{}(ptr {word}, ptr {descriptor})",
-                abi::sym::RELEASE
+                "{freed} = call i64 @{entry}(ptr {word}, ptr {descriptor})"
             ));
             self.charge(&freed.to_string(), steps::Event::Release)?;
-            self.e.m.line(format!("store ptr null, ptr {word}"));
+            if !inline {
+                // Emptied so that a second pass over the same exit finds `nil`; an inline
+                // aggregate's own fields were emptied by the walk, and storing `null` over
+                // the whole record would be a store of the wrong width.
+                self.e.m.line(format!("store ptr null, ptr {word}"));
+            }
         }
         Ok(())
     }

@@ -153,8 +153,127 @@ pub fn collect(loaded: &Loaded, types: &Types, consts: &crate::consts::Consts) -
             );
         }
     }
+    generic_parameters(&mut out, loaded, types, consts);
+    instances(&mut out, types);
     in_runtime(&mut out, types, loaded);
     out
+}
+
+/// The `generic proc` lines of every generic module [4.4].
+///
+/// "A procedure parameter is called like any procedure and can be passed to other
+/// procedures", so inside the module it is a name with a signature, and the one table
+/// that answers "what does this call take?" is this one. Registering it here is also what
+/// makes the call *checked*: before this a call to one resolved to no signature at all
+/// and every argument went unchecked.
+fn generic_parameters(
+    out: &mut Signatures,
+    loaded: &Loaded,
+    types: &Types,
+    consts: &crate::consts::Consts,
+) {
+    for m in &loaded.modules {
+        let Some(program) = &m.program else { continue };
+        let mut lookup = Lookup {
+            module: &m.name,
+            types,
+            consts,
+        };
+        for param in &program.generics {
+            let crate::ast::GenericParam::Proc {
+                name,
+                params,
+                result,
+                span,
+            } = param
+            else {
+                continue;
+            };
+            out.by_name.insert(
+                (m.name.clone(), name.text.clone()),
+                Sig {
+                    params: params
+                        .iter()
+                        .map(|p| match &p.ty {
+                            ParamType::Value(t) => Param::Value(lookup.resolve(t)),
+                            ParamType::Proc {
+                                params: inner,
+                                result,
+                                ..
+                            } => Param::Proc {
+                                params: inner.iter().map(|t| lookup.resolve(t)).collect(),
+                                result: result.as_ref().and_then(|t| lookup.resolve(t)),
+                                has_result: result.is_some(),
+                            },
+                        })
+                        .collect(),
+                    result: result.as_ref().and_then(|t| lookup.resolve(t)),
+                    has_result: result.is_some(),
+                    span: *span,
+                    names: params.iter().map(|p| p.name.text.clone()).collect(),
+                },
+            );
+        }
+    }
+}
+
+/// A `share`'s table entry: `((module, name), (declared type, where))`.
+type ShareEntry = ((String, String), (Option<TypeId>, Span));
+
+/// One copy of a generic module's signatures per instance, with the arguments put in.
+///
+/// "The types, exceptions, shared values and procedures of an instance exist once per
+/// instance" [4.4]: `Numbers::push` and `Letters::push` are two procedures, and they take
+/// different types. The generic module is checked once with its parameters opaque, so the
+/// table it builds is the pattern these are stamped from.
+fn instances(out: &mut Signatures, types: &Types) {
+    let mut put: Vec<((String, String), Sig)> = Vec::new();
+    let mut shares: Vec<ShareEntry> = Vec::new();
+    for n in 0..types.instances.len() {
+        let Some(entry) = types.instances.get(n) else {
+            continue;
+        };
+        let module = types.instances.module_name(n);
+        let subst = |id: Option<TypeId>| id.map(|t| types.substituted(n, t).unwrap_or(t));
+        for ((home, name), sig) in out.by_name.iter() {
+            if *home != entry.generic {
+                continue;
+            }
+            put.push((
+                (module.clone(), name.clone()),
+                Sig {
+                    params: sig
+                        .params
+                        .iter()
+                        .map(|p| match p {
+                            Param::Value(t) => Param::Value(subst(*t)),
+                            Param::Proc {
+                                params,
+                                result,
+                                has_result,
+                            } => Param::Proc {
+                                params: params.iter().map(|t| subst(*t)).collect(),
+                                result: subst(*result),
+                                has_result: *has_result,
+                            },
+                        })
+                        .collect(),
+                    result: subst(sig.result),
+                    has_result: sig.has_result,
+                    span: sig.span,
+                    names: sig.names.clone(),
+                },
+            ));
+        }
+        for ((home, name), (ty, at)) in out.shares.iter() {
+            if *home != entry.generic {
+                continue;
+            }
+            shares.push(((module.clone(), name.clone()), (subst(*ty), *at)));
+        }
+    }
+    out.by_name.extend(put);
+    out.shares.extend(shares);
 }
 
 /// The signatures of the `std` procedures `almrt` implements (`abi.md` §12).

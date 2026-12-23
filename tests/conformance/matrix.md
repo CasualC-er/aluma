@@ -218,7 +218,13 @@ enumerate those, and rows are added here as each is implemented.
 | a constant argument fits its declared type; a procedure argument matches the declared signature with the type parameters replaced [4.4] | `tests/conformance/check-generic-instances` | tested |
 | an opaque `T` refuses `=`, ordering, arithmetic, `nil`, indexing and field selection, transitively [4.4] | `check.rs::an_opaque_type_parameter_refuses_every_operation_four_four_names` | tested |
 | instantiations nest at most 32 deep, and the error names the chain [4.4] | `check.rs::instantiations_nest_at_most_thirty_two_deep` | tested |
-| one instance per (generic module, arguments), wherever imported [4.4] | `almc0::generic::Instances` — interned, but observable only once Phase 3 lowers one copy per instance | todo |
+| one instance per (generic module, arguments), wherever imported [4.4] | `tests/conformance/run-generic-instances`, `types.rs::two_names_for_the_same_arguments_are_one_instance` | tested |
+| different arguments give different instances, with different types and exceptions [4.4] | `tests/conformance/run-generic-instances`, `types.rs::different_arguments_are_different_instances_with_different_types` | tested |
+| the types, exceptions, shared values and procedures of an instance exist once per instance [4.4] | `tests/conformance/run-generic-instances` (two `Box$n` modules, each with its own `Empty`), `tests/golden/conformance__run-generic-instances.ir` | tested |
+| a type parameter reaching a procedure's parameters and result is substituted per instance [4.4] | `types.rs::a_procedures_parameter_type_is_substituted_too`, `tests/golden/conformance__run-generic-instances.ir`, where the two instances' pop procedures give `int` and `bool` | tested |
+| a `generic proc` parameter is called like any procedure, and the call reaches the given one [4.4] | `tests/docs/language_reference/019-a-generic-module`, where the module's `equal` reaches the library procedure the import gave it, `tests/conformance/check-generic-instances` | tested |
+| a generic module's statements are charged once per instance [4.4, 8.4] | `charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
+| a `generic const` in a *type* position (`array [N] of T`) | — | todo — it needs a structural type that carries a parameter; a value position works |
 | the message and share checks applied to an instantiated type, reported at the import [4.4] | — | todo |
 
 Further rows are added as each remaining rule is implemented, with its negative test. The
@@ -236,6 +242,7 @@ these sections; nothing there may be ticked without a row here.
 | a `tap` is refused in a message type [8.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | a `tap` is refused in a published type [8.12] and in a shared value [4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | a move empties the source, and overwriting a non-`nil` owner releases first [7.6] | `tests/lowering.rs`, `tests/conformance/lower-byte-and-selectors` (`release` then `move` at every owning write) | tested |
+| the source of a move is emptied **before** the target is released, where the source can lie inside it (A-013) | `tests/conformance/run-generic-instances`, `tests/docs/language_reference/010-modules` (`l.head := l.head.link`), `tests/golden/docs__language_reference__010-modules.ir` | tested |
 | `byte` range-checked on assignment, with no wrapping [7.3] | `ir::verify::tests::narrowing_into_a_byte_place_needs_its_check`, `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
 
 ## The IR and its artifact (`documentation/ir.md`) — Phase 3
@@ -329,6 +336,9 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a selection from a call cannot be the target of `:=` [6] | the grammar: a target is a designator | tested |
 | an owning temporary is released at the end of its statement, a condition's where the condition is consumed (A-011) | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
 | `release` empties its place, so releasing twice frees once (§3.2, A-011) | — | todo (`almbe`) |
+| a frame slot that *is* an aggregate is walked in place at the return, not released as a reference (abi §7, §4 kind 3) | `tests/conformance/run-generic-instances`, `tests/docs/language_reference/010-modules`, `almrt::tests::releasing_an_array_of_owners_frees_every_element` | tested |
+| a call to a procedure with a result names a place to put it (abi §5) | `verify.rs` — the rule itself; `tests/docs/language_reference/010-modules`, whose `void` call discards a result | tested |
+| every symbol `abi.md` §7 lists is declared in the emitted module | `almbe::llvm::preamble` — `debug_assert_eq!` on the two lists | tested |
 | `IndexRange`, `NilReference` and `StaleTap` are carried by `field` and `elem`, each with a site, so [7.5] can print the expression that failed | `tests/lowering.rs` (every `field` and `elem` carries `@n`) | tested |
 
 | the predefined exceptions are [7.5]'s table, in its order, read from the reference | `exception::tests::the_predefined_exceptions_are_the_ones_the_reference_lists_in_its_order` | tested |

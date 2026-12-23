@@ -43,44 +43,51 @@ module IntList
   exception Empty
   proc IntList::drop params=1 result=- places=5 defers=0
     slot 0 : 10 param
-    slot 1 : 2
+    slot 1 : 4 owns
     slot 2 : 2
+    slot 3 : 2
     site 0 "l.head"
     site 1 "l.head.link"
-    site 2 "l.size"
-    site 3 "l.size - 1"
+    site 2 "l.head := l.head.link"
+    site 3 "l.size"
+    site 4 "l.size - 1"
     L0:
       charge 1 entry
       charge 1 stmt
       p0 = field s0 0 ref @0
       p1 = field s0 0 ref @1
       p2 = field p1 1 ref @1
+      move s1 p2
       chargedyn release p0
       release p0 @1
-      move p0 p2
+      move p0 s1
+      chargedyn release s1
+      release s1 @2
       charge 1 stmt
-      p3 = field s0 1 ref @2
-      p4 = field s0 1 ref @2
-      load s1 k1
-      isub s2 p4 s1 @3
-      copy p3 s2
+      p3 = field s0 1 ref @3
+      p4 = field s0 1 ref @3
+      load s2 k1
+      isub s3 p4 s2 @4
+      copy p3 s3
       ret
   proc IntList::push params=2 result=- places=6 defers=0
     slot 0 : 10 param
     slot 1 : 2 param
     slot 2 : 4 owns
     slot 3 : 4 owns
-    slot 4 : 2
+    slot 4 : 4 owns
     slot 5 : 2
+    slot 6 : 2
     site 0 "new(Cell)"
     site 1 "c := new(Cell)"
     site 2 "c.value"
     site 3 "x"
     site 4 "c.link"
     site 5 "l.head"
-    site 6 "c"
-    site 7 "l.size"
-    site 8 "l.size + 1"
+    site 6 "c.link := l.head"
+    site 7 "c"
+    site 8 "l.size"
+    site 9 "l.size + 1"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -97,20 +104,23 @@ module IntList
       charge 1 stmt
       p1 = field s2 1 ref @4
       p2 = field s0 0 ref @5
+      move s4 p2
       chargedyn release p1
       release p1 @5
-      move p1 p2
+      move p1 s4
+      chargedyn release s4
+      release s4 @6
       charge 1 stmt
       p3 = field s0 0 ref @5
       chargedyn release p3
-      release p3 @6
+      release p3 @7
       move p3 s2
       charge 1 stmt
-      p4 = field s0 1 ref @7
-      p5 = field s0 1 ref @7
-      load s4 k1
-      iadd s5 p5 s4 @8
-      copy p4 s5
+      p4 = field s0 1 ref @8
+      p5 = field s0 1 ref @8
+      load s5 k1
+      iadd s6 p5 s5 @9
+      copy p4 s6
       ret
   proc IntList::pop params=1 result=2 places=3 defers=0
     slot 0 : 10 param
