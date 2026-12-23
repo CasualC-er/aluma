@@ -71,7 +71,14 @@ and popped on every exit path:
 - `desc` — a static descriptor, §4.
 - `site` — the index of the site currently being evaluated, updated before any operation
   that can raise. This is what makes the report name the failing expression [7.5] rather
-  than the procedure as a whole.
+  than the procedure as a whole. **`alm_enter` sets it to -1**, meaning "no site yet", and
+  the report omits the `evaluating:` line for a negative site. Zero is a perfectly good
+  site index, so a zeroed frame would name whichever expression happens to be site 0: a
+  step charge carries no site (ir §3.8), so an `OutOfSteps` under `--strict-steps` reached
+  a frame that had evaluated nothing yet and reported `evaluating: 0` -- the *literal* 0,
+  from a program whose first statement was `head := 0`. A wrong expression is worse than
+  none, so the sentinel is set where every frame passes through rather than left to each
+  backend's prologue.
 - `words` — the slots, laid out by the descriptor.
 
 **Why a struct on the stack and not just an `alloca` per slot.** The release walk and the

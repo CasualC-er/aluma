@@ -269,6 +269,10 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | every instruction is classified as charged or free, exhaustively, so a new one cannot skip the decision | `ir::verify::charged_event` (an exhaustive `match`; the compiler is the test) | tested |
 | the statement, condition and procedure-entry charges match the source, statement for statement [8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
 | "unwinding one procedure frame | 1" [8.4] | `tests/conformance/run-strict-steps` | tested (emitted by `almbe`, not lowered — abi §12.2; mutation-tested: 8 iterations instead of 7) |
+| `array [n] of T` is stored inline, and an element is a displacement from the array itself [3.1] | `tests/conformance/run-fixed-array` | tested |
+| indexing a fixed-length array is bounds-checked against the `n` in its type, raising `IndexRange` [7.3] | `tests/conformance/run-fixed-array` | tested |
+| a fixed-length array is a result type, read from the temporary that holds it [7.2] | `tests/conformance/run-fixed-array` | tested |
+| a frame that has evaluated nothing names no expression, rather than site 0 [7.5] | `tests/conformance/run-strict-steps-report` | tested (0 is a real site index; a zeroed frame reported `evaluating: 0`) |
 | rounds are numbered and start at 1 [8.3] | `almrt::tests::the_first_round_is_numbered_one` | tested (the counter itself; no program can read the number until Phase 6) |
 | a yield ends the round even with budget to spare, and the refresh still happens [8.3, 8.4] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` | tested |
 | a task in debt is idle for as many rounds as the debt, then runs with what is left [8.4] | `almrt::tests::a_debt_of_one_and_a_half_budgets_costs_two_rounds`, `::a_large_debt_costs_proportionally_many_rounds` | tested ([8.4] worked example; mutation-tested: advancing one round per park fails both) |

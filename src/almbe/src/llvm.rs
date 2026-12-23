@@ -217,9 +217,13 @@ impl Emitter<'_> {
             IrType::Record { .. } => {
                 format!("[{} x i64]", slot_words(types, ty)?)
             }
-            // A fixed-length array is the same shape, but nothing indexes one yet, so
-            // admitting the slot would only move the refusal to `elem`.
-            IrType::Array { .. } => return Err(NotYet("a fixed-length array slot".to_owned())),
+            // A fixed-length array is stored inline too, and for the same reason: `elem`
+            // reaches an element by offset from the array's own address, so the slot only
+            // has to be big enough. A `byte` array is a fraction of a word per element
+            // [8.4] and `slot_words` already rounds it up.
+            IrType::Array { .. } => {
+                format!("[{} x i64]", slot_words(types, ty)?)
+            }
             IrType::Named { .. } => unreachable!("underlying() resolved the name"),
         })
     }
@@ -1994,11 +1998,23 @@ impl Function<'_, '_, '_> {
 
     /// `elem p i`: the place of element `i`, after the bounds check [7.3] requires.
     ///
-    /// The length is the first word of the object's prefix, which is why it is there:
-    /// abi §11 puts it before the handle "because the bounds check of [7.3] reads it on
-    /// every index". An out-of-range index raises `IndexRange`, and reaching through
-    /// `nil` raises `NilReference` — in that order, since the length cannot be read
-    /// until there is an object to read it from.
+    /// Two shapes, told apart by the base's *type* and not by `through`, exactly as
+    /// `field` is:
+    ///
+    /// - a `ref array` or a `tap array` is a pointer to a heap object, and its length is
+    ///   the first word of the object's prefix, which is why it is there: abi §11 puts it
+    ///   before the handle "because the bounds check of [7.3] reads it on every index".
+    ///   Reaching through `nil` raises `NilReference`, and that happens *before* the
+    ///   bounds check, since the length cannot be read until there is an object to read
+    ///   it from.
+    /// - an `array [n] of T` is storage, inline wherever it is written, so there is no
+    ///   object, no prefix and nothing to be `nil`: the element is a displacement from
+    ///   the array's own address and the length is the `n` in its type.
+    ///
+    /// The bounds check happens either way. A constant length does not make it free --
+    /// the *index* is still a run-time value -- it only makes the bound an immediate, and
+    /// LLVM folds the compare where the index is constant too. [7.3] gives no exemption
+    /// for a fixed-length array, and `IndexRange` is the same exception for both.
     fn elem(
         &mut self,
         dst: u32,
@@ -2009,13 +2025,10 @@ impl Function<'_, '_, '_> {
     ) -> Result<(), NotYet> {
         let base_ty = self.slot_or_place_type(base)?;
         let types = &self.e.program.types;
-        let element = match types.get(types.underlying(base_ty)) {
-            IrType::RefArray(e) | IrType::TapArray(e) => *e,
-            // A fixed-length array is storage, so its length is in its type and the
-            // check folds. Nothing declares one that reaches here yet.
-            IrType::Array { .. } => {
-                return Err(NotYet("an index into a fixed-length array".to_owned()));
-            }
+        // `Some(n)` is an inline array of `n` elements; `None` is a pointer to one.
+        let (element, inline) = match types.get(types.underlying(base_ty)) {
+            IrType::RefArray(e) | IrType::TapArray(e) => (*e, None),
+            IrType::Array { element, length } => (*element, Some(*length)),
             other => {
                 return Err(NotYet(format!(
                     "an index into {other:?}, which is not an array"
@@ -2026,22 +2039,28 @@ impl Function<'_, '_, '_> {
 
         let at = self.place_ptr(base)?;
         self.store_site(site);
-        let object = if through == ir::Through::Tap {
-            self.tap_deref(at, site)?
-        } else {
-            let r = self.e.m.reg();
-            self.e.m.line(format!("{r} = load ptr, ptr {at}"));
-            r
+        let (object, length) = match inline {
+            // Storage: the array's own address, and the bound straight from the type.
+            Some(n) => (at, n.to_string()),
+            None => {
+                let object = if through == ir::Through::Tap {
+                    self.tap_deref(at, site)?
+                } else {
+                    let r = self.e.m.reg();
+                    self.e.m.line(format!("{r} = load ptr, ptr {at}"));
+                    r
+                };
+                self.nil_check(object, site)?;
+                let header = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{header} = getelementptr inbounds i8, ptr {object}, i64 -{}",
+                    abi::object::PREFIX
+                ));
+                let length = self.e.m.reg();
+                self.e.m.line(format!("{length} = load i64, ptr {header}"));
+                (object, length.to_string())
+            }
         };
-        self.nil_check(object, site)?;
-
-        let header = self.e.m.reg();
-        self.e.m.line(format!(
-            "{header} = getelementptr inbounds i8, ptr {object}, i64 -{}",
-            abi::object::PREFIX
-        ));
-        let length = self.e.m.reg();
-        self.e.m.line(format!("{length} = load i64, ptr {header}"));
         let (i, _) = self.load(index)?;
         let low = self.e.m.reg();
         let high = self.e.m.reg();

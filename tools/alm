@@ -1,0 +1,86 @@
+#!/bin/sh
+# Compile one Alúma program to a native binary, in one command.
+#
+#   tools/alm twosum.alm              -> ./twosum
+#   tools/alm twosum.alm -o ts        -> ./ts
+#   tools/alm p.alm --strict-steps --steps 60
+#
+# ADR-001 has `almbe` emit textual LLVM IR and drive `clang`, which leaves the two
+# stages -- source to artifact, artifact to binary -- as separate programs. They stay
+# separate because the artifact between them is the self-hosting boundary: stage 2 and
+# stage 3 are compared as artifacts, not as binaries. This script is the convenience,
+# not the design, and it is why the design does not need to change for it.
+#
+# Options other than -o are passed to `almc0`; see `almc0 --help` for the set of [8.9].
+set -e
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+profile=${ALM_PROFILE:-debug}
+target="$root/target/$profile"
+
+source=
+out=
+options=
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -o) out=$2; shift 2 ;;
+        -o*) out=${1#-o}; shift ;;
+        -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        # An option with a value, which almc0 takes as two arguments.
+        --steps|--memory|--depth|--grace|--shared|--std)
+            options="$options $1 $2"; shift 2 ;;
+        -*) options="$options $1"; shift ;;
+        *)
+            if [ -n "$source" ]; then
+                echo "alm: one source file at a time, got '$source' and '$1'" >&2
+                exit 2
+            fi
+            source=$1; shift ;;
+    esac
+done
+
+if [ -z "$source" ]; then
+    echo "alm: no source file. Try: alm program.alm -o program" >&2
+    exit 2
+fi
+if [ ! -f "$source" ]; then
+    echo "alm: $source: no such file" >&2
+    exit 2
+fi
+
+# Default output: the source's name without its directory or extension, in the current
+# directory -- not beside the source, which would write into the corpus when compiling
+# a test by hand.
+if [ -z "$out" ]; then
+    out=$(basename "$source")
+    out=${out%.alm}
+fi
+
+# The runtime is a `staticlib` *and* an `rlib`, and only an explicit build produces the
+# archive: the dev-dependency that the test gates use builds the rlib, so without this
+# a stale `libalmrt.a` is what gets linked. That cost the end-to-end gate a silent
+# false pass once; it is not going to cost it twice.
+# A login shell does not always have cargo on PATH -- rustup puts it in ~/.cargo/bin and
+# only its own shell snippet adds that -- so look there before giving up.
+cargo=$(command -v cargo || true)
+if [ -z "$cargo" ] && [ -x "$HOME/.cargo/bin/cargo" ]; then
+    cargo=$HOME/.cargo/bin/cargo
+fi
+if [ -z "$cargo" ]; then
+    echo "alm: cargo is not on PATH and ~/.cargo/bin/cargo does not exist." >&2
+    echo "alm: the toolchain is built with cargo; install Rust or add it to PATH." >&2
+    exit 2
+fi
+
+if [ "$profile" = release ]; then
+    "$cargo" build -q --release -p almc0 -p almbe -p almrt --manifest-path "$root/Cargo.toml"
+else
+    "$cargo" build -q -p almc0 -p almbe -p almrt --manifest-path "$root/Cargo.toml"
+fi
+
+artifact=${TMPDIR:-/tmp}/$(basename "$out").$$.almir
+trap 'rm -f "$artifact"' EXIT
+
+# shellcheck disable=SC2086 -- $options is a deliberately word-split option list.
+"$target/almc0" --std "$root/lib/std" $options -o "$artifact" "$source"
+"$target/almbe" "$artifact" -o "$out" --runtime "$target/libalmrt.a"

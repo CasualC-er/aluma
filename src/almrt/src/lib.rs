@@ -310,6 +310,13 @@ pub extern "C" fn alm_task() -> *mut Task {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn alm_enter(frame: *mut Frame) -> i32 {
     let t = task();
+    // "No site yet" (abi §3), before anything can fail: 0 is a real site index, so a
+    // zeroed frame names whichever expression happens to be site 0, and a report that
+    // names the wrong expression is worse than one that names none. Set first, so a
+    // frame that fails the checks below is still readable if anything reaches it.
+    //
+    // Sound: `frame` is the caller's own `alloca`, zeroed, with its descriptor stored.
+    unsafe { (*frame).site = -1 };
     if t.depth >= option("depth") {
         raise(alm_core::Predefined::StackOverflow);
         return abi::status::RAISED;
