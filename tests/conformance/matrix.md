@@ -269,6 +269,13 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | every instruction is classified as charged or free, exhaustively, so a new one cannot skip the decision | `ir::verify::charged_event` (an exhaustive `match`; the compiler is the test) | tested |
 | the statement, condition and procedure-entry charges match the source, statement for statement [8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
 | "unwinding one procedure frame | 1" [8.4] | `tests/conformance/run-strict-steps` | tested (emitted by `almbe`, not lowered — abi §12.2; mutation-tested: 8 iterations instead of 7) |
+| rounds are numbered and start at 1 [8.3] | `almrt::tests::the_first_round_is_numbered_one` | tested (the counter itself; no program can read the number until Phase 6) |
+| a yield ends the round even with budget to spare, and the refresh still happens [8.3, 8.4] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` | tested |
+| a task in debt is idle for as many rounds as the debt, then runs with what is left [8.4] | `almrt::tests::a_debt_of_one_and_a_half_budgets_costs_two_rounds`, `::a_large_debt_costs_proportionally_many_rounds` | tested ([8.4] worked example; mutation-tested: advancing one round per park fails both) |
+| output is buffered until the end of the round [8.3] | `tests/conformance/run-read-line` (the prompt reaches the file before the echo) | tested |
+| `readLine` gives the next line without its terminator, and `nil` at end of input [9.2] | `tests/conformance/run-read-line` | tested |
+| input takes effect at a round boundary, so a read parks first [8.3 step 9] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` (the boundary it crosses; read_line in almrt/src/stdlib.rs is the caller) | partial (the crossing is unobservable to a program in Phase 4: no round number is readable, and the budget refresh is one a charge would also do) |
+| the round boundary runs steps 1-10 in order [8.3] | — | todo (steps 2-8 and 10 need more than one task; Phase 6) |
 | the artifact's bytes are a function of the source: same twice, and the same from a different directory (ADR-008) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
 | a corpus artifact reads back, verifies, and re-serializes to the same bytes (§7, §8) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
 | the option values are part of the program's identity, so a different `--steps` is a different artifact [8.4] | `tests/artifact.rs::the_artifact_carries_the_options_that_shaped_it` | tested |

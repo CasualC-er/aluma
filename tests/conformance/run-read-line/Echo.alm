@@ -1,0 +1,26 @@
+# [9.2]: "`readLine()` -- the next line of standard input as a `String`, without its
+# terminator (`\n` or `\r\n`), or `nil` at end of input".
+#
+# [8.3]: output "is buffered until the end of the round", and input "takes effect only
+# at round boundaries". The prompt below is written before the read and must appear
+# before the echo, which is only true if the read crosses a boundary.
+
+proc start(): int
+  var line: String;
+  var seen: int;
+begin
+  seen := 0;
+  write("> ");
+  line := readLine();
+  while not (line ~ nil) do
+    writeLine(concat("read ", line));
+    seen := seen + 1;
+    # The old line is released by the assignment: an owner overwritten is released
+    # first [7.6], so a thousand lines cost one line's storage.
+    write("> ");
+    line := readLine();
+  end;
+  # "or `nil` at end of input" -- there is no separate end-of-file test.
+  writeLine("done");
+  return seen;
+end;

@@ -4,7 +4,7 @@
 //! `alm_core::abi` is its machine-readable half — this crate reads the offsets from
 //! there rather than restating them, so a change to the ABI cannot be half-applied.
 //!
-//! Phase 4 is the **sequential** runtime: one task, one round, no scheduler. The task
+//! Phase 4 is the **sequential** runtime: one task, numbered rounds, no scheduler. The task
 //! block, the frame list, the step balance and the object table are all shaped for what
 //! comes later, but nothing here parks for anyone else's sake.
 //!
@@ -180,6 +180,31 @@ static TASK: Cell = Cell(UnsafeCell::new(Task {
     inflight: -1,
     pad: 0,
 }));
+
+/// The round number [8.3]: "Execution proceeds in numbered rounds, starting at 1."
+///
+/// Program-wide and not a field of the task block, because a round is a property of the
+/// *program*: [8.3] numbers the rounds once and every task shares them. Phase 6 adds
+/// tasks to the same counter rather than one counter per task.
+///
+/// Not an ABI symbol. Nothing in a compiled program reads it yet — `sleepRounds` [9.6]
+/// and the replay log [8.7], which [8.3] says "records that round number with every
+/// event", are Phase 6's, and an entry point with no caller is one the preamble would
+/// have to declare and `abi::sym::ALL` to list.
+struct Rounds(UnsafeCell<i64>);
+// Sound by the same single-thread invariant as `Cell`.
+unsafe impl Sync for Rounds {}
+
+/// [8.3]: "Execution proceeds in numbered rounds, **starting at 1**." Named so that the
+/// number is pinned by a test rather than by a literal nobody reads.
+const FIRST_ROUND: i64 = 1;
+
+static ROUND: Rounds = Rounds(UnsafeCell::new(FIRST_ROUND));
+
+/// The round now running. Starts at 1 and only ever increases.
+pub(crate) fn round() -> i64 {
+    unsafe { *ROUND.0.get() }
+}
 
 /// The task block. Sound by the single-thread invariant above.
 #[allow(clippy::mut_from_ref)]
@@ -374,21 +399,31 @@ pub extern "C" fn alm_yield() {
 /// round. Assigning `N` outright would hand a task that overspent by ten budgets a full
 /// one at the next boundary, and the debt [8.4] says "is kept without a bound" would
 /// never be paid.
-fn park() {
+pub(crate) fn park() {
     let t = task();
     // `--steps` is at least 1 [8.9], but a runtime that divides by what an option says
     // is a runtime that hangs if the option ever changes, so the floor is taken here.
     let n = option("steps").max(1);
     // A round boundary is where buffered output reaches the file [8.3].
     text::flush();
-    // How many rounds the debt needs, computed rather than looped: the cap cannot bind
-    // while the balance is negative, so after `k` refreshes it is `steps + k * n`.
-    let rounds = if t.steps <= 0 {
+    // How many boundaries this park crosses, computed rather than looped: the cap cannot
+    // bind while the balance is negative, so after `k` refreshes it is `steps + k * n`,
+    // and the task is idle until that is positive.
+    //
+    // At least one, always. A balance that is already positive means a *voluntary* yield
+    // -- `sync()` [8.3], or a read blocking below -- and [8.3] says it "stops the caller
+    // for the rest of the round. It stays runnable and resumes in the next round". The
+    // round still ends, so the refresh still happens: [8.4] increases every live task's
+    // budget "at the start of every round", not only a spent one's.
+    let crossed = if t.steps <= 0 {
         t.steps.saturating_neg() / n + 1
     } else {
-        0
+        1
     };
-    t.steps = t.steps.saturating_add(rounds.saturating_mul(n)).min(n);
+    t.steps = t.steps.saturating_add(crossed.saturating_mul(n)).min(n);
+    // Derived from the debt rather than counted by the loop, so the round number is a
+    // function of the program and not of how often the runtime happens to look.
+    unsafe { *ROUND.0.get() = round().saturating_add(crossed) };
 }
 
 /// `(ptr type, i64 n) -> ptr` — allocate, counting it into the live size [8.5.1].
@@ -1067,5 +1102,73 @@ mod tests {
         assert_eq!(freed, 4, "the array and the three it reaches");
         assert_eq!(task().live, base, "the live size is back where it started");
         assert!(place.is_null(), "release empties its place (ir §3.4)");
+    }
+
+    // -- Rounds [8.3] ----------------------------------------------------------
+
+    /// The round counter is program-wide and monotone, and the harness runs these in one
+    /// process, so a test reads it before and after rather than against an absolute.
+    /// `FIRST_ROUND` is what pins the "starting at 1" itself.
+    #[test]
+    fn the_first_round_is_numbered_one() {
+        assert_eq!(FIRST_ROUND, 1, "[8.3]: rounds start at 1");
+        let _held = alone();
+        assert!(round() >= FIRST_ROUND, "the round never goes backwards");
+    }
+
+    /// `sync()` "stops the caller for the rest of the round. It stays runnable and
+    /// resumes in the next round" [8.3] — so a yield with budget to spare still ends a
+    /// round, and the refresh caps the balance at `N` rather than adding to it.
+    #[test]
+    fn a_yield_with_budget_to_spare_advances_exactly_one_round() {
+        let _held = alone();
+        let n = option("steps").max(1);
+        let t = task();
+        t.steps = n / 2;
+        let before = round();
+        park();
+        assert_eq!(round(), before + 1, "one boundary crossed");
+        assert_eq!(t.steps, n, "the refresh adds `N` and caps at `N` [8.4]");
+    }
+
+    /// [8.4]'s own worked example, counted in rounds: "with a full budget `N`, an
+    /// operation costing 2.5 `N` leaves -1.5 `N`; the next round's refresh gives -0.5 `N`
+    /// and the task stays idle; the round after that it runs with 0.5 `N`."
+    ///
+    /// Two boundaries, not one and not three. A runtime that assigned `N` outright would
+    /// advance one round and forgive the debt; one that looped a refresh per call would
+    /// advance by however often something happened to call it.
+    #[test]
+    fn a_debt_of_one_and_a_half_budgets_costs_two_rounds() {
+        let _held = alone();
+        let n = option("steps").max(1);
+        let t = task();
+        t.steps = n - 5 * n / 2;
+        let before = round();
+        park();
+        assert_eq!(
+            round(),
+            before + 2,
+            "the task is idle through one whole round"
+        );
+        assert_eq!(t.steps, n / 2, "and runs with half a budget");
+    }
+
+    /// A debt of many budgets is paid one round at a time and never forgiven [8.4]: the
+    /// rounds crossed are the rounds the task spends idle, so the number is the debt.
+    #[test]
+    fn a_large_debt_costs_proportionally_many_rounds() {
+        let _held = alone();
+        let n = option("steps").max(1);
+        let t = task();
+        t.steps = -10 * n;
+        let before = round();
+        park();
+        assert_eq!(
+            round(),
+            before + 11,
+            "ten budgets of debt, then one to run in"
+        );
+        assert_eq!(t.steps, n, "the eleventh refresh is the one it runs on");
     }
 }

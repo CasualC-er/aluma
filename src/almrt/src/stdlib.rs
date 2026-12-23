@@ -441,10 +441,17 @@ pub unsafe extern "C" fn args(out: *mut *mut u8) -> i32 {
 /// `out` is the caller's place for a `ref array of char`.
 #[unsafe(export_name = "alm.std.readLine")]
 pub unsafe extern "C" fn read_line(out: *mut *mut u8) -> i32 {
-    // The buffers are flushed first: a prompt written in this round would otherwise sit
-    // in the buffer until the round boundary, which is after the read [8.3]. Interactive
-    // use is the only thing that notices, and it notices completely.
-    text::flush();
+    // A read is a block, and a block ends the round: [8.3] has input "take effect only at
+    // round boundaries", with "a task blocked on one resumes in the first round that
+    // starts after its result is available". So the boundary is crossed *before* the
+    // bytes are read, which also flushes a prompt written in this round -- it would
+    // otherwise sit in the buffer until the boundary, which is after the read.
+    // Interactive use is the only thing that notices, and it notices completely.
+    //
+    // With one task the three events of a real boundary -- this task blocking, the input
+    // taking effect at step 9, and the task becoming runnable again at step 10 -- collapse
+    // into one crossing, because there is nobody else to run in between.
+    crate::park();
     // Bytes, not a Rust `String`: `read_line` on a `String` fails with an I/O error on
     // invalid UTF-8, and [7.5] names that case `BadEncoding` -- "bytes read as text are
     // not valid UTF-8" -- not `IOError`. The two are told apart only by reading the

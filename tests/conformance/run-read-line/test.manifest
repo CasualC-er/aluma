@@ -1,0 +1,16 @@
+# name: readLine reads to end of input, and a prompt reaches the file before the read
+# source: documentation/language_reference.md:9.2
+mode = run
+main = Echo.alm
+exit = 3
+
+[stdin]
+alpha
+beta
+gamma
+
+[stdout]
+> read alpha
+> read beta
+> read gamma
+> done
