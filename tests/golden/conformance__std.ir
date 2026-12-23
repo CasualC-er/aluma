@@ -1,0 +1,1997 @@
+program main=StdLibrary
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "a"
+  10 text "b"
+  11 text "hello"
+  12 int 3
+  13 text "ll"
+  14 text "a,b"
+  15 text ","
+  16 text "-"
+  17 text "ab"
+  18 int 2
+  19 text "7"
+  20 char 48
+  21 text "  x  "
+  22 text "he"
+  23 text "lo"
+  24 text "yes"
+module std
+  proc std::concat params=2 result=1 places=4 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 1 owns
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 1 owns
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 1 owns
+    site 0 "len(a)"
+    site 1 "len(b)"
+    site 2 "len(a) + len(b)"
+    site 3 "new(array of char, len(a) + len(b))"
+    site 4 "r := new(array of char, len(a) + len(b))"
+    site 5 "0"
+    site 6 "r[i]"
+    site 7 "a[i]"
+    site 8 "i + 1"
+    site 9 "r[len(a) + i]"
+    site 10 "len(a) + i"
+    site 11 "b[i]"
+    site 12 "r"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s4 = call std::len(s0) @0
+      s5 = call std::len(s1) @1
+      iadd s6 s4 s5 @2
+      chargedyn copy s6
+      newarray s7 0 s6 @3
+      chargedyn release s2
+      release s2 @3
+      move s2 s7
+      chargedyn release s7
+      release s7 @4
+      charge 1 stmt
+      load s8 k0
+      copy s3 s8
+      br L1
+    L1:
+      charge 1 cond
+      s9 = call std::len(s0) @0
+      lt s10 s3 s9
+      brif s10 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s2 s3 ref @6
+      p1 = elem s0 s3 ref @7
+      copy p0 p1
+      charge 1 stmt
+      load s11 k1
+      iadd s12 s3 s11 @8
+      copy s3 s12
+      br L1
+    L2:
+      charge 1 stmt
+      load s13 k0
+      copy s3 s13
+      br L4
+    L4:
+      charge 1 cond
+      s14 = call std::len(s1) @1
+      lt s15 s3 s14
+      brif s15 L6 L5
+    L6:
+      charge 1 stmt
+      s16 = call std::len(s0) @0
+      iadd s17 s16 s3 @10
+      p2 = elem s2 s17 ref @9
+      p3 = elem s1 s3 ref @11
+      copy p2 p3
+      charge 1 stmt
+      load s18 k1
+      iadd s19 s3 s18 @8
+      copy s3 s19
+      br L4
+    L5:
+      charge 1 stmt
+      chargedyn release s20
+      release s20 @12
+      move s20 s2
+      ret s20
+    L7:
+      ret
+  proc std::stringcmp params=2 result=2 places=4 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 3
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 3
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 3
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 3
+    slot 25 : 2
+    slot 26 : 2
+    slot 27 : 2
+    slot 28 : 2
+    site 0 "0"
+    site 1 "len(a)"
+    site 2 "len(b)"
+    site 3 "a[i]"
+    site 4 "b[i]"
+    site 5 "_1"
+    site 6 "1"
+    site 7 "i + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      copy s2 s3
+      br L1
+    L1:
+      charge 1 cond
+      s5 = call std::len(s0) @1
+      lt s6 s2 s5
+      copy s4 s6
+      brif s4 L3 L4
+    L3:
+      s7 = call std::len(s1) @2
+      lt s8 s2 s7
+      copy s4 s8
+      br L4
+    L4:
+      brif s4 L5 L2
+    L5:
+      charge 1 cond
+      p0 = elem s0 s2 ref @3
+      p1 = elem s1 s2 ref @4
+      lt s9 p0 p1
+      brif s9 L7 L8
+    L7:
+      charge 1 stmt
+      load s11 k2
+      copy s10 s11
+      ret s10
+    L9:
+      br L6
+    L8:
+      charge 1 cond
+      p2 = elem s1 s2 ref @4
+      p3 = elem s0 s2 ref @3
+      lt s12 p2 p3
+      brif s12 L10 L11
+    L10:
+      charge 1 stmt
+      load s14 k1
+      copy s13 s14
+      ret s13
+    L12:
+      br L6
+    L11:
+      br L6
+    L6:
+      charge 1 stmt
+      load s15 k1
+      iadd s16 s2 s15 @7
+      copy s2 s16
+      br L1
+    L2:
+      charge 1 cond
+      s17 = call std::len(s0) @1
+      s18 = call std::len(s1) @2
+      lt s19 s17 s18
+      brif s19 L14 L15
+    L14:
+      charge 1 stmt
+      load s21 k2
+      copy s20 s21
+      ret s20
+    L16:
+      br L13
+    L15:
+      charge 1 cond
+      s22 = call std::len(s1) @2
+      s23 = call std::len(s0) @1
+      lt s24 s22 s23
+      brif s24 L17 L18
+    L17:
+      charge 1 stmt
+      load s26 k1
+      copy s25 s26
+      ret s25
+    L19:
+      br L13
+    L18:
+      br L13
+    L13:
+      charge 1 stmt
+      load s28 k0
+      copy s27 s28
+      ret s27
+    L20:
+      ret
+  proc std::stringEqual params=2 result=3 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 3
+    slot 7 : 3
+    slot 8 : 3
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 3
+    slot 13 : 3
+    slot 14 : 3
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 3
+    slot 19 : 3
+    site 0 "len(a)"
+    site 1 "len(b)"
+    site 2 "false"
+    site 3 "0"
+    site 4 "a[i]"
+    site 5 "b[i]"
+    site 6 "i + 1"
+    site 7 "true"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      s3 = call std::len(s0) @0
+      s4 = call std::len(s1) @1
+      eq s5 s3 s4
+      not s6 s5
+      brif s6 L2 L3
+    L2:
+      charge 1 stmt
+      load s8 k3
+      copy s7 s8
+      ret s7
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s9 k0
+      copy s2 s9
+      br L5
+    L5:
+      charge 1 cond
+      s10 = call std::len(s0) @0
+      lt s11 s2 s10
+      brif s11 L7 L6
+    L7:
+      charge 1 cond
+      p0 = elem s0 s2 ref @4
+      p1 = elem s1 s2 ref @5
+      eq s12 p0 p1
+      not s13 s12
+      brif s13 L9 L10
+    L9:
+      charge 1 stmt
+      load s15 k3
+      copy s14 s15
+      ret s14
+    L11:
+      br L8
+    L10:
+      br L8
+    L8:
+      charge 1 stmt
+      load s16 k1
+      iadd s17 s2 s16 @6
+      copy s2 s17
+      br L5
+    L6:
+      charge 1 stmt
+      load s19 k4
+      copy s18 s19
+      ret s18
+    L12:
+      ret
+  proc std::substring params=3 result=1 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 2 param
+    slot 2 : 2 param
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 3
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 2
+    slot 12 : 3
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 1 owns
+    slot 19 : 2
+    slot 20 : 3
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 1 owns
+    site 0 "len(s)"
+    site 1 "raise IndexRange"
+    site 2 "raise NegativeSize"
+    site 3 "n"
+    site 4 "start + take"
+    site 5 "len(s) - start"
+    site 6 "new(array of char, take)"
+    site 7 "r := new(array of char, take)"
+    site 8 "0"
+    site 9 "r[i]"
+    site 10 "s[start + i]"
+    site 11 "start + i"
+    site 12 "i + 1"
+    site 13 "r"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s7 k0
+      lt s8 s1 s7
+      copy s6 s8
+      brif s6 L3 L2
+    L2:
+      s9 = call std::len(s0) @0
+      lt s10 s9 s1
+      copy s6 s10
+      br L3
+    L3:
+      brif s6 L4 L5
+    L4:
+      charge 1 stmt
+      raise ::IndexRange @1
+    L6:
+      br L1
+    L5:
+      br L1
+    L1:
+      charge 1 cond
+      load s11 k0
+      lt s12 s2 s11
+      brif s12 L8 L9
+    L8:
+      charge 1 stmt
+      raise ::NegativeSize @2
+    L10:
+      br L7
+    L9:
+      br L7
+    L7:
+      charge 1 stmt
+      copy s4 s2
+      charge 1 cond
+      iadd s13 s1 s4 @4
+      s14 = call std::len(s0) @0
+      lt s15 s14 s13
+      brif s15 L12 L13
+    L12:
+      charge 1 stmt
+      s16 = call std::len(s0) @0
+      isub s17 s16 s1 @5
+      copy s4 s17
+      br L11
+    L13:
+      br L11
+    L11:
+      charge 1 stmt
+      chargedyn copy s4
+      newarray s18 0 s4 @6
+      chargedyn release s3
+      release s3 @6
+      move s3 s18
+      chargedyn release s18
+      release s18 @7
+      charge 1 stmt
+      load s19 k0
+      copy s5 s19
+      br L14
+    L14:
+      charge 1 cond
+      lt s20 s5 s4
+      brif s20 L16 L15
+    L16:
+      charge 1 stmt
+      p0 = elem s3 s5 ref @9
+      iadd s21 s1 s5 @11
+      p1 = elem s0 s21 ref @10
+      copy p0 p1
+      charge 1 stmt
+      load s22 k1
+      iadd s23 s5 s22 @12
+      copy s5 s23
+      br L14
+    L15:
+      charge 1 stmt
+      chargedyn release s24
+      release s24 @13
+      move s24 s3
+      ret s24
+    L17:
+      ret
+  proc std::find params=3 result=2 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 2 param
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 3
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 3
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 3
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 3
+    slot 22 : 2
+    slot 23 : 3
+    slot 24 : 2
+    slot 25 : 3
+    slot 26 : 3
+    slot 27 : 3
+    slot 28 : 2
+    slot 29 : 2
+    slot 30 : 2
+    slot 31 : 2
+    slot 32 : 2
+    slot 33 : 2
+    slot 34 : 2
+    site 0 "len(s)"
+    site 1 "raise IndexRange"
+    site 2 "len(t)"
+    site 3 "from"
+    site 4 "at + len(t)"
+    site 5 "true"
+    site 6 "0"
+    site 7 "s[at + i]"
+    site 8 "at + i"
+    site 9 "t[i]"
+    site 10 "false"
+    site 11 "i + 1"
+    site 12 "at"
+    site 13 "at + 1"
+    site 14 "_1"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s7 k0
+      lt s8 s2 s7
+      copy s6 s8
+      brif s6 L3 L2
+    L2:
+      s9 = call std::len(s0) @0
+      lt s10 s9 s2
+      copy s6 s10
+      br L3
+    L3:
+      brif s6 L4 L5
+    L4:
+      charge 1 stmt
+      raise ::IndexRange @1
+    L6:
+      br L1
+    L5:
+      br L1
+    L1:
+      charge 1 cond
+      s11 = call std::len(s1) @2
+      load s12 k0
+      eq s13 s11 s12
+      brif s13 L8 L9
+    L8:
+      charge 1 stmt
+      copy s14 s2
+      ret s14
+    L10:
+      br L7
+    L9:
+      br L7
+    L7:
+      charge 1 stmt
+      copy s3 s2
+      br L11
+    L11:
+      charge 1 cond
+      s15 = call std::len(s1) @2
+      iadd s16 s3 s15 @4
+      s17 = call std::len(s0) @0
+      le s18 s16 s17
+      brif s18 L13 L12
+    L13:
+      charge 1 stmt
+      load s19 k4
+      copy s5 s19
+      charge 1 stmt
+      load s20 k0
+      copy s4 s20
+      br L14
+    L14:
+      charge 1 cond
+      s22 = call std::len(s1) @2
+      lt s23 s4 s22
+      copy s21 s23
+      brif s21 L16 L17
+    L16:
+      copy s21 s5
+      br L17
+    L17:
+      brif s21 L18 L15
+    L18:
+      charge 1 cond
+      iadd s24 s3 s4 @8
+      p0 = elem s0 s24 ref @7
+      p1 = elem s1 s4 ref @9
+      eq s25 p0 p1
+      not s26 s25
+      brif s26 L20 L21
+    L20:
+      charge 1 stmt
+      load s27 k3
+      copy s5 s27
+      br L19
+    L21:
+      br L19
+    L19:
+      charge 1 stmt
+      load s28 k1
+      iadd s29 s4 s28 @11
+      copy s4 s29
+      br L14
+    L15:
+      charge 1 cond
+      brif s5 L23 L24
+    L23:
+      charge 1 stmt
+      copy s30 s3
+      ret s30
+    L25:
+      br L22
+    L24:
+      br L22
+    L22:
+      charge 1 stmt
+      load s31 k1
+      iadd s32 s3 s31 @13
+      copy s3 s32
+      br L11
+    L12:
+      charge 1 stmt
+      load s34 k2
+      copy s33 s34
+      ret s33
+    L26:
+      ret
+  proc std::startsWith params=2 result=3 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 3
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 3
+    slot 12 : 3
+    slot 13 : 3
+    slot 14 : 3
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 3
+    slot 18 : 3
+    site 0 "len(t)"
+    site 1 "len(s)"
+    site 2 "false"
+    site 3 "0"
+    site 4 "s[i]"
+    site 5 "t[i]"
+    site 6 "i + 1"
+    site 7 "true"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      s3 = call std::len(s1) @0
+      s4 = call std::len(s0) @1
+      lt s5 s4 s3
+      brif s5 L2 L3
+    L2:
+      charge 1 stmt
+      load s7 k3
+      copy s6 s7
+      ret s6
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s8 k0
+      copy s2 s8
+      br L5
+    L5:
+      charge 1 cond
+      s9 = call std::len(s1) @0
+      lt s10 s2 s9
+      brif s10 L7 L6
+    L7:
+      charge 1 cond
+      p0 = elem s0 s2 ref @4
+      p1 = elem s1 s2 ref @5
+      eq s11 p0 p1
+      not s12 s11
+      brif s12 L9 L10
+    L9:
+      charge 1 stmt
+      load s14 k3
+      copy s13 s14
+      ret s13
+    L11:
+      br L8
+    L10:
+      br L8
+    L8:
+      charge 1 stmt
+      load s15 k1
+      iadd s16 s2 s15 @6
+      copy s2 s16
+      br L5
+    L6:
+      charge 1 stmt
+      load s18 k4
+      copy s17 s18
+      ret s17
+    L12:
+      ret
+  proc std::endsWith params=2 result=3 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 3
+    slot 8 : 3
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 3
+    slot 15 : 2
+    slot 16 : 3
+    slot 17 : 3
+    slot 18 : 3
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 3
+    slot 23 : 3
+    site 0 "len(t)"
+    site 1 "len(s)"
+    site 2 "false"
+    site 3 "len(s) - len(t)"
+    site 4 "0"
+    site 5 "s[base + i]"
+    site 6 "base + i"
+    site 7 "t[i]"
+    site 8 "i + 1"
+    site 9 "true"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      s4 = call std::len(s1) @0
+      s5 = call std::len(s0) @1
+      lt s6 s5 s4
+      brif s6 L2 L3
+    L2:
+      charge 1 stmt
+      load s8 k3
+      copy s7 s8
+      ret s7
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      s9 = call std::len(s0) @1
+      s10 = call std::len(s1) @0
+      isub s11 s9 s10 @3
+      copy s3 s11
+      charge 1 stmt
+      load s12 k0
+      copy s2 s12
+      br L5
+    L5:
+      charge 1 cond
+      s13 = call std::len(s1) @0
+      lt s14 s2 s13
+      brif s14 L7 L6
+    L7:
+      charge 1 cond
+      iadd s15 s3 s2 @6
+      p0 = elem s0 s15 ref @5
+      p1 = elem s1 s2 ref @7
+      eq s16 p0 p1
+      not s17 s16
+      brif s17 L9 L10
+    L9:
+      charge 1 stmt
+      load s19 k3
+      copy s18 s19
+      ret s18
+    L11:
+      br L8
+    L10:
+      br L8
+    L8:
+      charge 1 stmt
+      load s20 k1
+      iadd s21 s2 s20 @8
+      copy s2 s21
+      br L5
+    L6:
+      charge 1 stmt
+      load s23 k4
+      copy s22 s23
+      ret s22
+    L12:
+      ret
+  proc std::join params=2 result=1 places=6 defers=0
+    slot 0 : 4 param
+    slot 1 : 1 param
+    slot 2 : 2
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 5
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 3
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 1 owns
+    slot 26 : 2
+    slot 27 : 2
+    slot 28 : 2
+    slot 29 : 3
+    slot 30 : 2
+    slot 31 : 3
+    slot 32 : 2
+    slot 33 : 2
+    slot 34 : 3
+    slot 35 : 2
+    slot 36 : 2
+    slot 37 : 2
+    slot 38 : 2
+    slot 39 : 2
+    slot 40 : 2
+    slot 41 : 1 borrows
+    slot 42 : 3
+    slot 43 : 2
+    slot 44 : 2
+    slot 45 : 2
+    slot 46 : 2
+    slot 47 : 2
+    slot 48 : 2
+    slot 49 : 1 owns
+    site 0 "0"
+    site 1 "len(parts)"
+    site 2 "parts[i]"
+    site 3 "len(parts[i])"
+    site 4 "total + len(parts[i])"
+    site 5 "i + 1"
+    site 6 "len(parts) - 1"
+    site 7 "len(sep)"
+    site 8 "(len(parts) - 1) * len(sep)"
+    site 9 "total + (len(parts) - 1) * len(sep)"
+    site 10 "new(array of char, total)"
+    site 11 "r := new(array of char, total)"
+    site 12 "r[at]"
+    site 13 "sep[j]"
+    site 14 "at + 1"
+    site 15 "j + 1"
+    site 16 "part"
+    site 17 "len(part)"
+    site 18 "part[j]"
+    site 19 "r"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s8 k0
+      copy s2 s8
+      charge 1 stmt
+      load s9 k0
+      copy s5 s9
+      br L1
+    L1:
+      charge 1 cond
+      s10 = call std::len(s0) @1
+      lt s11 s5 s10
+      brif s11 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s0 s5 ref @2
+      s12 = call std::len(p0) @3
+      iadd s13 s2 s12 @4
+      copy s2 s13
+      charge 1 stmt
+      load s14 k1
+      iadd s15 s5 s14 @5
+      copy s5 s15
+      br L1
+    L2:
+      charge 1 cond
+      s16 = call std::len(s0) @1
+      load s17 k0
+      lt s18 s17 s16
+      brif s18 L5 L6
+    L5:
+      charge 1 stmt
+      s19 = call std::len(s0) @1
+      load s20 k1
+      isub s21 s19 s20 @6
+      s22 = call std::len(s1) @7
+      imul s23 s21 s22 @8
+      iadd s24 s2 s23 @9
+      copy s2 s24
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      chargedyn copy s2
+      newarray s25 0 s2 @10
+      chargedyn release s3
+      release s3 @10
+      move s3 s25
+      chargedyn release s25
+      release s25 @11
+      charge 1 stmt
+      load s26 k0
+      copy s4 s26
+      charge 1 stmt
+      load s27 k0
+      copy s5 s27
+      br L7
+    L7:
+      charge 1 cond
+      s28 = call std::len(s0) @1
+      lt s29 s5 s28
+      brif s29 L9 L8
+    L9:
+      charge 1 cond
+      load s30 k0
+      lt s31 s30 s5
+      brif s31 L11 L12
+    L11:
+      charge 1 stmt
+      load s32 k0
+      copy s6 s32
+      br L13
+    L13:
+      charge 1 cond
+      s33 = call std::len(s1) @7
+      lt s34 s6 s33
+      brif s34 L15 L14
+    L15:
+      charge 1 stmt
+      p1 = elem s3 s4 ref @12
+      p2 = elem s1 s6 ref @13
+      copy p1 p2
+      charge 1 stmt
+      load s35 k1
+      iadd s36 s4 s35 @14
+      copy s4 s36
+      charge 1 stmt
+      load s37 k1
+      iadd s38 s6 s37 @15
+      copy s6 s38
+      br L13
+    L14:
+      br L10
+    L12:
+      br L10
+    L10:
+      charge 1 stmt
+      p3 = elem s0 s5 ref @2
+      taken s7 p3
+      charge 1 stmt
+      load s39 k0
+      copy s6 s39
+      br L16
+    L16:
+      charge 1 cond
+      charge 1 borrow
+      borrow s41 s7 @16
+      s40 = call std::len(s41) @17
+      lt s42 s6 s40
+      brif s42 L18 L17
+    L18:
+      charge 1 stmt
+      p4 = elem s3 s4 ref @12
+      charge 1 tap
+      p5 = elem s7 s6 tap @18
+      copy p4 p5
+      charge 1 stmt
+      load s43 k1
+      iadd s44 s4 s43 @14
+      copy s4 s44
+      charge 1 stmt
+      load s45 k1
+      iadd s46 s6 s45 @15
+      copy s6 s46
+      br L16
+    L17:
+      charge 1 stmt
+      load s47 k1
+      iadd s48 s5 s47 @5
+      copy s5 s48
+      br L7
+    L8:
+      charge 1 stmt
+      chargedyn release s49
+      release s49 @19
+      move s49 s3
+      ret s49
+    L19:
+      ret
+  proc std::split params=2 result=4 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 1 param
+    slot 2 : 2
+    slot 3 : 4 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 3
+    slot 17 : 1 owns
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 4 owns
+    slot 26 : 2
+    slot 27 : 2
+    slot 28 : 2
+    slot 29 : 2
+    slot 30 : 2
+    slot 31 : 3
+    slot 32 : 3
+    slot 33 : 1 owns
+    slot 34 : 2
+    slot 35 : 1 owns
+    slot 36 : 2
+    slot 37 : 2
+    slot 38 : 2
+    slot 39 : 2
+    slot 40 : 2
+    slot 41 : 2
+    slot 42 : 2
+    slot 43 : 1 owns
+    slot 44 : 2
+    slot 45 : 2
+    slot 46 : 4 owns
+    site 0 "len(sep)"
+    site 1 "raise FormatError"
+    site 2 "1"
+    site 3 "0"
+    site 4 "len(s)"
+    site 5 "len(s) - len(sep)"
+    site 6 "substring(s, at, len(sep))"
+    site 7 "startsWith(substring(s, at, len(sep)), sep)"
+    site 8 "pieces + 1"
+    site 9 "at + len(sep)"
+    site 10 "at + 1"
+    site 11 "new(array of String, pieces)"
+    site 12 "r := new(array of String, pieces)"
+    site 13 "at"
+    site 14 "substring(s, hit, len(sep))"
+    site 15 "startsWith(substring(s, hit, len(sep)), sep)"
+    site 16 "r[which]"
+    site 17 "hit - at"
+    site 18 "substring(s, at, hit - at)"
+    site 19 "r[which] := substring(s, at, hit - at)"
+    site 20 "which + 1"
+    site 21 "hit + len(sep)"
+    site 22 "hit"
+    site 23 "hit + 1"
+    site 24 "len(s) - at"
+    site 25 "substring(s, at, len(s) - at)"
+    site 26 "r[which] := substring(s, at, len(s) - at)"
+    site 27 "r"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      s7 = call std::len(s1) @0
+      load s8 k0
+      eq s9 s7 s8
+      brif s9 L2 L3
+    L2:
+      charge 1 stmt
+      raise ::FormatError @1
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s10 k1
+      copy s2 s10
+      charge 1 stmt
+      load s11 k0
+      copy s4 s11
+      br L5
+    L5:
+      charge 1 cond
+      s12 = call std::len(s0) @4
+      s13 = call std::len(s1) @0
+      isub s14 s12 s13 @5
+      le s15 s4 s14
+      brif s15 L7 L6
+    L7:
+      charge 1 cond
+      s18 = call std::len(s1) @0
+      s17 = call std::substring(s0, s4, s18) @6
+      s16 = call std::startsWith(s17, s1) @7
+      chargedyn release s17
+      release s17 @7
+      brif s16 L9 L10
+    L9:
+      charge 1 stmt
+      load s19 k1
+      iadd s20 s2 s19 @8
+      copy s2 s20
+      charge 1 stmt
+      s21 = call std::len(s1) @0
+      iadd s22 s4 s21 @9
+      copy s4 s22
+      br L8
+    L10:
+      charge 1 stmt
+      load s23 k1
+      iadd s24 s4 s23 @10
+      copy s4 s24
+      br L8
+    L8:
+      br L5
+    L6:
+      charge 1 stmt
+      chargedyn copy s2
+      newarray s25 1 s2 @11
+      chargedyn release s3
+      release s3 @11
+      move s3 s25
+      chargedyn release s25
+      release s25 @12
+      charge 1 stmt
+      load s26 k0
+      copy s6 s26
+      charge 1 stmt
+      load s27 k0
+      copy s4 s27
+      charge 1 stmt
+      copy s5 s4
+      br L11
+    L11:
+      charge 1 cond
+      s28 = call std::len(s0) @4
+      s29 = call std::len(s1) @0
+      isub s30 s28 s29 @5
+      le s31 s5 s30
+      brif s31 L13 L12
+    L13:
+      charge 1 cond
+      s34 = call std::len(s1) @0
+      s33 = call std::substring(s0, s5, s34) @14
+      s32 = call std::startsWith(s33, s1) @15
+      chargedyn release s33
+      release s33 @15
+      brif s32 L15 L16
+    L15:
+      charge 1 stmt
+      p0 = elem s3 s6 ref @16
+      isub s36 s5 s4 @17
+      s35 = call std::substring(s0, s4, s36) @18
+      chargedyn release p0
+      release p0 @18
+      move p0 s35
+      chargedyn release s35
+      release s35 @19
+      charge 1 stmt
+      load s37 k1
+      iadd s38 s6 s37 @20
+      copy s6 s38
+      charge 1 stmt
+      s39 = call std::len(s1) @0
+      iadd s40 s5 s39 @21
+      copy s5 s40
+      charge 1 stmt
+      copy s4 s5
+      br L14
+    L16:
+      charge 1 stmt
+      load s41 k1
+      iadd s42 s5 s41 @23
+      copy s5 s42
+      br L14
+    L14:
+      br L11
+    L12:
+      charge 1 stmt
+      p1 = elem s3 s6 ref @16
+      s44 = call std::len(s0) @4
+      isub s45 s44 s4 @24
+      s43 = call std::substring(s0, s4, s45) @25
+      chargedyn release p1
+      release p1 @25
+      move p1 s43
+      chargedyn release s43
+      release s43 @26
+      charge 1 stmt
+      chargedyn release s46
+      release s46 @27
+      move s46 s3
+      ret s46
+    L17:
+      ret
+  proc std::repeat params=2 result=1 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 2 param
+    slot 2 : 1 owns
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 1 owns
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 3
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 3
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 1 owns
+    site 0 "raise NegativeSize"
+    site 1 "len(s)"
+    site 2 "len(s) * n"
+    site 3 "new(array of char, len(s) * n)"
+    site 4 "r := new(array of char, len(s) * n)"
+    site 5 "0"
+    site 6 "r[at]"
+    site 7 "s[j]"
+    site 8 "at + 1"
+    site 9 "j + 1"
+    site 10 "i + 1"
+    site 11 "r"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s6 k0
+      lt s7 s1 s6
+      brif s7 L2 L3
+    L2:
+      charge 1 stmt
+      raise ::NegativeSize @0
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      s8 = call std::len(s0) @1
+      imul s9 s8 s1 @2
+      chargedyn copy s9
+      newarray s10 0 s9 @3
+      chargedyn release s2
+      release s2 @3
+      move s2 s10
+      chargedyn release s10
+      release s10 @4
+      charge 1 stmt
+      load s11 k0
+      copy s5 s11
+      charge 1 stmt
+      load s12 k0
+      copy s3 s12
+      br L5
+    L5:
+      charge 1 cond
+      lt s13 s3 s1
+      brif s13 L7 L6
+    L7:
+      charge 1 stmt
+      load s14 k0
+      copy s4 s14
+      br L8
+    L8:
+      charge 1 cond
+      s15 = call std::len(s0) @1
+      lt s16 s4 s15
+      brif s16 L10 L9
+    L10:
+      charge 1 stmt
+      p0 = elem s2 s5 ref @6
+      p1 = elem s0 s4 ref @7
+      copy p0 p1
+      charge 1 stmt
+      load s17 k1
+      iadd s18 s5 s17 @8
+      copy s5 s18
+      charge 1 stmt
+      load s19 k1
+      iadd s20 s4 s19 @9
+      copy s4 s20
+      br L8
+    L9:
+      charge 1 stmt
+      load s21 k1
+      iadd s22 s3 s21 @10
+      copy s3 s22
+      br L5
+    L6:
+      charge 1 stmt
+      chargedyn release s23
+      release s23 @11
+      move s23 s2
+      ret s23
+    L11:
+      ret
+  proc std::padLeft params=3 result=1 places=3 defers=0
+    slot 0 : 1 param
+    slot 1 : 2 param
+    slot 2 : 0 param
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 1 owns
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 3
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 1 owns
+    site 0 "len(s)"
+    site 1 "width - len(s)"
+    site 2 "0"
+    site 3 "len(s) + fill"
+    site 4 "new(array of char, len(s) + fill)"
+    site 5 "r := new(array of char, len(s) + fill)"
+    site 6 "r[i]"
+    site 7 "c"
+    site 8 "i + 1"
+    site 9 "r[fill + i]"
+    site 10 "fill + i"
+    site 11 "s[i]"
+    site 12 "r"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s6 = call std::len(s0) @0
+      isub s7 s1 s6 @1
+      copy s4 s7
+      charge 1 cond
+      load s8 k0
+      lt s9 s4 s8
+      brif s9 L2 L3
+    L2:
+      charge 1 stmt
+      load s10 k0
+      copy s4 s10
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      s11 = call std::len(s0) @0
+      iadd s12 s11 s4 @3
+      chargedyn copy s12
+      newarray s13 0 s12 @4
+      chargedyn release s3
+      release s3 @4
+      move s3 s13
+      chargedyn release s13
+      release s13 @5
+      charge 1 stmt
+      load s14 k0
+      copy s5 s14
+      br L4
+    L4:
+      charge 1 cond
+      lt s15 s5 s4
+      brif s15 L6 L5
+    L6:
+      charge 1 stmt
+      p0 = elem s3 s5 ref @6
+      copy p0 s2
+      charge 1 stmt
+      load s16 k1
+      iadd s17 s5 s16 @8
+      copy s5 s17
+      br L4
+    L5:
+      charge 1 stmt
+      load s18 k0
+      copy s5 s18
+      br L7
+    L7:
+      charge 1 cond
+      s19 = call std::len(s0) @0
+      lt s20 s5 s19
+      brif s20 L9 L8
+    L9:
+      charge 1 stmt
+      iadd s21 s4 s5 @10
+      p1 = elem s3 s21 ref @9
+      p2 = elem s0 s5 ref @11
+      copy p1 p2
+      charge 1 stmt
+      load s22 k1
+      iadd s23 s5 s22 @8
+      copy s5 s23
+      br L7
+    L8:
+      charge 1 stmt
+      chargedyn release s24
+      release s24 @12
+      move s24 s3
+      ret s24
+    L10:
+      ret
+  proc std::padRight params=3 result=1 places=3 defers=0
+    slot 0 : 1 param
+    slot 1 : 2 param
+    slot 2 : 0 param
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 1 owns
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 3
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 3
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 1 owns
+    site 0 "len(s)"
+    site 1 "width - len(s)"
+    site 2 "0"
+    site 3 "len(s) + fill"
+    site 4 "new(array of char, len(s) + fill)"
+    site 5 "r := new(array of char, len(s) + fill)"
+    site 6 "r[i]"
+    site 7 "s[i]"
+    site 8 "i + 1"
+    site 9 "r[len(s) + i]"
+    site 10 "len(s) + i"
+    site 11 "c"
+    site 12 "r"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s6 = call std::len(s0) @0
+      isub s7 s1 s6 @1
+      copy s4 s7
+      charge 1 cond
+      load s8 k0
+      lt s9 s4 s8
+      brif s9 L2 L3
+    L2:
+      charge 1 stmt
+      load s10 k0
+      copy s4 s10
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      s11 = call std::len(s0) @0
+      iadd s12 s11 s4 @3
+      chargedyn copy s12
+      newarray s13 0 s12 @4
+      chargedyn release s3
+      release s3 @4
+      move s3 s13
+      chargedyn release s13
+      release s13 @5
+      charge 1 stmt
+      load s14 k0
+      copy s5 s14
+      br L4
+    L4:
+      charge 1 cond
+      s15 = call std::len(s0) @0
+      lt s16 s5 s15
+      brif s16 L6 L5
+    L6:
+      charge 1 stmt
+      p0 = elem s3 s5 ref @6
+      p1 = elem s0 s5 ref @7
+      copy p0 p1
+      charge 1 stmt
+      load s17 k1
+      iadd s18 s5 s17 @8
+      copy s5 s18
+      br L4
+    L5:
+      charge 1 stmt
+      load s19 k0
+      copy s5 s19
+      br L7
+    L7:
+      charge 1 cond
+      lt s20 s5 s4
+      brif s20 L9 L8
+    L9:
+      charge 1 stmt
+      s21 = call std::len(s0) @0
+      iadd s22 s21 s5 @10
+      p2 = elem s3 s22 ref @9
+      copy p2 s2
+      charge 1 stmt
+      load s23 k1
+      iadd s24 s5 s23 @8
+      copy s5 s24
+      br L7
+    L8:
+      charge 1 stmt
+      chargedyn release s25
+      release s25 @12
+      move s25 s3
+      ret s25
+    L10:
+      ret
+  proc std::isSpace params=1 result=3 places=0 defers=0
+    slot 0 : 0 param
+    slot 1 : 3
+    slot 2 : 3
+    slot 3 : 3
+    slot 4 : 3
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 3
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 3
+    site 0 "ord(c)"
+    site 1 "(ord(c) = 32) or (ord(c) = 9) or (ord(c) = 10) or (ord(c) = 13)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s5 = call std::ord(s0) @0
+      load s6 k5
+      eq s7 s5 s6
+      copy s4 s7
+      brif s4 L2 L1
+    L1:
+      s8 = call std::ord(s0) @0
+      load s9 k6
+      eq s10 s8 s9
+      copy s4 s10
+      br L2
+    L2:
+      copy s3 s4
+      brif s3 L4 L3
+    L3:
+      s11 = call std::ord(s0) @0
+      load s12 k7
+      eq s13 s11 s12
+      copy s3 s13
+      br L4
+    L4:
+      copy s2 s3
+      brif s2 L6 L5
+    L5:
+      s14 = call std::ord(s0) @0
+      load s15 k8
+      eq s16 s14 s15
+      copy s2 s16
+      br L6
+    L6:
+      copy s1 s2
+      ret s1
+    L7:
+      ret
+  proc std::trim params=1 result=1 places=2 defers=0
+    slot 0 : 1 param
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 3
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 3
+    slot 13 : 3
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 1 owns
+    slot 19 : 1 owns
+    slot 20 : 2
+    site 0 "0"
+    site 1 "len(s)"
+    site 2 "s[first]"
+    site 3 "isSpace(s[first])"
+    site 4 "first + 1"
+    site 5 "s[last - 1]"
+    site 6 "last - 1"
+    site 7 "isSpace(s[last - 1])"
+    site 8 "last - first"
+    site 9 "substring(s, first, last - first)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      copy s1 s3
+      br L1
+    L1:
+      charge 1 cond
+      s5 = call std::len(s0) @1
+      lt s6 s1 s5
+      copy s4 s6
+      brif s4 L3 L4
+    L3:
+      p0 = elem s0 s1 ref @2
+      s7 = call std::isSpace(p0) @3
+      copy s4 s7
+      br L4
+    L4:
+      brif s4 L5 L2
+    L5:
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s1 s8 @4
+      copy s1 s9
+      br L1
+    L2:
+      charge 1 stmt
+      s10 = call std::len(s0) @1
+      copy s2 s10
+      br L6
+    L6:
+      charge 1 cond
+      lt s12 s1 s2
+      copy s11 s12
+      brif s11 L8 L9
+    L8:
+      load s14 k1
+      isub s15 s2 s14 @6
+      p1 = elem s0 s15 ref @5
+      s13 = call std::isSpace(p1) @7
+      copy s11 s13
+      br L9
+    L9:
+      brif s11 L10 L7
+    L10:
+      charge 1 stmt
+      load s16 k1
+      isub s17 s2 s16 @6
+      copy s2 s17
+      br L6
+    L7:
+      charge 1 stmt
+      isub s20 s2 s1 @8
+      s19 = call std::substring(s0, s1, s20) @9
+      chargedyn release s18
+      release s18 @9
+      move s18 s19
+      chargedyn release s19
+      release s19 @9
+      ret s18
+    L11:
+      ret
+module StdLibrary
+  proc StdLibrary::start params=0 result=- places=0 defers=0
+    slot 0 : 4 owns
+    slot 1 : 1 owns
+    slot 2 : 1 owns
+    slot 3 : 1 owns
+    slot 4 : 1 owns
+    slot 5 : 2
+    slot 6 : 1 owns
+    slot 7 : 1 owns
+    slot 8 : 1 owns
+    slot 9 : 1 owns
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 1 owns
+    slot 13 : 2
+    slot 14 : 1 owns
+    slot 15 : 1 owns
+    slot 16 : 2
+    slot 17 : 4 owns
+    slot 18 : 1 owns
+    slot 19 : 1 owns
+    slot 20 : 1 owns
+    slot 21 : 1 owns
+    slot 22 : 1 owns
+    slot 23 : 1 owns
+    slot 24 : 2
+    slot 25 : 1 owns
+    slot 26 : 1 owns
+    slot 27 : 2
+    slot 28 : 0
+    slot 29 : 1 owns
+    slot 30 : 1 owns
+    slot 31 : 2
+    slot 32 : 0
+    slot 33 : 1 owns
+    slot 34 : 1 owns
+    slot 35 : 3
+    slot 36 : 3
+    slot 37 : 3
+    slot 38 : 1 owns
+    slot 39 : 1 owns
+    slot 40 : 3
+    slot 41 : 1 owns
+    slot 42 : 1 owns
+    slot 43 : 3
+    slot 44 : 1 owns
+    slot 45 : 1 owns
+    slot 46 : 1 owns
+    site 0 "\"a\""
+    site 1 "\"b\""
+    site 2 "concat(\"a\", \"b\")"
+    site 3 "writeLine(concat(\"a\", \"b\"))"
+    site 4 "stringcmp(\"a\", \"b\")"
+    site 5 "intStr(stringcmp(\"a\", \"b\"))"
+    site 6 "writeLine(intStr(stringcmp(\"a\", \"b\")))"
+    site 7 "\"hello\""
+    site 8 "substring(\"hello\", 1, 3)"
+    site 9 "writeLine(substring(\"hello\", 1, 3))"
+    site 10 "\"ll\""
+    site 11 "find(\"hello\", \"ll\", 0)"
+    site 12 "intStr(find(\"hello\", \"ll\", 0))"
+    site 13 "writeLine(intStr(find(\"hello\", \"ll\", 0)))"
+    site 14 "\"a,b\""
+    site 15 "\",\""
+    site 16 "split(\"a,b\", \",\")"
+    site 17 "parts := split(\"a,b\", \",\")"
+    site 18 "\"-\""
+    site 19 "join(parts, \"-\")"
+    site 20 "writeLine(join(parts, \"-\"))"
+    site 21 "\"ab\""
+    site 22 "repeat(\"ab\", 2)"
+    site 23 "writeLine(repeat(\"ab\", 2))"
+    site 24 "\"7\""
+    site 25 "padLeft(\"7\", 3, '0')"
+    site 26 "writeLine(padLeft(\"7\", 3, '0'))"
+    site 27 "padRight(\"7\", 3, '0')"
+    site 28 "writeLine(padRight(\"7\", 3, '0'))"
+    site 29 "\" x \""
+    site 30 "trim(\" x \")"
+    site 31 "writeLine(trim(\" x \"))"
+    site 32 "\"he\""
+    site 33 "startsWith(\"hello\", \"he\")"
+    site 34 "\"lo\""
+    site 35 "endsWith(\"hello\", \"lo\")"
+    site 36 "stringEqual(\"a\", \"a\")"
+    site 37 "startsWith(\"hello\", \"he\") and endsWith(\"hello\", \"lo\") and stringEqual(\"a\", \"a\")"
+    site 38 "\"yes\""
+    site 39 "writeLine(\"yes\")"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      newtext s2 k9 @0
+      charge 2 copy
+      newtext s3 k10 @1
+      s1 = call std::concat(s2, s3) @2
+      call std::writeLine(s1) @3
+      chargedyn release s3
+      release s3 @3
+      chargedyn release s2
+      release s2 @3
+      chargedyn release s1
+      release s1 @3
+      charge 1 stmt
+      charge 2 copy
+      newtext s6 k9 @0
+      charge 2 copy
+      newtext s7 k10 @1
+      s5 = call std::stringcmp(s6, s7) @4
+      s4 = call std::intStr(s5) @5
+      call std::writeLine(s4) @6
+      chargedyn release s7
+      release s7 @6
+      chargedyn release s6
+      release s6 @6
+      chargedyn release s4
+      release s4 @6
+      charge 1 stmt
+      charge 2 copy
+      newtext s9 k11 @7
+      load s10 k1
+      load s11 k12
+      s8 = call std::substring(s9, s10, s11) @8
+      call std::writeLine(s8) @9
+      chargedyn release s9
+      release s9 @9
+      chargedyn release s8
+      release s8 @9
+      charge 1 stmt
+      charge 2 copy
+      newtext s14 k11 @7
+      charge 2 copy
+      newtext s15 k13 @10
+      load s16 k0
+      s13 = call std::find(s14, s15, s16) @11
+      s12 = call std::intStr(s13) @12
+      call std::writeLine(s12) @13
+      chargedyn release s15
+      release s15 @13
+      chargedyn release s14
+      release s14 @13
+      chargedyn release s12
+      release s12 @13
+      charge 1 stmt
+      charge 2 copy
+      newtext s18 k14 @14
+      charge 2 copy
+      newtext s19 k15 @15
+      s17 = call std::split(s18, s19) @16
+      chargedyn release s0
+      release s0 @16
+      move s0 s17
+      chargedyn release s19
+      release s19 @17
+      chargedyn release s18
+      release s18 @17
+      chargedyn release s17
+      release s17 @17
+      charge 1 stmt
+      charge 2 copy
+      newtext s21 k16 @18
+      s20 = call std::join(s0, s21) @19
+      call std::writeLine(s20) @20
+      chargedyn release s21
+      release s21 @20
+      chargedyn release s20
+      release s20 @20
+      charge 1 stmt
+      charge 2 copy
+      newtext s23 k17 @21
+      load s24 k18
+      s22 = call std::repeat(s23, s24) @22
+      call std::writeLine(s22) @23
+      chargedyn release s23
+      release s23 @23
+      chargedyn release s22
+      release s22 @23
+      charge 1 stmt
+      charge 2 copy
+      newtext s26 k19 @24
+      load s27 k12
+      load s28 k20
+      s25 = call std::padLeft(s26, s27, s28) @25
+      call std::writeLine(s25) @26
+      chargedyn release s26
+      release s26 @26
+      chargedyn release s25
+      release s25 @26
+      charge 1 stmt
+      charge 2 copy
+      newtext s30 k19 @24
+      load s31 k12
+      load s32 k20
+      s29 = call std::padRight(s30, s31, s32) @27
+      call std::writeLine(s29) @28
+      chargedyn release s30
+      release s30 @28
+      chargedyn release s29
+      release s29 @28
+      charge 1 stmt
+      charge 2 copy
+      newtext s34 k21 @29
+      s33 = call std::trim(s34) @30
+      call std::writeLine(s33) @31
+      chargedyn release s34
+      release s34 @31
+      chargedyn release s33
+      release s33 @31
+      charge 1 cond
+      charge 2 copy
+      newtext s38 k11 @7
+      charge 2 copy
+      newtext s39 k22 @32
+      s37 = call std::startsWith(s38, s39) @33
+      copy s36 s37
+      brif s36 L2 L3
+    L2:
+      charge 2 copy
+      newtext s41 k11 @7
+      charge 2 copy
+      newtext s42 k23 @34
+      s40 = call std::endsWith(s41, s42) @35
+      copy s36 s40
+      br L3
+    L3:
+      copy s35 s36
+      brif s35 L4 L5
+    L4:
+      charge 2 copy
+      newtext s44 k9 @0
+      charge 2 copy
+      newtext s45 k9 @0
+      s43 = call std::stringEqual(s44, s45) @36
+      copy s35 s43
+      br L5
+    L5:
+      chargedyn release s45
+      release s45 @37
+      chargedyn release s44
+      release s44 @37
+      chargedyn release s42
+      release s42 @37
+      chargedyn release s41
+      release s41 @37
+      chargedyn release s39
+      release s39 @37
+      chargedyn release s38
+      release s38 @37
+      brif s35 L6 L7
+    L6:
+      charge 1 stmt
+      charge 2 copy
+      newtext s46 k24 @38
+      call std::writeLine(s46) @39
+      chargedyn release s46
+      release s46 @39
+      br L1
+    L7:
+      br L1
+    L1:
+      ret

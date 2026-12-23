@@ -15,24 +15,36 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
+  0 char
   1 refarray 0
-  2 bool
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 refarray 2
 constants
   0 int 0
   1 int 1
-  2 int 1000
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 1000
+module std (elided: see conformance__std.ir)
 module SharedValues
-  share Squares : 1
-    proc SharedValues::(initialization of SharedValues::Squares) params=0 result=1 places=0 defers=0
-      slot 0 : 1 owns
-      slot 1 : 1 owns
-      slot 2 : 0
+  share Squares : 6
+    proc SharedValues::(initialization of SharedValues::Squares) params=0 result=6 places=0 defers=0
+      slot 0 : 6 owns
+      slot 1 : 6 owns
+      slot 2 : 2
       site 0 "squares(1000)"
       L0:
         charge 1 entry
         charge 1 stmt
-        load s2 k2
+        load s2 k9
         s1 = call SharedValues::squares(s2) @0
         chargedyn release s0
         release s0 @0
@@ -42,17 +54,17 @@ module SharedValues
         ret s0
       L1:
         ret
-  proc SharedValues::squares params=1 result=1 places=1 defers=0
-    slot 0 : 0 param
-    slot 1 : 1 owns
-    slot 2 : 0
-    slot 3 : 1 owns
-    slot 4 : 0
-    slot 5 : 2
-    slot 6 : 0
-    slot 7 : 0
-    slot 8 : 0
-    slot 9 : 1 owns
+  proc SharedValues::squares params=1 result=6 places=1 defers=0
+    slot 0 : 2 param
+    slot 1 : 6 owns
+    slot 2 : 2
+    slot 3 : 6 owns
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 6 owns
     site 0 "new(array of int, n)"
     site 1 "a := new(array of int, n)"
     site 2 "0"
@@ -64,7 +76,7 @@ module SharedValues
       charge 1 entry
       charge 1 stmt
       chargedyn copy s0
-      newarray s3 0 s0 @0
+      newarray s3 2 s0 @0
       chargedyn release s1
       release s1 @0
       move s1 s3
@@ -96,9 +108,9 @@ module SharedValues
       ret s9
     L4:
       ret
-  proc SharedValues::square params=1 result=0 places=2 defers=0
-    slot 0 : 0 param
-    slot 1 : 0
+  proc SharedValues::square params=1 result=2 places=2 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
     site 0 "Squares[i]"
     L0:
       charge 1 entry

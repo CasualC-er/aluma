@@ -15,14 +15,23 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
-  1 bool
-  2 char
-  3 refarray 2
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
 constants
   0 int 0
-  1 bool true
-  2 int 1
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
 module Steps
   proc Steps::blowUp params=0 result=- places=0 defers=0
     site 0 "raise Overflow"
@@ -33,12 +42,12 @@ module Steps
     L1:
       ret
   proc Steps::start params=0 result=- places=0 defers=0
-    slot 0 : 0
-    slot 1 : 0
-    slot 2 : 1
-    slot 3 : 0
-    slot 4 : 0
-    slot 5 : 3 owns
+    slot 0 : 2
+    slot 1 : 2
+    slot 2 : 3
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 1 owns
     region 0
       catch ::Overflow -> L5
     site 0 "0"
@@ -54,7 +63,7 @@ module Steps
       br L1
     L1:
       charge 1 cond
-      load s2 k1
+      load s2 k4
       brif s2 L3 L2
     L3:
       tryenter 0
@@ -64,7 +73,7 @@ module Steps
       br L4
     L5:
       charge 1 stmt
-      load s3 k2
+      load s3 k1
       iadd s4 s0 s3 @2
       copy s0 s4
       br L4

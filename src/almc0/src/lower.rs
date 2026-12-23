@@ -1565,6 +1565,21 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// The `ref` form of a `tap` type: `tap T` to `ref T`, `tap array of T` to
+    /// `ref array of T`. `None` when it is not a tap at all.
+    ///
+    /// The two forms reach the same thing and differ only in whether the reference owns
+    /// and what a dereference costs [7.6], [8.4], which is why one converts to the other
+    /// at a call and nowhere else.
+    fn reference_form(&mut self, ty: ir::TypeId) -> Option<ir::TypeId> {
+        let made = match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
+            ir::IrType::Tap(t) => ir::IrType::Ref(*t),
+            ir::IrType::TapArray(t) => ir::IrType::RefArray(*t),
+            _ => return None,
+        };
+        Some(self.low.ir_types.intern(made))
+    }
+
     /// What a reference reaches, or the type itself when it is not one.
     fn referent(&self, ty: ir::TypeId) -> ir::TypeId {
         match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
@@ -2540,6 +2555,22 @@ impl Body<'_, '_, '_> {
             // temporary is what is aliased" [7.2] — which `value` already does, since a
             // designator gives its own place and everything else a fresh slot.
             let mut place = self.value(a, want)?;
+
+            // No parameter type at all means one of [9]'s polymorphic built-ins, whose
+            // signature no table can state -- `len` is "the length of any array". None of
+            // them takes a `tap`: every runtime-supplied procedure takes a reference (abi
+            // §5, §12), so a `tap` argument to one still has to be converted, and with no
+            // `want` to compare against, nothing did. `len(part)` on a `tap array of char`
+            // handed `alm.std.len` the tap word -- a handle and a generation -- as if it
+            // were a payload pointer, and the program read wild memory.
+            let want = match want {
+                Some(w) => Some(w),
+                None => self
+                    .type_of_place(place)
+                    .filter(|got| self.low.ir_types.is_tap(*got))
+                    .and_then(|got| self.reference_form(got)),
+            };
+
             // But an alias is only possible when the two are the *same* storage. A
             // `tap` parameter given a `ref` argument is not: taking a tap is an
             // assignment [7.6], and the tap is a different value from the owner. So the

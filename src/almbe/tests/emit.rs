@@ -83,7 +83,16 @@ fn emit_case(dir: &Path, main: &str) -> Result<String, String> {
         .0;
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
-    let loaded = almc0::load::load(&dir.join(main), &options.path, &mut sources, &mut diags);
+    // `--std`, as the compiler driver passes it: `std` is imported into every module
+    // automatically [4.1], and the Alúma-written part of it lives in `lib/std`.
+    let std_dir = repo_root().join("lib/std");
+    let loaded = almc0::load::load(
+        &dir.join(main),
+        &options.path,
+        std_dir.to_str(),
+        &mut sources,
+        &mut diags,
+    );
     let symbols = almc0::resolve::resolve(&loaded, &mut diags);
     let consts = almc0::consts::evaluate(&loaded, &mut diags);
     let types = almc0::types::build(&loaded, &consts, &options, &mut diags);

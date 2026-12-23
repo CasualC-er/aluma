@@ -415,7 +415,7 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | `ord`, `chr` with `InvalidCharacter` outside the code points [9] | `tests/conformance/run-library` | tested |
 | `intStr`, `charStr`, `strInt` and [9.2]'s number text: digits, an optional `-`, leading zeros, no `+` | `tests/conformance/run-library` | tested |
 | `strInt` raises `FormatError` on text that is not a number and `Overflow` on one out of range [9.2] | `tests/conformance/run-library` | partial (`Overflow` is not pinned) |
-| `readLine()` answers the line without its terminator, or `nil` at end of input [9.2] | `tests/docs/guide/022-1-two-small-programs` | todo (blocked on `concat`) |
+| `readLine()` answers the line without its terminator, or `nil` at end of input [9.2] | `tests/docs/guide/022-1-two-small-programs` | tested |
 | text is UTF-8 and the encoding happens at the edges; bytes read as text that are not valid UTF-8 raise `BadEncoding` [9.2], [7.5] | `text::tests::bytes_that_are_not_utf8_are_bad_encoding` | tested |
 | text written that holds a value which is not a Unicode code point raises `BadEncoding` [7.5] | `text::tests::a_char_that_is_not_a_code_point_is_bad_encoding_on_the_way_out` | tested |
 | `args()` answers the command line without the program name, as a `ref array of String` [9.1] | `tests/conformance/run-args`, `stdlib::tests::args_skips_the_program_name_and_copies_each_time` | tested |
@@ -450,6 +450,21 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a corpus program that does not terminate is a failure of the gate, named, not a hang | `almbe run::wait_or_kill` (mutation-tested) | tested |
 | the archive the gate links against is the one just built, not whatever was there | `almbe run::runtime_archive` | tested |
 | a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+| the Alúma-written part of `std` is compiled by the same compiler as a user program, from `--std` [9.4] | `tests/conformance/std`, `tests/conformance/std-tests` | tested |
+| `std` is loaded first, whether or not it has a source file: every module imports it [4.1], [4.2] | `load::tests::std_is_always_first` | tested |
+| a `std.alm` on `--path` is **not** the standard library: `std` cannot be declared [4.1] | `load::tests::a_std_alm_on_the_module_path_is_not_the_standard_library` | tested |
+| `concat`, `stringcmp`, `stringEqual`: a new string, lexicographic order of char codes, same length and characters [9] | `tests/conformance/std-tests` | tested |
+| `substring(s, start, n)`: at most `n`, `IndexRange` outside 0 to `len(s)`, `NegativeSize` for a negative `n` [9.4] | `tests/conformance/std-tests` | tested |
+| `find(s, t, from)`: the lowest index at or after `from`, or -1; an empty `t` is found at `from`; `IndexRange` on `from` [9.4] | `tests/conformance/std-tests` | tested |
+| `startsWith`, `endsWith` [9.4] | `tests/conformance/std-tests` | tested |
+| `join(parts, sep)` puts `sep` between the parts [9.4] | `tests/conformance/std-tests` | tested |
+| `split(s, sep)`: at least one element, adjacent separators give empty pieces, an empty `sep` raises `FormatError` [9.4] | `tests/conformance/std-tests` | tested |
+| `repeat(s, n)`: `n` copies, `NegativeSize` for a negative `n` [9.4] | `tests/conformance/std-tests` | tested |
+| `padLeft`, `padRight`: to `width` with `c`, and a **copy** of `s` when it is already long enough [9.4] | `tests/conformance/std-tests` | tested |
+| `trim(s)` removes space, tab, line feed and carriage return, and nothing else [9.4] | `tests/conformance/std-tests` | tested |
+| a `tap` argument given to a polymorphic built-in is converted like any other, since no runtime procedure takes a tap (A-010, abi §5) | `tests/conformance/std-tests` (`len` on a `tap array of char`) | tested |
+| a selection through a `tap array of T` is charged as a tap, not as a ref [8.4] (ir §3.8) | `tests/conformance/std`, `tests/conformance/std-tests` | tested |
+| a test module is named after what it tests with `Test` at the end, checks with `assert`, returns 0 (style guide §14) | `tests/conformance/std-tests` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 

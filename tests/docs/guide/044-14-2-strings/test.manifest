@@ -3,6 +3,8 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = Strings.alm
-exit = 0
+# The document states no status for this example.
+# `band(0xFF, 0x0F)` is 0x0F.
+exit = 15
 
 [stdout] ignore

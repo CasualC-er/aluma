@@ -1,0 +1,8 @@
+# name: the tests for lib/std/std.alm
+# source: documentation/language_reference.md:9.4, documentation/style_guide.md:14
+mode = run
+main = stdTest.alm
+exit = 0
+
+[stdout]
+std ok

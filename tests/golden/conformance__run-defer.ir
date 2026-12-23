@@ -19,22 +19,30 @@ types
   1 refarray 0
   2 int
   3 bool
+  4 refarray 1
+  5 taparray 0
 constants
-  0 int 1
-  1 text "one"
-  2 int 2
-  3 text "two"
-  4 int 3
-  5 text "three"
-  6 text "second recorded, first to run"
-  7 text "taken"
-  8 text "body"
-  9 text "still runs"
-  10 bool false
-  11 bool true
-  12 int 0
-  13 int 7
-  14 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "one"
+  10 int 2
+  11 text "two"
+  12 int 3
+  13 text "three"
+  14 text "second recorded, first to run"
+  15 text "taken"
+  16 text "body"
+  17 text "still runs"
+  18 int 7
+  19 int 255
+module std (elided: see conformance__std.ir)
 module Defer
   exception Late
   proc Defer::note params=1 result=- places=0 defers=0
@@ -65,13 +73,13 @@ module Defer
     L0:
       charge 1 entry
       charge 1 cond
-      load s1 k0
+      load s1 k1
       eq s2 s0 s1
       brif s2 L2 L3
     L2:
       charge 1 stmt
       charge 2 copy
-      newtext s3 k1 @0
+      newtext s3 k9 @0
       call std::writeLine(s3) @1
       chargedyn release s3
       release s3 @1
@@ -80,13 +88,13 @@ module Defer
       br L1
     L1:
       charge 1 cond
-      load s4 k2
+      load s4 k10
       eq s5 s0 s4
       brif s5 L5 L6
     L5:
       charge 1 stmt
       charge 2 copy
-      newtext s6 k3 @2
+      newtext s6 k11 @2
       call std::writeLine(s6) @3
       chargedyn release s6
       release s6 @3
@@ -95,13 +103,13 @@ module Defer
       br L4
     L4:
       charge 1 cond
-      load s7 k4
+      load s7 k12
       eq s8 s0 s7
       brif s8 L8 L9
     L8:
       charge 1 stmt
       charge 2 copy
-      newtext s9 k5 @4
+      newtext s9 k13 @4
       call std::writeLine(s9) @5
       chargedyn release s9
       release s9 @5
@@ -123,16 +131,16 @@ module Defer
     L0:
       charge 1 entry
       charge 1 stmt
-      load s1 k0
+      load s1 k1
       copy s0 s1
       charge 1 stmt
       deferrec 0 Defer::show(s0) @1
       charge 1 stmt
       charge 3 copy
-      newtext s2 k6 @2
+      newtext s2 k14 @2
       deferrec 1 Defer::note(s2) @3
       charge 1 stmt
-      load s3 k4
+      load s3 k12
       copy s0 s3
       ret
   proc Defer::skipped params=1 result=- places=0 defers=1
@@ -150,7 +158,7 @@ module Defer
     L2:
       charge 1 stmt
       charge 2 copy
-      newtext s1 k7 @0
+      newtext s1 k15 @0
       deferrec 0 Defer::note(s1) @1
       br L1
     L3:
@@ -158,7 +166,7 @@ module Defer
     L1:
       charge 1 stmt
       charge 2 copy
-      newtext s2 k8 @2
+      newtext s2 k16 @2
       call Defer::note(s2) @3
       chargedyn release s2
       release s2 @3
@@ -172,7 +180,7 @@ module Defer
       charge 1 entry
       charge 1 stmt
       charge 2 copy
-      newtext s0 k9 @0
+      newtext s0 k17 @0
       deferrec 0 Defer::note(s0) @1
       charge 1 stmt
       raise Defer::Late @2
@@ -203,13 +211,13 @@ module Defer
       charge 1 stmt
       call Defer::reversed() @0
       charge 1 stmt
-      load s1 k10
+      load s1 k3
       call Defer::skipped(s1) @1
       charge 1 stmt
-      load s2 k11
+      load s2 k4
       call Defer::skipped(s2) @2
       charge 1 stmt
-      load s3 k12
+      load s3 k0
       copy s0 s3
       tryenter 0
       charge 1 stmt
@@ -218,17 +226,17 @@ module Defer
       br L1
     L2:
       charge 1 stmt
-      load s4 k13
+      load s4 k18
       copy s0 s4
       br L1
     L1:
       charge 1 stmt
       copy s5 s0
-      load s6 k12
+      load s6 k0
       le s7 s6 s5
       brif s7 L3 L4
     L3:
-      load s8 k14
+      load s8 k19
       le s9 s5 s8
       brif s9 L5 L4
     L4:

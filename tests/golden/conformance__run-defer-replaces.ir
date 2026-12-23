@@ -17,8 +17,22 @@ total-memory=1073741824
 types
   0 char
   1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
 constants
-  0 text "quiet ran"
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "quiet ran"
+module std (elided: see conformance__std.ir)
 module Replaces
   exception First
   exception Second
@@ -38,7 +52,7 @@ module Replaces
       charge 1 entry
       charge 1 stmt
       charge 2 copy
-      newtext s0 k0 @0
+      newtext s0 k9 @0
       call std::writeLine(s0) @1
       chargedyn release s0
       release s0 @1

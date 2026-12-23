@@ -15,27 +15,39 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
+  0 char
   1 refarray 0
-  2 bool
-  3 fixed(9,2)
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 refarray 2
+  7 fixed(9,2)
 constants
   0 int 0
   1 int 1
-  2 int 8
-  3 int 2
-  4 fixed 125 scale 2
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 8
+  10 int 2
+  11 fixed 125 scale 2
+module std (elided: see conformance__std.ir)
 module Tables
-  share First : 1
-    proc Tables::(initialization of Tables::First) params=0 result=1 places=0 defers=0
-      slot 0 : 1 owns
-      slot 1 : 1 owns
-      slot 2 : 0
+  share First : 6
+    proc Tables::(initialization of Tables::First) params=0 result=6 places=0 defers=0
+      slot 0 : 6 owns
+      slot 1 : 6 owns
+      slot 2 : 2
       site 0 "fill(Size)"
       L0:
         charge 1 entry
         charge 1 stmt
-        load s2 k2
+        load s2 k9
         s1 = call Tables::fill(s2) @0
         chargedyn release s0
         release s0 @0
@@ -45,16 +57,16 @@ module Tables
         ret s0
       L1:
         ret
-  share Second : 1
-    proc Tables::(initialization of Tables::Second) params=0 result=1 places=0 defers=0
-      slot 0 : 1 owns
-      slot 1 : 1 owns
-      slot 2 : 0
+  share Second : 6
+    proc Tables::(initialization of Tables::Second) params=0 result=6 places=0 defers=0
+      slot 0 : 6 owns
+      slot 1 : 6 owns
+      slot 2 : 2
       site 0 "fill(Size)"
       L0:
         charge 1 entry
         charge 1 stmt
-        load s2 k2
+        load s2 k9
         s1 = call Tables::fill(s2) @0
         chargedyn release s0
         release s0 @0
@@ -64,16 +76,16 @@ module Tables
         ret s0
       L1:
         ret
-  proc Tables::fill params=1 result=1 places=1 defers=0
-    slot 0 : 0 param
-    slot 1 : 1 owns
-    slot 2 : 0
-    slot 3 : 1 owns
-    slot 4 : 0
-    slot 5 : 2
-    slot 6 : 0
-    slot 7 : 0
-    slot 8 : 1 owns
+  proc Tables::fill params=1 result=6 places=1 defers=0
+    slot 0 : 2 param
+    slot 1 : 6 owns
+    slot 2 : 2
+    slot 3 : 6 owns
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 6 owns
     site 0 "new(array of int, n)"
     site 1 "a := new(array of int, n)"
     site 2 "0"
@@ -85,7 +97,7 @@ module Tables
       charge 1 entry
       charge 1 stmt
       chargedyn copy s0
-      newarray s3 0 s0 @0
+      newarray s3 2 s0 @0
       chargedyn release s1
       release s1 @0
       move s1 s3
@@ -116,9 +128,9 @@ module Tables
       ret s8
     L4:
       ret
-  proc Tables::own params=1 result=0 places=2 defers=0
-    slot 0 : 0 param
-    slot 1 : 0
+  proc Tables::own params=1 result=2 places=2 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
     site 0 "Second[i]"
     L0:
       charge 1 entry
@@ -131,14 +143,14 @@ module Tables
       ret
 module Reader
   proc Reader::start params=0 result=- places=4 defers=0
-    slot 0 : 0
-    slot 1 : 3
-    slot 2 : 0
-    slot 3 : 0
-    slot 4 : 0
-    slot 5 : 0
-    slot 6 : 0
-    slot 7 : 3
+    slot 0 : 2
+    slot 1 : 7
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 7
     site 0 "Tables::First[0]"
     site 1 "Tables::Second[1]"
     site 2 "Tables::Size"
@@ -157,13 +169,13 @@ module Reader
       p3 = elem p2 s3 ref @1
       copy s0 p3
       charge 1 stmt
-      load s4 k2
+      load s4 k9
       copy s0 s4
       charge 1 stmt
-      load s6 k3
+      load s6 k10
       s5 = call Tables::own(s6) @3
       copy s0 s5
       charge 1 stmt
-      load s7 k4
+      load s7 k11
       copy s1 s7
       ret

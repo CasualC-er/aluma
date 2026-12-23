@@ -76,6 +76,8 @@ fn every_program_that_compiles_lowers_to_a_valid_ir() {
     for (dir, main) in &cases {
         let out = Command::new(&compiler)
             .arg("--emit-ir")
+            .arg("--std")
+            .arg(root.join("lib/std"))
             .arg("--path")
             .arg(dir)
             .arg(dir.join(main))
@@ -131,6 +133,8 @@ fn emit(root: &Path, case: &str, main: &str) -> String {
     let dir = root.join("tests/conformance").join(case);
     let out = Command::new(&compiler)
         .arg("--emit-ir")
+        .arg("--std")
+        .arg(root.join("lib/std"))
         .arg("--path")
         .arg(&dir)
         .arg(dir.join(main))
@@ -535,8 +539,13 @@ fn a_deferred_calls_arguments_are_not_released_before_it_runs() {
         "the argument temporary must not be released in the body at all:\n{start}"
     );
     // And it is still an owner, so `ret` releases it — after the deferred calls.
+    // By the slot's *kind*, not its type id: the ids shift whenever the type graph gains
+    // an entry, and `std` being compiled from source added several. What the rule is
+    // about is that the slot still owns.
     assert!(
-        start.contains("slot 0 : 3 owns"),
+        start
+            .lines()
+            .any(|l| l.trim().starts_with("slot 0 :") && l.trim().ends_with("owns")),
         "the temporary stays an owning slot of the frame:\n{start}"
     );
 }

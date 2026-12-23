@@ -19,21 +19,30 @@ types
   1 refarray 0
   2 int
   3 bool
+  4 refarray 1
+  5 taparray 0
 constants
-  0 text "hello"
-  1 text "00042"
-  2 text "-17"
-  3 int 65
-  4 int 12
-  5 int 10
-  6 int 0
-  7 int 1
-  8 int -1024
-  9 int 64
-  10 int -12
-  11 int 18
-  12 int 5
-  13 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "hello"
+  10 text "00042"
+  11 text "-17"
+  12 int 65
+  13 int 12
+  14 int -1024
+  15 int 64
+  16 int -12
+  17 int 18
+  18 int 5
+  19 int 255
+module std (elided: see conformance__std.ir)
 module Library
   proc Library::start params=0 result=2 places=0 defers=0
     slot 0 : 1 owns
@@ -168,7 +177,7 @@ module Library
       charge 1 entry
       charge 1 stmt
       charge 2 copy
-      newtext s3 k0 @0
+      newtext s3 k9 @0
       chargedyn release s0
       release s0 @0
       move s0 s3
@@ -182,7 +191,7 @@ module Library
       release s4 @4
       charge 1 stmt
       charge 2 copy
-      newtext s7 k1 @5
+      newtext s7 k10 @5
       s6 = call std::strInt(s7) @6
       copy s1 s6
       chargedyn release s7
@@ -194,7 +203,7 @@ module Library
       release s8 @9
       charge 1 stmt
       charge 2 copy
-      newtext s11 k2 @10
+      newtext s11 k11 @10
       s10 = call std::strInt(s11) @11
       s9 = call std::intStr(s10) @12
       call std::writeLine(s9) @13
@@ -203,7 +212,7 @@ module Library
       chargedyn release s9
       release s9 @13
       charge 1 stmt
-      load s13 k3
+      load s13 k12
       s12 = call std::chr(s13) @14
       copy s2 s12
       charge 1 stmt
@@ -218,86 +227,86 @@ module Library
       chargedyn release s15
       release s15 @19
       charge 1 stmt
-      load s19 k4
-      load s20 k5
+      load s19 k13
+      load s20 k7
       s18 = call std::band(s19, s20) @20
       s17 = call std::intStr(s18) @21
       call std::writeLine(s17) @22
       chargedyn release s17
       release s17 @22
       charge 1 stmt
-      load s23 k4
-      load s24 k5
+      load s23 k13
+      load s24 k7
       s22 = call std::bor(s23, s24) @23
       s21 = call std::intStr(s22) @24
       call std::writeLine(s21) @25
       chargedyn release s21
       release s21 @25
       charge 1 stmt
-      load s27 k4
-      load s28 k5
+      load s27 k13
+      load s28 k7
       s26 = call std::bxor(s27, s28) @26
       s25 = call std::intStr(s26) @27
       call std::writeLine(s25) @28
       chargedyn release s25
       release s25 @28
       charge 1 stmt
-      load s31 k6
+      load s31 k0
       s30 = call std::bnot(s31) @29
       s29 = call std::intStr(s30) @30
       call std::writeLine(s29) @31
       chargedyn release s29
       release s29 @31
       charge 1 stmt
-      load s34 k7
-      load s35 k5
+      load s34 k1
+      load s35 k7
       s33 = call std::shl(s34, s35) @32
       s32 = call std::intStr(s33) @33
       call std::writeLine(s32) @34
       chargedyn release s32
       release s32 @34
       charge 1 stmt
-      load s38 k8
-      load s39 k5
+      load s38 k14
+      load s39 k7
       s37 = call std::shr(s38, s39) @35
       s36 = call std::intStr(s37) @36
       call std::writeLine(s36) @37
       chargedyn release s36
       release s36 @37
       charge 1 stmt
-      load s42 k7
-      load s43 k9
+      load s42 k1
+      load s43 k15
       s41 = call std::shl(s42, s43) @38
       s40 = call std::intStr(s41) @39
       call std::writeLine(s40) @40
       chargedyn release s40
       release s40 @40
       charge 1 stmt
-      load s46 k7
-      load s47 k3
+      load s46 k1
+      load s47 k12
       s45 = call std::rotl(s46, s47) @41
       s44 = call std::intStr(s45) @42
       call std::writeLine(s44) @43
       chargedyn release s44
       release s44 @43
       charge 1 stmt
-      load s50 k10
-      load s51 k11
+      load s50 k16
+      load s51 k17
       s49 = call std::gcd(s50, s51) @44
       s48 = call std::intStr(s49) @45
       call std::writeLine(s48) @46
       chargedyn release s48
       release s48 @46
       charge 1 stmt
-      load s54 k6
-      load s55 k6
+      load s54 k0
+      load s55 k0
       s53 = call std::gcd(s54, s55) @47
       s52 = call std::intStr(s53) @48
       call std::writeLine(s52) @49
       chargedyn release s52
       release s52 @49
       charge 1 stmt
-      load s58 k6
+      load s58 k0
       s57 = call std::hashInt(s58) @50
       s56 = call std::intStr(s57) @51
       call std::writeLine(s56) @52
@@ -305,7 +314,7 @@ module Library
       release s56 @52
       charge 1 stmt
       charge 2 copy
-      newtext s61 k0 @0
+      newtext s61 k9 @0
       s60 = call std::hashString(s61) @53
       s59 = call std::intStr(s60) @54
       call std::writeLine(s59) @55
@@ -315,16 +324,16 @@ module Library
       release s59 @55
       charge 1 stmt
       s62 = call std::len(s0) @2
-      load s63 k12
+      load s63 k18
       eq s64 s62 s63
       call std::assert(s64) @56
       charge 1 stmt
       copy s65 s1
-      load s66 k6
+      load s66 k0
       le s67 s66 s65
       brif s67 L1 L2
     L1:
-      load s68 k13
+      load s68 k19
       le s69 s65 s68
       brif s69 L3 L2
     L2:

@@ -17,42 +17,52 @@ total-memory=1073741824
 types
   0 record Taps::Cell { value:1@1 }
   1 int
-  2 named Taps::Cell 0
-  3 ref 2
-  4 tap 2
-  5 bool
-  6 char
-  7 refarray 6
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Taps::Cell 0
+  8 ref 7
+  9 tap 7
 constants
-  0 int 5
+  0 int 0
   1 int 1
-  2 text "shared"
-  3 int 100
-  4 int 200
-  5 text "stale"
-  6 int 0
-  7 int 255
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 5
+  10 text "shared"
+  11 int 100
+  12 int 200
+  13 text "stale"
+  14 int 255
+module std (elided: see conformance__std.ir)
 module Taps
   proc Taps::start params=0 result=1 places=7 defers=0
-    slot 0 : 3 owns
-    slot 1 : 4
+    slot 0 : 8 owns
+    slot 1 : 9
     slot 2 : 1
-    slot 3 : 3 owns
+    slot 3 : 8 owns
     slot 4 : 1
     slot 5 : 1
     slot 6 : 1
-    slot 7 : 7 owns
-    slot 8 : 3 owns
+    slot 7 : 3 owns
+    slot 8 : 8 owns
     slot 9 : 1
-    slot 10 : 3 owns
+    slot 10 : 8 owns
     slot 11 : 1
     slot 12 : 1
-    slot 13 : 7 owns
+    slot 13 : 3 owns
     slot 14 : 1
     slot 15 : 1
-    slot 16 : 5
+    slot 16 : 4
     slot 17 : 1
-    slot 18 : 5
+    slot 18 : 4
     region 0
       catch ::StaleTap -> L2
     site 0 "new(Cell)"
@@ -74,7 +84,7 @@ module Taps
       charge 1 entry
       charge 1 stmt
       charge 2 copy
-      new s3 2 @0
+      new s3 7 @0
       chargedyn release s0
       release s0 @0
       move s0 s3
@@ -82,7 +92,7 @@ module Taps
       release s3 @1
       charge 1 stmt
       p0 = field s0 0 ref @2
-      load s4 k0
+      load s4 k9
       copy p0 s4
       charge 1 stmt
       taken s1 s0
@@ -101,13 +111,13 @@ module Taps
       copy s2 p3
       charge 1 stmt
       charge 2 copy
-      newtext s7 k2 @7
+      newtext s7 k10 @7
       call std::writeLine(s7) @8
       chargedyn release s7
       release s7 @8
       charge 1 stmt
       charge 2 copy
-      new s8 2 @0
+      new s8 7 @0
       chargedyn release s0
       release s0 @0
       move s0 s8
@@ -115,11 +125,11 @@ module Taps
       release s8 @1
       charge 1 stmt
       p4 = field s0 0 ref @2
-      load s9 k3
+      load s9 k11
       copy p4 s9
       charge 1 stmt
       charge 2 copy
-      new s10 2 @0
+      new s10 7 @0
       chargedyn release s0
       release s0 @0
       move s0 s10
@@ -127,7 +137,7 @@ module Taps
       release s10 @1
       charge 1 stmt
       p5 = field s0 0 ref @2
-      load s11 k4
+      load s11 k12
       copy p5 s11
       tryenter 0
       charge 1 stmt
@@ -140,7 +150,7 @@ module Taps
     L2:
       charge 1 stmt
       charge 2 copy
-      newtext s13 k5 @12
+      newtext s13 k13 @12
       call std::writeLine(s13) @13
       chargedyn release s13
       release s13 @13
@@ -148,11 +158,11 @@ module Taps
     L1:
       charge 1 stmt
       copy s14 s2
-      load s15 k6
+      load s15 k0
       le s16 s15 s14
       brif s16 L3 L4
     L3:
-      load s17 k7
+      load s17 k14
       le s18 s14 s17
       brif s18 L5 L4
     L4:

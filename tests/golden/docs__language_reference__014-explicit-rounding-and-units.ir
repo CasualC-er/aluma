@@ -15,56 +15,69 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 fixed(7,3)
-  1 fixed(7,2)
-  2 fixed(7,4)
-  3 int
-  4 fixed(1,1)
-  5 fixed(3,3)
-  6 fixed(2,2)
-  7 bool
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(7,3)
+  7 fixed(7,2)
+  8 fixed(7,4)
+  9 fixed(1,1)
+  10 fixed(3,3)
+  11 fixed(2,2)
 constants
-  0 fixed 10 scale 1
-  1 fixed 80 scale 1
-  2 fixed 2675 scale 3
-  3 fixed 100 scale 2
-  4 fixed 300 scale 2
-  5 fixed 25 scale 1
-  6 int 5
-  7 fixed 1250 scale 2
-  8 int 256
-  9 int 0
-  10 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 10 scale 1
+  10 fixed 80 scale 1
+  11 fixed 2675 scale 3
+  12 fixed 100 scale 2
+  13 fixed 300 scale 2
+  14 fixed 25 scale 1
+  15 int 5
+  16 fixed 1250 scale 2
+  17 int 256
+  18 int 255
+module std (elided: see conformance__std.ir)
 module ExplicitRoundingAndUnits
-  proc ExplicitRoundingAndUnits::start params=0 result=3 places=0 defers=0
-    slot 0 : 0
-    slot 1 : 1
-    slot 2 : 2
-    slot 3 : 3
-    slot 4 : 4
-    slot 5 : 4
-    slot 6 : 0
-    slot 7 : 5
-    slot 8 : 1
-    slot 9 : 6
-    slot 10 : 6
-    slot 11 : 2
-    slot 12 : 4
-    slot 13 : 4
-    slot 14 : 3
-    slot 15 : 3
-    slot 16 : 6
-    slot 17 : 3
-    slot 18 : 3
-    slot 19 : 3
-    slot 20 : 3
-    slot 21 : 3
-    slot 22 : 3
-    slot 23 : 3
-    slot 24 : 3
-    slot 25 : 7
-    slot 26 : 3
-    slot 27 : 7
+  proc ExplicitRoundingAndUnits::start params=0 result=2 places=0 defers=0
+    slot 0 : 6
+    slot 1 : 7
+    slot 2 : 8
+    slot 3 : 2
+    slot 4 : 9
+    slot 5 : 9
+    slot 6 : 6
+    slot 7 : 10
+    slot 8 : 7
+    slot 9 : 11
+    slot 10 : 11
+    slot 11 : 8
+    slot 12 : 9
+    slot 13 : 9
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 11
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 3
+    slot 26 : 2
+    slot 27 : 3
     site 0 "divide(1v0, 8v0, 3)"
     site 1 "rescale(2v675, 2, RoundHalfEven)"
     site 2 "divide(1v00, 3v00, 4, RoundHalfAway)"
@@ -78,43 +91,43 @@ module ExplicitRoundingAndUnits
     L0:
       charge 1 entry
       charge 1 stmt
-      load s4 k0
-      load s5 k1
+      load s4 k9
+      load s5 k10
       chargedyn fixedmul s4 s5
       ddiv s6 s4 s5 scale=3 - exact @0
       copy s0 s6
       charge 1 stmt
-      load s7 k2
+      load s7 k11
       rescale s8 s7 scale=2 RoundHalfEven exact @1
       copy s1 s8
       charge 1 stmt
-      load s9 k3
-      load s10 k4
+      load s9 k12
+      load s10 k13
       chargedyn fixedmul s9 s10
       ddiv s11 s9 s10 scale=4 RoundHalfAway exact @2
       copy s2 s11
       charge 1 stmt
-      load s12 k5
+      load s12 k14
       dneg s13 s12
-      load s14 k6
+      load s14 k15
       s15 = call std::fixed$whole(s13, s14) @3
       copy s3 s15
       charge 1 stmt
-      load s16 k7
+      load s16 k16
       s17 = call std::fixed$units(s16) @5
       iadd s18 s3 s17 @6
       s19 = call std::fixed$sign(s2) @7
       iadd s20 s18 s19 @8
       copy s3 s20
       charge 1 stmt
-      load s22 k8
+      load s22 k17
       imod s23 s3 s22 @9
       copy s21 s23
-      load s24 k9
+      load s24 k0
       le s25 s24 s21
       brif s25 L1 L2
     L1:
-      load s26 k10
+      load s26 k18
       le s27 s21 s26
       brif s27 L3 L2
     L2:

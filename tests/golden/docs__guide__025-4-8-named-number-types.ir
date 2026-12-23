@@ -15,38 +15,51 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 fixed(12,2)
-  1 named NamedNumberTypes::Dollars 0
-  2 named NamedNumberTypes::Euros 0
-  3 int
-  4 bool
-  5 fixed(12,4)
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(12,2)
+  7 named NamedNumberTypes::Dollars 6
+  8 named NamedNumberTypes::Euros 6
+  9 fixed(12,4)
 constants
-  0 fixed 1999 scale 2
-  1 fixed 19 scale 2
-  2 fixed 500 scale 2
-  3 int 3
-  4 int 0
-  5 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 1999 scale 2
+  10 fixed 19 scale 2
+  11 fixed 500 scale 2
+  12 int 3
+  13 int 255
+module std (elided: see conformance__std.ir)
 module NamedNumberTypes
-  proc NamedNumberTypes::start params=0 result=3 places=0 defers=0
-    slot 0 : 1
-    slot 1 : 1
-    slot 2 : 1
-    slot 3 : 2
-    slot 4 : 0
-    slot 5 : 0
-    slot 6 : 5
-    slot 7 : 1
-    slot 8 : 0
-    slot 9 : 0
-    slot 10 : 3
-    slot 11 : 3
-    slot 12 : 3
-    slot 13 : 3
-    slot 14 : 4
-    slot 15 : 3
-    slot 16 : 4
+  proc NamedNumberTypes::start params=0 result=2 places=0 defers=0
+    slot 0 : 7
+    slot 1 : 7
+    slot 2 : 7
+    slot 3 : 8
+    slot 4 : 6
+    slot 5 : 6
+    slot 6 : 9
+    slot 7 : 7
+    slot 8 : 6
+    slot 9 : 6
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 3
+    slot 15 : 2
+    slot 16 : 3
     site 0 "19v99"
     site 1 "price * 0v19"
     site 2 "price + tax"
@@ -55,10 +68,10 @@ module NamedNumberTypes
     L0:
       charge 1 entry
       charge 1 stmt
-      load s4 k0
+      load s4 k9
       copy s0 s4
       charge 1 stmt
-      load s5 k1
+      load s5 k10
       chargedyn fixedmul s0 s5
       dmul s6 s0 s5 @1
       rescale s7 s6 scale=2 - rounded @1
@@ -68,17 +81,17 @@ module NamedNumberTypes
       dadd s8 s0 s1 @2
       copy s2 s8
       charge 1 stmt
-      load s9 k2
+      load s9 k11
       copy s3 s9
       charge 1 stmt
-      load s11 k3
+      load s11 k12
       s12 = call std::fixed$whole(s2, s11) @4
       copy s10 s12
-      load s13 k4
+      load s13 k0
       le s14 s13 s10
       brif s14 L1 L2
     L1:
-      load s15 k5
+      load s15 k13
       le s16 s10 s15
       brif s16 L3 L2
     L2:

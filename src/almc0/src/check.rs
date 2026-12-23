@@ -1381,6 +1381,31 @@ impl Checker<'_, '_> {
         library::lookup(&q.name.text).map(|l| l.name)
     }
 
+    /// A `std` procedure with a signature: checked and typed from the table.
+    ///
+    /// `std` as the module, not the current one, which is what separates this from
+    /// `user_call`: the name reached here through `library_call`, so it is the library's
+    /// and not the program's, and [4.1]'s hiding rules were applied there.
+    fn library_sig_call(&mut self, call: &Call, name: &str) -> Option<Typed> {
+        let sig = self.sigs.get(alm_core::library::MODULE, name)?.clone();
+        // Three names are overloaded by arity: [9.2] gives `write(s)`, `writeLine(s)`
+        // and `readLine()` on the standard streams, and [9.3] gives `write(f, s)`,
+        // `writeLine(f, s)` and `readLine(f)` on any `File`. Only the stream forms have
+        // signatures -- [9.3] is a later slice -- so the file form is left alone rather
+        // than reported as the wrong number of arguments for the stream one.
+        let file_form = matches!(name, "write" | "writeLine" | "readLine")
+            && call.args.len() == sig.params.len() + 1;
+        if file_form {
+            return Some(Typed::Unknown);
+        }
+        self.check_args(call, &sig.params, None);
+        Some(if sig.has_result {
+            sig.result.map_or(Typed::Unknown, Typed::Known)
+        } else {
+            Typed::Unknown
+        })
+    }
+
     /// "A call to a procedure with a result is an expression; as a statement it must be
     /// written `void f(...)`, which discards the result. A call to a procedure without a
     /// result is a statement and cannot be written with `void`" [7.2, 5].
@@ -1909,9 +1934,18 @@ impl Checker<'_, '_> {
                 self.number_arg(call, &args, 0, name);
                 self.predefined_string()
             }
-            // Every other library name: its signature is ordinary library code, or one
-            // of the task, handle and view built-ins, both of which are later slices.
-            _ => Typed::Unknown,
+            // Every other `std` name is an ordinary procedure with an ordinary
+            // signature -- the runtime-supplied ones of abi §12, and the rest compiled
+            // from `lib/std/std.alm` -- so it is checked and typed from the table like
+            // any other call, with `std` as the module. The task, handle and view
+            // built-ins have no signature yet and still answer `Unknown`.
+            //
+            // This arm answered `Unknown` for all of them, which typed `strInt(s)` as
+            // nothing. A call in statement position still lowered, because lowering
+            // reads the signature itself when the checker has no type; a call *inside*
+            // an expression did not, and `total + strInt(line)` was refused with no
+            // diagnostic at all. One missing type, two very different symptoms.
+            _ => self.library_sig_call(call, name).unwrap_or(Typed::Unknown),
         }
     }
 
@@ -2720,7 +2754,7 @@ mod tests {
         }
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = crate::load::load(&dir.join(files[0].0), &[], &mut sources, &mut diags);
+        let loaded = crate::load::load(&dir.join(files[0].0), &[], None, &mut sources, &mut diags);
         assert!(
             !diags.has_errors(),
             "the test source must parse: {:?}",

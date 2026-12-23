@@ -76,6 +76,41 @@ fn compiling_cases(root: &Path) -> Vec<(PathBuf, String, Vec<String>)> {
     out
 }
 
+/// The IR text with the `std` module's own section replaced by one line.
+///
+/// `std` is imported into every module automatically [4.1], so its procedures are in
+/// every program's artifact -- the same procedures, lowered the same way, 1,700 lines of
+/// them. Keeping them in every snapshot would bury each case's own IR in text that is
+/// identical across all of them, and make any change to `lib/std/std.alm` a diff against
+/// seventy-six files.
+///
+/// It is replaced rather than dropped, so a snapshot still records *whether* `std` was
+/// compiled from source. `conformance__std` is the snapshot that holds how.
+const STD_CASE: &str = "conformance__std";
+
+fn without_std(ir: &str) -> String {
+    let mut out = String::with_capacity(ir.len());
+    let mut skipping = false;
+    for line in ir.lines() {
+        if line == "module std" {
+            skipping = true;
+            out.push_str("module std (elided: see conformance__std.ir)\n");
+            continue;
+        }
+        if skipping {
+            // A module section ends at the next one; nothing else starts at column 0.
+            if line.starts_with("module ") {
+                skipping = false;
+            } else {
+                continue;
+            }
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out
+}
+
 /// The snapshot's name: the corpus path with separators flattened, so the files sort the
 /// way the corpus does and a case can be found by name without a lookup table.
 fn snapshot_name(root: &Path, dir: &Path) -> String {
@@ -108,13 +143,21 @@ fn the_ir_of_every_corpus_program_matches_its_snapshot() {
         let out = Command::new(&compiler)
             .arg("--emit-ir")
             .args(options)
+            .arg("--std")
+            .arg(root.join("lib/std"))
             .arg("--path")
             .arg(dir)
             .arg(dir.join(main))
             .output()
             .expect("the compiler runs");
-        let ir = String::from_utf8_lossy(&out.stdout).into_owned();
         let name = snapshot_name(&root, dir);
+        let whole = String::from_utf8_lossy(&out.stdout);
+        // `conformance__std` is the one case that keeps it: that snapshot *is* `std`.
+        let ir = if name == STD_CASE {
+            whole.into_owned()
+        } else {
+            without_std(&whole)
+        };
         let path = golden.join(format!("{name}.ir"));
 
         // A program the slice does not lower yet has no snapshot: writing an empty one

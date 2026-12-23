@@ -18,12 +18,67 @@ fn repo_root() -> PathBuf {
         .expect("repo root")
 }
 
+/// Where this compiler's own `std.alm` lives, for `--std`.
+///
+/// Passed on every compile, not only by the cases that need it: `std` is imported into
+/// every module automatically [4.1], so a gate that supplied it selectively would be
+/// testing two different standard libraries.
+fn std_dir() -> PathBuf {
+    repo_root().join("lib/std")
+}
+
 /// The directory cargo put this profile's binaries in — `almbe` and `almc0` are in it.
 fn build_dir() -> PathBuf {
     Path::new(env!("CARGO_BIN_EXE_almbe"))
         .parent()
         .expect("a build directory")
         .to_path_buf()
+}
+
+/// Build a package of this workspace, once per process, and answer nothing.
+///
+/// Cargo's own lock is not held while tests run, so a nested build is safe; a failure to
+/// build is a failure of the gate and not a pending case.
+fn cargo_build(package: &str) {
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let profile = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
+    let out = Command::new(cargo)
+        .arg("build")
+        .arg("--profile")
+        .arg(profile)
+        .arg("-p")
+        .arg(package)
+        .current_dir(repo_root())
+        .output()
+        .unwrap_or_else(|e| panic!("cargo, to build {package}: {e}"));
+    assert!(
+        out.status.success(),
+        "`cargo build -p {package}` failed:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+/// The `almc0` binary, built here for the same reason the archive is.
+///
+/// It is found by path and not through `CARGO_BIN_EXE_almc0`, which exists only for the
+/// crate that declares it -- so cargo has no reason to rebuild it when these tests run,
+/// and a change to the *compiler* was invisible between one `cargo build -p almc0` and
+/// the next. That cost a mutation test: removing the conversion of a `tap` argument to a
+/// polymorphic built-in left the gate reporting 0 wrong, from a compiler built before the
+/// removal.
+fn compiler() -> PathBuf {
+    static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ONCE.get_or_init(|| {
+        cargo_build("almc0");
+        let binary = build_dir().join("almc0");
+        assert!(binary.exists(), "no {} after building it", binary.display());
+        binary
+    })
+    .clone()
 }
 
 /// The `almrt` archive the generated binary links against, built here.
@@ -39,26 +94,7 @@ fn build_dir() -> PathBuf {
 fn runtime_archive() -> PathBuf {
     static ONCE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ONCE.get_or_init(|| {
-        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
-        let profile = if cfg!(debug_assertions) {
-            "dev"
-        } else {
-            "release"
-        };
-        let out = Command::new(cargo)
-            .arg("build")
-            .arg("--profile")
-            .arg(profile)
-            .arg("-p")
-            .arg("almrt")
-            .current_dir(repo_root())
-            .output()
-            .expect("cargo, to build the runtime archive");
-        assert!(
-            out.status.success(),
-            "`cargo build -p almrt` failed:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        cargo_build("almrt");
         let archive = build_dir().join("libalmrt.a");
         assert!(
             archive.exists(),
@@ -98,10 +134,10 @@ fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, Trouble>
 /// each one twice through exactly this function.
 fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<Outcome, Trouble> {
     let artifact = work.join("program.almir");
-    // `CARGO_BIN_EXE_*` exists only for the crate that declares the binary, so `almc0`
-    // is found beside `almbe` instead. Same directory, same profile.
-    let out = Command::new(build_dir().join("almc0"))
+    let out = Command::new(compiler())
         .args(&m.options)
+        .arg("--std")
+        .arg(std_dir())
         .arg("-o")
         .arg(&artifact)
         .arg(m.main_path())
@@ -140,7 +176,13 @@ fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<O
         .map_err(|e| Trouble::Failed(format!("running it: {e}")))?;
     {
         use std::io::Write;
-        let stdin = child.stdin.as_mut().expect("a pipe");
+        // `take`, not `as_mut`: the handle is dropped at the end of this block, which
+        // closes the write end. Kept open, a program that reads to end of input never
+        // sees one -- `readLine` answers `nil` "at end of input" [9.2] and the pipe has
+        // no end while the parent still holds it, so the first corpus program to read
+        // standard input simply hung. The 20-second deadline below reported it, which is
+        // the only reason it was a failing case and not a stopped suite.
+        let mut stdin = child.stdin.take().expect("a pipe");
         let _ = stdin.write_all(m.stdin.as_bytes());
     }
     // A corpus program is meant to finish. One that does not is a failure of the thing

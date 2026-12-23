@@ -15,39 +15,53 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 fixed(7,2)
-  1 fixed(9,4)
+  0 char
+  1 refarray 0
   2 int
   3 bool
-  4 fixed(7,4)
-  5 fixed(7,3)
-  6 fixed(7,1)
+  4 refarray 1
+  5 taparray 0
+  6 fixed(7,2)
+  7 fixed(9,4)
+  8 fixed(7,4)
+  9 fixed(7,3)
+  10 fixed(7,1)
 constants
-  0 fixed 100 scale 2
-  1 fixed 300 scale 2
-  2 fixed 1005 scale 3
-  3 fixed 10 scale 1
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 100 scale 2
+  10 fixed 300 scale 2
+  11 fixed 1005 scale 3
+  12 fixed 10 scale 1
+module std (elided: see conformance__std.ir)
 module Round
   proc Round::start params=0 result=- places=0 defers=0
-    slot 0 : 0
-    slot 1 : 0
-    slot 2 : 1
+    slot 0 : 6
+    slot 1 : 6
+    slot 2 : 7
     slot 3 : 2
-    slot 4 : 0
-    slot 5 : 0
-    slot 6 : 1
-    slot 7 : 0
-    slot 8 : 1
-    slot 9 : 4
-    slot 10 : 0
-    slot 11 : 4
-    slot 12 : 0
+    slot 4 : 6
+    slot 5 : 6
+    slot 6 : 7
+    slot 7 : 6
+    slot 8 : 7
+    slot 9 : 8
+    slot 10 : 6
+    slot 11 : 8
+    slot 12 : 6
     slot 13 : 2
-    slot 14 : 0
-    slot 15 : 5
-    slot 16 : 0
-    slot 17 : 6
-    slot 18 : 0
+    slot 14 : 6
+    slot 15 : 9
+    slot 16 : 6
+    slot 17 : 10
+    slot 18 : 6
     site 0 "1v00"
     site 1 "3v00"
     site 2 "a / b"
@@ -59,10 +73,10 @@ module Round
     L0:
       charge 1 entry
       charge 1 stmt
-      load s4 k0
+      load s4 k9
       copy s0 s4
       charge 1 stmt
-      load s5 k1
+      load s5 k10
       copy s1 s5
       charge 1 stmt
       chargedyn fixedmul s0 s1
@@ -79,7 +93,7 @@ module Round
       charge 1 stmt
       chargedyn fixedmul s0 s1
       ddiv s9 s0 s1 scale=4 - rounded @2
-      load s10 k0
+      load s10 k9
       chargedyn fixedadd s9 s10
       dadd s11 s9 s10 @3
       rescale s12 s11 scale=2 - rounded @3
@@ -92,11 +106,11 @@ module Round
       dadd s14 s0 s1 @5
       copy s0 s14
       charge 1 stmt
-      load s15 k2
+      load s15 k11
       rescale s16 s15 scale=2 - rounded @6
       copy s0 s16
       charge 1 stmt
-      load s17 k3
+      load s17 k12
       rescale s18 s17 scale=2 - exact @7
       copy s0 s18
       ret

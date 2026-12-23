@@ -162,6 +162,7 @@ fn the_statement_condition_and_entry_charges_match_the_source() {
         let loaded = almc0::load::load(
             &dir.join(&main),
             &[dir.display().to_string()],
+            None,
             &mut sources,
             &mut diags,
         );

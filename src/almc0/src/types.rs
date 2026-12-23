@@ -1125,7 +1125,7 @@ mod tests {
         std::fs::write(dir.join("Main.alm"), source).expect("writable");
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = crate::load::load(&dir.join("Main.alm"), &[], &mut sources, &mut diags);
+        let loaded = crate::load::load(&dir.join("Main.alm"), &[], None, &mut sources, &mut diags);
         assert!(
             !diags.has_errors(),
             "the test source must parse: {:?}",

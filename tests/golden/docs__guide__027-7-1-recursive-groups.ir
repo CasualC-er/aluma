@@ -15,24 +15,34 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
-  1 bool
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
 constants
   0 int 0
-  1 bool true
-  2 int 1
+  1 int 1
+  2 int -1
   3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
 module RecursiveGroups
-  proc RecursiveGroups::isEven params=1 result=1 places=0 defers=0
-    slot 0 : 0 param
-    slot 1 : 0
-    slot 2 : 1
-    slot 3 : 1
-    slot 4 : 1
-    slot 5 : 1
-    slot 6 : 1
-    slot 7 : 0
-    slot 8 : 0
+  proc RecursiveGroups::isEven params=1 result=3 places=0 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
+    slot 2 : 3
+    slot 3 : 3
+    slot 4 : 3
+    slot 5 : 3
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 2
     site 0 "true"
     site 1 "n - 1"
     site 2 "isOdd(n - 1)"
@@ -44,7 +54,7 @@ module RecursiveGroups
       brif s2 L2 L3
     L2:
       charge 1 stmt
-      load s4 k1
+      load s4 k4
       copy s3 s4
       ret s3
     L4:
@@ -53,23 +63,23 @@ module RecursiveGroups
       br L1
     L1:
       charge 1 stmt
-      load s7 k2
+      load s7 k1
       isub s8 s0 s7 @1
       s6 = call RecursiveGroups::isOdd(s8) @2
       copy s5 s6
       ret s5
     L5:
       ret
-  proc RecursiveGroups::isOdd params=1 result=1 places=0 defers=0
-    slot 0 : 0 param
-    slot 1 : 0
-    slot 2 : 1
-    slot 3 : 1
-    slot 4 : 1
-    slot 5 : 1
-    slot 6 : 1
-    slot 7 : 0
-    slot 8 : 0
+  proc RecursiveGroups::isOdd params=1 result=3 places=0 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
+    slot 2 : 3
+    slot 3 : 3
+    slot 4 : 3
+    slot 5 : 3
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 2
     site 0 "false"
     site 1 "n - 1"
     site 2 "isEven(n - 1)"
@@ -90,7 +100,7 @@ module RecursiveGroups
       br L1
     L1:
       charge 1 stmt
-      load s7 k2
+      load s7 k1
       isub s8 s0 s7 @1
       s6 = call RecursiveGroups::isEven(s8) @2
       copy s5 s6

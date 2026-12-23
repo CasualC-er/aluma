@@ -23,30 +23,40 @@ types
   5 named RecursiveGroups::Tree 0
   6 ref 5
   7 refarray 6
-  8 bool
+  8 char
+  9 refarray 8
+  10 bool
+  11 refarray 9
+  12 taparray 8
 constants
   0 int 0
   1 int 1
-  2 bool true
+  2 int -1
   3 bool false
-  4 int 2
-  5 int 255
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 2
+  10 int 255
+module std (elided: see conformance__std.ir)
 module RecursiveGroups
   proc RecursiveGroups::countNodes params=1 result=2 places=6 defers=0
     slot 0 : 6 param
     slot 1 : 2
     slot 2 : 2
     slot 3 : 6 owns
-    slot 4 : 8
+    slot 4 : 10
     slot 5 : 2
     slot 6 : 2
     slot 7 : 2
     slot 8 : 4 owns
-    slot 9 : 8
-    slot 10 : 8
+    slot 9 : 10
+    slot 10 : 10
     slot 11 : 2
     slot 12 : 2
-    slot 13 : 8
+    slot 13 : 10
     slot 14 : 2
     slot 15 : 2
     slot 16 : 2
@@ -128,14 +138,14 @@ module RecursiveGroups
       ret s18
     L11:
       ret
-  proc RecursiveGroups::isEven params=1 result=8 places=0 defers=0
+  proc RecursiveGroups::isEven params=1 result=10 places=0 defers=0
     slot 0 : 2 param
     slot 1 : 2
-    slot 2 : 8
-    slot 3 : 8
-    slot 4 : 8
-    slot 5 : 8
-    slot 6 : 8
+    slot 2 : 10
+    slot 3 : 10
+    slot 4 : 10
+    slot 5 : 10
+    slot 6 : 10
     slot 7 : 2
     slot 8 : 2
     site 0 "true"
@@ -149,7 +159,7 @@ module RecursiveGroups
       brif s2 L2 L3
     L2:
       charge 1 stmt
-      load s4 k2
+      load s4 k4
       copy s3 s4
       ret s3
     L4:
@@ -165,14 +175,14 @@ module RecursiveGroups
       ret s5
     L5:
       ret
-  proc RecursiveGroups::isOdd params=1 result=8 places=0 defers=0
+  proc RecursiveGroups::isOdd params=1 result=10 places=0 defers=0
     slot 0 : 2 param
     slot 1 : 2
-    slot 2 : 8
-    slot 3 : 8
-    slot 4 : 8
-    slot 5 : 8
-    slot 6 : 8
+    slot 2 : 10
+    slot 3 : 10
+    slot 4 : 10
+    slot 5 : 10
+    slot 6 : 10
     slot 7 : 2
     slot 8 : 2
     site 0 "false"
@@ -213,20 +223,20 @@ module RecursiveGroups
     slot 7 : 6 owns
     slot 8 : 2
     slot 9 : 6 owns
-    slot 10 : 8
+    slot 10 : 10
     slot 11 : 2
     slot 12 : 2
     slot 13 : 2
     slot 14 : 2
-    slot 15 : 8
+    slot 15 : 10
     slot 16 : 2
-    slot 17 : 8
+    slot 17 : 10
     slot 18 : 2
     slot 19 : 2
     slot 20 : 2
-    slot 21 : 8
+    slot 21 : 10
     slot 22 : 2
-    slot 23 : 8
+    slot 23 : 10
     site 0 "new(Tree)"
     site 1 "root := new(Tree)"
     site 2 "new(Forest)"
@@ -264,7 +274,7 @@ module RecursiveGroups
       release s3 @3
       charge 1 stmt
       p0 = field s1 0 ref @4
-      load s4 k4
+      load s4 k9
       charge 2 copy
       newarray s5 6 s4 @5
       chargedyn release p0
@@ -311,7 +321,7 @@ module RecursiveGroups
       le s15 s14 s12
       brif s15 L4 L5
     L4:
-      load s16 k5
+      load s16 k10
       le s17 s12 s16
       brif s17 L6 L5
     L5:
@@ -330,7 +340,7 @@ module RecursiveGroups
       le s21 s20 s18
       brif s21 L8 L9
     L8:
-      load s22 k5
+      load s22 k10
       le s23 s18 s22
       brif s23 L10 L9
     L9:

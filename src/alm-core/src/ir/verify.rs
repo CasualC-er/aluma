@@ -966,8 +966,12 @@ impl<'a> Verifier<'a> {
             return;
         };
         let wanted = match self.types_of().get(self.types_of().underlying(ty)) {
-            IrType::Ref(_) => Through::Ref,
-            IrType::Tap(_) => Through::Tap,
+            // Both forms of each, which is the whole point: `tap array of T` was missing
+            // and fell through to `Through::Ref`, so every selection through a tap array
+            // was rejected -- `s[i]` on a `tap array of char` is the commonest shape
+            // there is, and `lib/std`'s `join` is where it first appeared.
+            IrType::Ref(_) | IrType::RefArray(_) => Through::Ref,
+            IrType::Tap(_) | IrType::TapArray(_) => Through::Tap,
             // Selecting into a record or array held directly needs no dereference, and
             // `ref` is the free form, so that is what the lowering must use.
             _ => Through::Ref,

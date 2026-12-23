@@ -15,22 +15,33 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
-  1 char
-  2 refarray 1
+  0 char
+  1 refarray 0
+  2 int
   3 bool
+  4 refarray 1
+  5 taparray 0
 constants
-  0 text "Hello"
-  1 int 0
-  2 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "Hello"
+  10 int 255
+module std (elided: see conformance__std.ir)
 module TwoSmallPrograms
-  proc TwoSmallPrograms::start params=0 result=0 places=0 defers=0
-    slot 0 : 2 owns
-    slot 1 : 0
-    slot 2 : 0
-    slot 3 : 0
+  proc TwoSmallPrograms::start params=0 result=2 places=0 defers=0
+    slot 0 : 1 owns
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 2
     slot 4 : 3
-    slot 5 : 0
+    slot 5 : 2
     slot 6 : 3
     site 0 "\"Hello\""
     site 1 "writeLine(\"Hello\")"
@@ -39,18 +50,18 @@ module TwoSmallPrograms
       charge 1 entry
       charge 1 stmt
       charge 2 copy
-      newtext s0 k0 @0
+      newtext s0 k9 @0
       call std::writeLine(s0) @1
       chargedyn release s0
       release s0 @1
       charge 1 stmt
-      load s2 k1
+      load s2 k0
       copy s1 s2
-      load s3 k1
+      load s3 k0
       le s4 s3 s1
       brif s4 L1 L2
     L1:
-      load s5 k2
+      load s5 k10
       le s6 s1 s5
       brif s6 L3 L2
     L2:

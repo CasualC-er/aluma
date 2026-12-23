@@ -15,27 +15,38 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
-  1 bool
-  2 char
-  3 refarray 2
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
 constants
-  0 int 100
-  1 int 500
-  2 text "rejected"
-  3 int 0
-  4 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 100
+  10 int 500
+  11 text "rejected"
+  12 int 255
+module std (elided: see conformance__std.ir)
 module Exceptions
   exception TooBig
   proc Exceptions::check params=1 result=- places=0 defers=0
-    slot 0 : 0 param
-    slot 1 : 0
-    slot 2 : 1
+    slot 0 : 2 param
+    slot 1 : 2
+    slot 2 : 3
     site 0 "raise TooBig"
     L0:
       charge 1 entry
       charge 1 cond
-      load s1 k0
+      load s1 k9
       lt s2 s1 s0
       brif s2 L2 L3
     L2:
@@ -47,15 +58,15 @@ module Exceptions
       br L1
     L1:
       ret
-  proc Exceptions::start params=0 result=0 places=0 defers=0
-    slot 0 : 0
-    slot 1 : 3 owns
-    slot 2 : 0
-    slot 3 : 0
-    slot 4 : 0
-    slot 5 : 1
-    slot 6 : 0
-    slot 7 : 1
+  proc Exceptions::start params=0 result=2 places=0 defers=0
+    slot 0 : 2
+    slot 1 : 1 owns
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 3
     region 0
       catch Exceptions::TooBig,::NilReference -> L2
     site 0 "check(500)"
@@ -66,27 +77,27 @@ module Exceptions
       charge 1 entry
       tryenter 0
       charge 1 stmt
-      load s0 k1
+      load s0 k10
       call Exceptions::check(s0) @0
       tryleave 0
       br L1
     L2:
       charge 1 stmt
       charge 2 copy
-      newtext s1 k2 @1
+      newtext s1 k11 @1
       call std::writeLine(s1) @2
       chargedyn release s1
       release s1 @2
       br L1
     L1:
       charge 1 stmt
-      load s3 k3
+      load s3 k0
       copy s2 s3
-      load s4 k3
+      load s4 k0
       le s5 s4 s2
       brif s5 L3 L4
     L3:
-      load s6 k4
+      load s6 k12
       le s7 s2 s6
       brif s7 L5 L4
     L4:

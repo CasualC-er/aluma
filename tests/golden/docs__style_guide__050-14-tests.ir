@@ -20,17 +20,29 @@ types
   2 int
   3 named IntList::Cell 0
   4 ref 3
-  5 named IntList::List 1
-  6 bool
+  5 char
+  6 refarray 5
+  7 bool
+  8 refarray 6
+  9 taparray 5
+  10 named IntList::List 1
 constants
-  0 int 1
-  1 int 4
-  2 int 0
-  3 int 255
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 4
+  10 int 255
+module std (elided: see conformance__std.ir)
 module IntList
   exception Empty
   proc IntList::drop params=1 result=- places=5 defers=0
-    slot 0 : 5 param
+    slot 0 : 10 param
     slot 1 : 2
     slot 2 : 2
     site 0 "l.head"
@@ -49,12 +61,12 @@ module IntList
       charge 1 stmt
       p3 = field s0 1 ref @2
       p4 = field s0 1 ref @2
-      load s1 k0
+      load s1 k1
       isub s2 p4 s1 @3
       copy p3 s2
       ret
   proc IntList::push params=2 result=- places=6 defers=0
-    slot 0 : 5 param
+    slot 0 : 10 param
     slot 1 : 2 param
     slot 2 : 4 owns
     slot 3 : 4 owns
@@ -96,15 +108,15 @@ module IntList
       charge 1 stmt
       p4 = field s0 1 ref @7
       p5 = field s0 1 ref @7
-      load s4 k0
+      load s4 k1
       iadd s5 p5 s4 @8
       copy p4 s5
       ret
   proc IntList::pop params=1 result=2 places=3 defers=0
-    slot 0 : 5 param
+    slot 0 : 10 param
     slot 1 : 2
     slot 2 : 4 owns
-    slot 3 : 6
+    slot 3 : 7
     slot 4 : 2
     site 0 "l.head"
     site 1 "l.head ~ nil"
@@ -142,17 +154,17 @@ module IntList
       ret
 module Tests
   proc Tests::start params=0 result=2 places=0 defers=0
-    slot 0 : 5 owns
+    slot 0 : 10 owns
     slot 1 : 2
     slot 2 : 2
     slot 3 : 2
-    slot 4 : 6
+    slot 4 : 7
     slot 5 : 2
     slot 6 : 2
     slot 7 : 2
-    slot 8 : 6
+    slot 8 : 7
     slot 9 : 2
-    slot 10 : 6
+    slot 10 : 7
     site 0 "IntList::push(l, 4)"
     site 1 "IntList::pop(l)"
     site 2 "assert(IntList::pop(l) = 4)"
@@ -160,21 +172,21 @@ module Tests
     L0:
       charge 1 entry
       charge 1 stmt
-      load s1 k1
+      load s1 k9
       call IntList::push(s0, s1) @0
       charge 1 stmt
       s2 = call IntList::pop(s0) @1
-      load s3 k1
+      load s3 k9
       eq s4 s2 s3
       call std::assert(s4) @2
       charge 1 stmt
-      load s6 k2
+      load s6 k0
       copy s5 s6
-      load s7 k2
+      load s7 k0
       le s8 s7 s5
       brif s8 L1 L2
     L1:
-      load s9 k3
+      load s9 k10
       le s10 s5 s9
       brif s10 L3 L2
     L2:

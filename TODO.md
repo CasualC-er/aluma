@@ -182,8 +182,8 @@ is what makes "alongside" checkable.
 - [x] `abs`, `min`, `max`, `gcd` [9.5] — *`gcd` on unsigned magnitudes, so `gcd(i64::MIN, 0)` is `Overflow` rather than wrapping. `min` and `max` on `fixed` take "the larger scale of its operands", which the compiler computes and passes as a third argument — the reason these helpers are compiler-only names*
 - [x] `hashInt`, `hashString` — FNV-1a exactly as specified, top bit cleared [9] — *pinned by known answers computed independently: the first version used a prime with one hex digit too many, which is a different function that returns plausible numbers for every input*
 - [x] **M1: `Hello` runs as a native binary** — **done**
-- [ ] `lib/std/` in Alúma: `concat`, `stringcmp`, `stringEqual`, `substring`, `find`, `startsWith`, `endsWith`, `join`, `split`, `repeat`, `padLeft`, `padRight`, `trim` [9.4]
-- [ ] `std` tests per style guide §13
+- [x] `lib/std/` in Alúma: `concat`, `stringcmp`, `stringEqual`, `substring`, `find`, `startsWith`, `endsWith`, `join`, `split`, `repeat`, `padLeft`, `padRight`, `trim` [9.4] — *`lib/std/std.alm`, found through `almc0 --std <dir>` and loaded before every other module. `--std` is separate from `--path` because `--path` defaults to the main module's directory, so a program sitting beside a `std.alm` would otherwise replace the standard library, and [4.1] says `std` "cannot be declared". Writing it found four bugs, three of them pre-existing: a library call inside an expression was refused with no diagnostic, a `tap array of T` selection was rejected by the verifier, a `tap` argument to a polymorphic built-in was passed as a raw tap word, and the run gate never closed the standard-input pipe*
+- [x] `std` tests per style guide §14 — *`tests/conformance/std-tests/stdTest.alm`: a main module that checks with `assert` and returns 0, covering every procedure of [9.4] including each exception it raises. In the corpus rather than in `lib/`, so the gates run it like any other case*
 - [ ] **M2: every non-task doc example passes with its stated output and exit status**
 
 ## Phase 5 — Files and bytes (`almrt`)

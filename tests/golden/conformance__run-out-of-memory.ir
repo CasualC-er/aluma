@@ -19,8 +19,22 @@ types
   1 int
   2 named Chain::Node 0
   3 ref 2
+  4 char
+  5 refarray 4
+  6 bool
+  7 refarray 5
+  8 taparray 4
 constants
-  0 int 1
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
 module Chain
   proc Chain::start params=0 result=- places=2 defers=0
     slot 0 : 3 owns
@@ -45,7 +59,7 @@ module Chain
       release s1 @1
       charge 1 stmt
       p0 = field s0 0 ref @2
-      load s2 k0
+      load s2 k1
       copy p0 s2
       charge 1 stmt
       p1 = field s0 1 ref @4
