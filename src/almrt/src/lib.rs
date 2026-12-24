@@ -235,8 +235,17 @@ static OBJECTS: Objects = Objects(UnsafeCell::new(Vec::new()));
 /// Handles of released objects, newest first (abi §11's `free`).
 ///
 /// Reuse is not an optimisation here: without it a loop that allocates and releases
-/// grows the table without bound, which `--handles` [8.9] exists to bound, and the
-/// generation never has to separate anything because no handle ever has two occupants.
+/// grows the table without bound, while the program's live size stays flat — and the
+/// generation never has to separate anything, because no handle ever has two occupants.
+///
+/// With reuse the table is bounded by the objects live **at once**, and that is bounded
+/// by `--memory`: [8.4] gives every object a leading 1 for its header, so no object
+/// costs less than one unit and a task cannot hold more live objects than it has units.
+/// The bound is not `--handles`, which [8.9] spends on "open files and sockets per task
+/// (9.3, 9.7)" — a different resource with a different exception. Charging object
+/// handles to it meant a program holding 1025 small objects was refused with
+/// `OutOfMemory` while its memory limit had room to spare, and would have let a `new`
+/// consume the budget a later `open` needed.
 struct Free(UnsafeCell<Vec<usize>>);
 unsafe impl Sync for Free {}
 static FREE: Free = Free(UnsafeCell::new(Vec::new()));
@@ -532,12 +541,6 @@ pub unsafe extern "C" fn alm_new(ty: *const TypeDesc, n: i64) -> *mut u8 {
             h
         }
         None => {
-            if table.len() as i64 >= option("handles") {
-                // Sound: the storage was allocated and nothing else has it yet.
-                unsafe { dealloc(base, layout) };
-                raise(alm_core::Predefined::OutOfMemory);
-                return std::ptr::null_mut();
-            }
             table.push(Entry {
                 payload: unsafe { base.add(PREFIX) },
                 // Generation 1, so that 0 is never a valid tap of anything.
@@ -1016,9 +1019,47 @@ mod tests {
     /// A handle is reused once its object is released, and the generation is what tells
     /// a tap that the occupant changed (abi §11).
     ///
-    /// Without reuse the table grows by one per allocation ever made, which is what
-    /// `--handles` [8.9] exists to bound — and no handle ever has two occupants, so the
-    /// generation is never what answers the question.
+    /// More live objects than `--handles` allows, because `--handles` is not theirs.
+    ///
+    /// [8.9] spends `--handles` on "open files and sockets per task (9.3, 9.7)", and
+    /// [9.3] raises `IOError` when a task exceeds it. The object table was bounded by it
+    /// instead, so 1025 live objects were `OutOfMemory` with the memory limit untouched,
+    /// and an `open` would have competed with `new` for one allowance. What bounds the
+    /// table is `--memory`: every object carries [8.4]'s leading 1, so the units a task
+    /// holds are at least the objects it holds.
+    #[test]
+    fn the_object_table_is_bounded_by_memory_and_not_by_handles() {
+        let _held = alone();
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 1 << 20;
+        let before = t.live;
+
+        let many = option("handles") as usize + 100;
+        let mut held: Vec<*mut u8> = Vec::with_capacity(many);
+        for _ in 0..many {
+            let object = unsafe { alm_new(ty, 0) };
+            assert!(
+                !object.is_null(),
+                "a live object past `--handles` with memory to spare"
+            );
+            held.push(object);
+        }
+        assert!(
+            task().live - before >= many as i64,
+            "every object costs at least its header unit, which is what bounds the table"
+        );
+
+        for object in held {
+            let mut place = object;
+            unsafe { alm_release(&mut place, ty) };
+        }
+        assert_eq!(task().live, before);
+    }
+
+    /// Without reuse the table grows by one per allocation ever made, while the live
+    /// size stays flat — and no handle ever has two occupants, so the generation is
+    /// never what answers the question.
     #[test]
     fn a_released_handle_is_reused_and_its_generation_moves_on() {
         let _held = alone();
