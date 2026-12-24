@@ -1,0 +1,124 @@
+program main=Ending
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "alm-conformance-ending.txt"
+  10 text "never closed"
+  11 int 255
+module std (elided: see conformance__std.ir)
+module Ending
+  proc Ending::start params=0 result=2 places=0 defers=0
+    slot 0 : 6
+    slot 1 : 6
+    slot 2 : 6
+    slot 3 : 2
+    slot 4 : 1 owns
+    slot 5 : 1 owns
+    slot 6 : 6
+    slot 7 : 2
+    slot 8 : 1 owns
+    slot 9 : 6
+    slot 10 : 1 owns
+    slot 11 : 1 owns
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 3
+    site 0 "\"alm-conformance-ending.txt\""
+    site 1 "open(\"alm-conformance-ending.txt\", ModeWrite)"
+    site 2 "f := open(\"alm-conformance-ending.txt\", ModeWrite)"
+    site 3 "\"never closed\""
+    site 4 "writeLine(f, \"never closed\")"
+    site 5 "open(\"alm-conformance-ending.txt\", ModeRead)"
+    site 6 "back := open(\"alm-conformance-ending.txt\", ModeRead)"
+    site 7 "writeLine(readLine(back))"
+    site 8 "readLine(back)"
+    site 9 "close(back)"
+    site 10 "delete(\"alm-conformance-ending.txt\")"
+    site 11 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k1
+      charge 3 copy
+      newtext s4 k9 @0
+      s2 = call std::open(s4, s3) @1
+      copy s0 s2
+      chargedyn release s4
+      release s4 @2
+      charge 1 stmt
+      charge 2 copy
+      newtext s5 k10 @3
+      call std::writeLine(s0, s5) @4
+      chargedyn release s5
+      release s5 @4
+      charge 1 stmt
+      load s7 k0
+      charge 3 copy
+      newtext s8 k9 @0
+      s6 = call std::open(s8, s7) @5
+      copy s1 s6
+      chargedyn release s8
+      release s8 @6
+      charge 1 stmt
+      s9 = call std::stdout() @7
+      s10 = call std::readLine(s1) @8
+      call std::writeLine(s9, s10) @7
+      chargedyn release s10
+      release s10 @7
+      charge 1 stmt
+      call std::close(s1) @9
+      charge 1 stmt
+      charge 3 copy
+      newtext s11 k9 @0
+      call std::delete(s11) @10
+      chargedyn release s11
+      release s11 @10
+      charge 1 stmt
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L1 L2
+    L1:
+      load s16 k11
+      le s17 s12 s16
+      brif s17 L3 L2
+    L2:
+      raise ::Overflow @11
+    L3:
+      ret s12
+    L4:
+      ret

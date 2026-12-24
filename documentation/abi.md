@@ -105,8 +105,21 @@ one-word types and diverge for `byte`, which [8.4] counts as ⅛ of a unit insid
 and which gets a whole word in a frame slot. Conflating them would make a *layout* choice
 observable through the memory limit.
 
+A `byte` **occupies** a word in a slot and is **accessed** as one byte everywhere: the
+load is `i8` zero-extended to `i64` and the store is `i64` truncated to `i8`, in a slot, a
+field and an array element alike. The width cannot depend on where the byte lives, because
+§5 hands a callee a pointer to the caller's *place* and one `proc bump(p: byte)` is called
+both with a byte variable and with `buf[0]`. A callee cannot know which, so a width chosen
+per location is wrong for one of them: while a slot was a word and an element a byte,
+`bump(buf[0])` read the three bytes of a three-byte array as one integer and a store would
+have written seven bytes past the element. [7.3]'s "the operation is carried out on `int`
+values" is what makes the extension free of consequence, and `ByteCheck` is what makes the
+truncation so.
+
 A `tap` is one word: a slot index and a generation, packed. The generation is in the
-object header, so a tap costs nothing extra in the frame ([8.4] gives it one unit).
+object *table* and not the object, because a released object's storage is exactly what the
+next allocation reuses — see §11 — so a tap costs nothing extra in the frame ([8.4] gives
+it one unit).
 
 ## 4. Procedure descriptors
 
@@ -534,6 +547,11 @@ not procedures any Alúma program can name.
 knows a call to one is a call it may emit rather than a dangling symbol, and so the list
 cannot differ between the backend and the runtime.
 
+A **deferred** call to one is declared the same way an ordinary call is. `run_defers`
+mangles the callee itself, and it did so without declaring anything — invisible for as
+long as nothing the runtime supplies could be deferred, and a link error the moment
+`defer close(f)` [9.3] could be written.
+
 ### 12.1 The helpers only the compiler names
 
 [9] makes sixteen library names "polymorphic built-ins checked by the compiler", and
@@ -547,6 +565,12 @@ several of [9.5]'s numeric ones need something the source text does not write:
   [7.4]'s "an `int` acts as a `fixed` of scale 0" needs, with `k` of 0.
 - `strFixed(s, k)` is one of [7.4]'s rounding steps, so it takes the statement's
   `rounded` flag as well as the scale.
+- `readLine(f, timeout)` and `readBytes(f, n, timeout)` [9.3] are the untimed reads "with
+  a time limit in milliseconds", and the untimed forms cannot pass "no limit" as a number:
+  "a negative limit raises `NegativeSize`", so every value outside the range of a real
+  limit already means something else. These two carry the limit and the untimed forms call
+  `readLine` and `readBytes`, rather than one symbol taking a sentinel it could not tell
+  from a program's own argument.
 
 Giving those a public name would make `std` answer to names [9] does not define, and
 `almc` would then have to reproduce each one. So each is named with a `$` in it, which no
@@ -566,6 +590,8 @@ Alúma identifier can contain [2]: generated code calls them and a program canno
 | `alm.std.fixed$fromUnits` | `n`, `k` | `fixed` of scale `k`; exact |
 | `alm.std.fixed$str` | `x` | `String` [9.2] |
 | `alm.std.fixed$parse` | `s`, `k`, `rounded` | `fixed` of scale `k`; `FormatError`, `NilReference`, `LostPrecision` |
+| `alm.std.file$readLine` | `f`, `timeout` | `String` or `nil`; `Timeout`, `NegativeSize`, `IOError`, `BadEncoding` |
+| `alm.std.file$readBytes` | `f`, `n`, `timeout` | `ref array of byte` or `nil`; the same |
 
 `mode` is the rounding-mode byte of `ir.md` §3.3, the same encoding the artifact carries.
 `fixed$whole` is **not** a rounding step: [7.4] lists the rounding steps and these three
@@ -596,6 +622,35 @@ which is part of completing the raise; branching on it would park a task with an
 half propagated, and under `--strict-steps` would raise `OutOfSteps` over the exception
 already in flight. The balance still goes negative, so the task stops at its next charge —
 in the handler, or in whatever runs after it.
+
+### 12.3 Files [9.3]
+
+A `File` is one word in a place, like any reference, and `nil` is zero. It is **not** a
+pointer: it is `(index << 32) | generation` into the task's file table, the same split §11
+gives a tap. [9.3] requires that "using a file after `close` raises `IOError`", and a
+table slot has to be reusable — a loop of `open`/`close` would otherwise grow the table
+without bound while the task's open files stayed at one. A bare index cannot have both:
+the reused slot would make a stale `File` name whichever file arrived next, and the
+program would read another file's bytes instead of hearing `IOError`. The generation is
+what separates the two occupants, and it moves on at the `close`, not at the reuse.
+
+The three standard streams are entries 0, 1 and 2 of that table, opened before the program
+runs. They are not a special case beside it, because [9.3] makes them files: `stdout()`
+answers "this task's handle" and `write(s)` "means `write(stdout(), s)`". Two mechanisms
+would mean two buffers, and then whether `write(s)` reached the terminal before
+`write(stdout(), s)` would depend on which one a program happened to use.
+
+Three names take a `File` that the source may leave out — `write`, `writeLine` and
+`readLine` — and the compiler supplies `stdout()` or `stdin()` for the short form. There is
+one procedure, not two: [9.3] defines the short form *as* the long one. `writeErr` and
+`writeErrLine` [9.2] name no file and keep their own one-argument shape, but their bytes go
+into the entry `stderr()` names, for the reason above.
+
+The open modes reach the runtime as an integer, `alm_core::abi::mode`: `ModeRead` is 0,
+`ModeWrite` 1 and `ModeAppend` 2. They are not values a program can compute — [9.3] writes
+them at the call site and `almc0` recognises them there, the way it recognises a rounding
+mode [9.5] — so the numbering is private between the compiler and the runtime and belongs
+here, where one copy of it can exist.
 
 ## 13. Type descriptors
 

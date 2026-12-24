@@ -681,9 +681,43 @@ impl<'p, 'a> Function<'p, '_, 'a> {
         self.e.slot_type(self.slot_or_place_type(place)?)
     }
 
+    /// Does this place hold one `byte`, which is one byte of storage [7.3]?
+    ///
+    /// **Every** `byte` place, not only an array element. [8.4] prices a `byte` at "1 on
+    /// its own or as a field" and an array of `n` of them at ⌈n / 8⌉, but that table
+    /// counts *units* and says so — "an implementation may lay objects out however it
+    /// likes as long as it counts by this table" — so the price of a byte variable is a
+    /// unit while its storage is a byte of one.
+    ///
+    /// It has to be uniform, and not a property of where the byte lives, because of the
+    /// one place where the two would disagree: abi §5 hands a callee a pointer to the
+    /// caller's *place*, and one `proc bump(p: byte)` is called both with a byte variable
+    /// and with `buf[0]`. A callee cannot know which, so a width that depended on the
+    /// answer could only ever be wrong for one of them — `bump(buf[0])` read the three
+    /// bytes of `buf` as one integer and raised `Overflow` on `p + 1`, and a store would
+    /// have written seven bytes past the element.
+    fn is_byte(&self, place: Place) -> bool {
+        self.slot_or_place_type(place).is_ok_and(|ty| {
+            let types = &self.e.program.types;
+            matches!(types.get(types.underlying(ty)), IrType::Byte)
+        })
+    }
+
     fn load(&mut self, place: Place) -> Result<(Reg, String), NotYet> {
         let ty = self.place_ty(place)?;
         let ptr = self.place_ptr(place)?;
+        if self.is_byte(place) {
+            // Widened on the way out, so that everything above this point works in the
+            // `i64` [7.3] makes a byte's value: "the operation is carried out on `int`
+            // values". Zero-extended, because a `byte` is unsigned.
+            // The narrow register first: LLVM numbers unnamed values in the order they
+            // are defined, and a `zext` written before its operand is an error.
+            let narrow = self.e.m.reg();
+            let wide = self.e.m.reg();
+            self.e.m.line(format!("{narrow} = load i8, ptr {ptr}"));
+            self.e.m.line(format!("{wide} = zext i8 {narrow} to i64"));
+            return Ok((wide, ty));
+        }
         let r = self.e.m.reg();
         self.e.m.line(format!("{r} = load {ty}, ptr {ptr}"));
         Ok((r, ty))
@@ -691,6 +725,17 @@ impl<'p, 'a> Function<'p, '_, 'a> {
 
     fn store(&mut self, place: Place, ty: &str, value: &str) -> Result<(), NotYet> {
         let ptr = self.place_ptr(place)?;
+        if self.is_byte(place) {
+            // Narrowed on the way in. Truncation cannot lose anything a program can
+            // reach: [7.3] makes "assigning the result to a `byte` raise `Overflow`
+            // outside 0 to 255", and `ByteCheck` has already run at the assignment.
+            let narrow = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{narrow} = trunc {ty} {value} to i8"));
+            self.e.m.line(format!("store i8 {narrow}, ptr {ptr}"));
+            return Ok(());
+        }
         self.e.m.line(format!("store {ty} {value}, ptr {ptr}"));
         Ok(())
     }
@@ -2518,7 +2563,17 @@ impl Function<'_, '_, '_> {
         for index in (0..self.defers.len()).rev() {
             let d = &self.defers[index];
             let (recorded, args, argc) = (d.recorded, d.args, d.argc);
-            let callee = abi::mangle(&d.module, &d.name);
+            let (module, name) = (d.module.clone(), d.name.clone());
+            // Declared here as an ordinary call declares it (abi §12). `run_defers`
+            // mangled the name and called it without declaring anything, which was
+            // invisible only while nothing the runtime supplies could be deferred:
+            // `defer close(f)` [9.3] then emitted a call to `@alm.std.close` that the
+            // module never declared, and clang refused the program.
+            let callee = if module == alm_core::library::MODULE && !self.e.defines(&module, &name) {
+                self.e.library(&name)?
+            } else {
+                abi::mangle(&module, &name)
+            };
             let flag = self.e.m.reg();
             let built = self.e.m.reg();
             self.e.m.line(format!("{flag} = load i8, ptr {recorded}"));

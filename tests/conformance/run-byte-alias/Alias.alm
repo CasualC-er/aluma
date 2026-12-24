@@ -1,0 +1,66 @@
+# A `byte` is one byte of storage wherever it lives, because abi §5 hands a callee a
+# pointer to the caller's *place* and one procedure is called with both kinds.
+#
+# `proc bump(p: byte)` is called here with an element of a `ref array of byte` and with a
+# `byte` variable. A callee cannot tell which it was given, so a width that depended on
+# where the byte lived could only ever be right for one of them: while a byte variable was
+# a word and an element was a byte, `bump(buf[0])` read the three bytes of `buf` as one
+# integer -- 1971722 -- and raised `Overflow` on `p + 1`, and the store would have written
+# seven bytes past the element.
+
+type Pair is record a: byte; b: byte; n: int; end;
+
+proc bump(p: byte)
+begin
+  p := p + 1;
+end;
+
+proc both(x: byte, y: byte)
+begin
+  x := x + 1;
+  y := y + 1;
+end;
+
+proc start(): int
+  var buf: ref array of byte;
+  var p: ref Pair;
+  var v: byte;
+  var i: int;
+begin
+  buf := new(array of byte, 3);
+  buf[0] := 10;
+  buf[1] := 20;
+  buf[2] := 30;
+
+  # Through a parameter: the write lands in the caller's element, and its neighbours do
+  # not move.
+  bump(buf[0]);
+  i := 0;
+  while i < 3 do
+    writeLine(intStr(buf[i] + 0));
+    i := i + 1;
+  end;
+
+  # "Two parameters may name one variable, and the effects happen in program order" [7.2]
+  # -- on one packed byte.
+  buf[0] := 100;
+  both(buf[0], buf[0]);
+  writeLine(intStr(buf[0] + 0));
+  writeLine(intStr(buf[1] + 0));
+
+  # The same procedure given a byte *variable*, which is a byte of a frame word.
+  v := 250;
+  both(v, v);
+  writeLine(intStr(v + 0));
+
+  # And a byte field beside an `int` field, which it must not reach into.
+  p := new(Pair);
+  p.a := 7;
+  p.b := 9;
+  p.n := 1000;
+  bump(p.a);
+  writeLine(intStr(p.a + 0));
+  writeLine(intStr(p.b + 0));
+  writeLine(intStr(p.n));
+  return 0;
+end;

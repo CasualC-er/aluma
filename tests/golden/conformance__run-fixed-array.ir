@@ -23,6 +23,7 @@ types
   5 taparray 0
   6 refarray 2
   7 array[2]of 2
+  8 File
 constants
   0 int 0
   1 int 1
@@ -162,45 +163,47 @@ module Pairs
       ret
   proc Pairs::show params=1 result=- places=2 defers=0
     slot 0 : 7 param
-    slot 1 : 1 owns
+    slot 1 : 8
     slot 2 : 1 owns
     slot 3 : 1 owns
-    slot 4 : 2
-    slot 5 : 1 owns
+    slot 4 : 1 owns
+    slot 5 : 2
     slot 6 : 1 owns
-    slot 7 : 2
-    site 0 "p[0]"
-    site 1 "intStr(p[0])"
-    site 2 "\" \""
-    site 3 "concat(intStr(p[0]), \" \")"
-    site 4 "p[1]"
-    site 5 "intStr(p[1])"
-    site 6 "concat(concat(intStr(p[0]), \" \"), intStr(p[1]))"
-    site 7 "writeLine(concat(concat(intStr(p[0]), \" \"), intStr(p[1])))"
+    slot 7 : 1 owns
+    slot 8 : 2
+    site 0 "writeLine(concat(concat(intStr(p[0]), \" \"), intStr(p[1])))"
+    site 1 "p[0]"
+    site 2 "intStr(p[0])"
+    site 3 "\" \""
+    site 4 "concat(intStr(p[0]), \" \")"
+    site 5 "p[1]"
+    site 6 "intStr(p[1])"
+    site 7 "concat(concat(intStr(p[0]), \" \"), intStr(p[1]))"
     L0:
       charge 1 entry
       charge 1 stmt
-      load s4 k0
-      p0 = elem s0 s4 ref @0
-      s3 = call std::intStr(p0) @1
+      s1 = call std::stdout() @0
+      load s5 k0
+      p0 = elem s0 s5 ref @1
+      s4 = call std::intStr(p0) @2
       charge 2 copy
-      newtext s5 k9 @2
-      s2 = call std::concat(s3, s5) @3
-      load s7 k1
-      p1 = elem s0 s7 ref @4
-      s6 = call std::intStr(p1) @5
-      s1 = call std::concat(s2, s6) @6
-      call std::writeLine(s1) @7
+      newtext s6 k9 @3
+      s3 = call std::concat(s4, s6) @4
+      load s8 k1
+      p1 = elem s0 s8 ref @5
+      s7 = call std::intStr(p1) @6
+      s2 = call std::concat(s3, s7) @7
+      call std::writeLine(s1, s2) @0
+      chargedyn release s7
+      release s7 @0
       chargedyn release s6
-      release s6 @7
-      chargedyn release s5
-      release s5 @7
+      release s6 @0
+      chargedyn release s4
+      release s4 @0
       chargedyn release s3
-      release s3 @7
+      release s3 @0
       chargedyn release s2
-      release s2 @7
-      chargedyn release s1
-      release s1 @7
+      release s2 @0
       ret
   proc Pairs::start params=0 result=2 places=6 defers=0
     slot 0 : 6 owns
@@ -234,13 +237,15 @@ module Pairs
     slot 28 : 2
     slot 29 : 2
     slot 30 : 2
-    slot 31 : 1 owns
+    slot 31 : 8
     slot 32 : 1 owns
-    slot 33 : 2
-    slot 34 : 2
-    slot 35 : 3
+    slot 33 : 8
+    slot 34 : 1 owns
+    slot 35 : 2
     slot 36 : 2
     slot 37 : 3
+    slot 38 : 2
+    slot 39 : 3
     region 0
       catch ::IndexRange -> L5
     site 0 "new(array of int, 4)"
@@ -263,10 +268,10 @@ module Pairs
     site 17 "found[i]"
     site 18 "sum + found[i]"
     site 19 "i + 1"
-    site 20 "\"not reached\""
-    site 21 "writeLine(\"not reached\")"
-    site 22 "\"out of range\""
-    site 23 "writeLine(\"out of range\")"
+    site 20 "writeLine(\"not reached\")"
+    site 21 "\"not reached\""
+    site 22 "writeLine(\"out of range\")"
+    site 23 "\"out of range\""
     site 24 "sum"
     L0:
       charge 1 entry
@@ -347,34 +352,36 @@ module Pairs
       iadd s30 s3 p5 @18
       copy s3 s30
       charge 1 stmt
+      s31 = call std::stdout() @20
       charge 2 copy
-      newtext s31 k18 @20
-      call std::writeLine(s31) @21
-      chargedyn release s31
-      release s31 @21
+      newtext s32 k18 @21
+      call std::writeLine(s31, s32) @20
+      chargedyn release s32
+      release s32 @20
       tryleave 0
       br L4
     L5:
       charge 1 stmt
+      s33 = call std::stdout() @22
       charge 2 copy
-      newtext s32 k19 @22
-      call std::writeLine(s32) @23
-      chargedyn release s32
-      release s32 @23
+      newtext s34 k19 @23
+      call std::writeLine(s33, s34) @22
+      chargedyn release s34
+      release s34 @22
       br L4
     L4:
       charge 1 stmt
-      copy s33 s3
-      load s34 k0
-      le s35 s34 s33
-      brif s35 L6 L7
+      copy s35 s3
+      load s36 k0
+      le s37 s36 s35
+      brif s37 L6 L7
     L6:
-      load s36 k20
-      le s37 s33 s36
-      brif s37 L8 L7
+      load s38 k20
+      le s39 s35 s38
+      brif s39 L8 L7
     L7:
       raise ::Overflow @24
     L8:
-      ret s33
+      ret s35
     L9:
       ret

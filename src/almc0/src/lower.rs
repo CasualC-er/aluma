@@ -2529,6 +2529,27 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// `open`'s mode argument as the integer abi §12 passes [9.3].
+    ///
+    /// The scope rule is repeated here for the reason `mode_arg` repeats it: a module may
+    /// declare its own `ModeRead` and hide the library's [4.1], and the *name* is what
+    /// decides. The checker has already refused anything that is not one of the three, so
+    /// a `None` here is a program that failed to check.
+    fn open_mode(&mut self, call: &Call) -> Option<ir::Place> {
+        let e = call.args.get(1)?;
+        let ExprKind::Designator(d) = &e.kind else {
+            self.low.not_yet(e.span, "an open mode that is not a name");
+            return None;
+        };
+        let Some(mode) = alm_core::abi::mode::of(&d.base.name.text) else {
+            self.low.not_yet(e.span, "an open mode that is not a name");
+            return None;
+        };
+        let k = self.low.constants.intern(ir::Constant::Int(mode));
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        self.constant(k, Some(int))
+    }
+
     /// The rounding mode argument at `at`, if the call has one.
     ///
     /// `Some(None)` is "no mode", which [7.4] makes the call a rounding step. The scope
@@ -2774,15 +2795,33 @@ impl Body<'_, '_, '_> {
             self.procedure_parameter(call).is_none(),
             "a call through a procedure parameter is lowered by `call`, not here"
         );
-        let name = call.callee.name.text.clone();
+        let mut name = call.callee.name.text.clone();
+        // [9.3]'s timeout reads are a second symbol, not a sentinel: "a negative limit
+        // raises `NegativeSize`", so no number is left to mean "no limit" (abi §12.1).
+        if module == alm_core::library::MODULE
+            && matches!(name.as_str(), "readLine" | "readBytes")
+            && self
+                .low
+                .facts
+                .sigs
+                .get(&module, &name)
+                .is_some_and(|s| call.args.len() == s.params.len() + 1)
+        {
+            name = format!("file${name}");
+        }
+        let name = name;
         if self.low.facts.sigs.get(&module, &name).is_none() {
             // A polymorphic built-in the runtime supplies: `len` [9] is the one whose
             // parameter no signature can state — "any array" — so the checker owns its
             // rules and there is nothing in `sigs` to read. The call is still an ordinary
             // call (abi §12), and every argument is a pointer to a place whatever its
             // type, so no declared parameter type is needed to lower one.
+            // `supplied` and not `in_runtime`: abi §12.1's compiler-only helpers are
+            // ordinary procedures of the same ABI, and [9.3]'s timeout reads are reached
+            // by name from here rather than by `builtin`, because the source writes the
+            // call and only the symbol changes.
             let supplied = module == alm_core::library::MODULE
-                && alm_core::library::in_runtime(&name)
+                && alm_core::library::supplied(&name)
                     .is_some_and(|l| l.params as usize == call.args.len());
             if !supplied {
                 // A library name, or a built-in: both arrive with Phase 4 and Phase 6,
@@ -2798,8 +2837,42 @@ impl Body<'_, '_, '_> {
             .get(&module, &name)
             .map(|s| s.params.clone())
             .unwrap_or_default();
-        let mut args = Vec::with_capacity(call.args.len());
+        let mut args = Vec::with_capacity(call.args.len() + 1);
+        // [9.3]: "`write(s)` means `write(stdout(), s)` and `readLine()` means
+        // `readLine(stdin())`". The stream is supplied here, as a call to `stdout()` or
+        // `stdin()` whose result is the first argument -- not as a constant, because
+        // "this task's handles" is a question only the runtime can answer, and with the
+        // scheduler it will answer it differently in each task.
+        let mut declared = declared;
+        if module == alm_core::library::MODULE
+            && matches!(name.as_str(), "write" | "writeLine" | "readLine")
+            && call.args.len() + 1 == declared.len()
+        {
+            let stream = if name == "readLine" {
+                "stdin"
+            } else {
+                "stdout"
+            };
+            let want = match declared.first() {
+                Some(crate::sig::Param::Value(Some(t))) => self.low.ty(*t),
+                _ => return None,
+            };
+            let site = self.site(call.span);
+            args.push(self.library_call(stream, &[], want, site)?);
+            declared.remove(0);
+        }
+        // `open(path, mode)`: the mode is a name the compiler recognises [9.3], not an
+        // expression, so it is lowered to the integer abi §12 passes and never evaluated.
+        let open_mode = if module == alm_core::library::MODULE && name == "open" {
+            Some(self.open_mode(call)?)
+        } else {
+            None
+        };
         for (i, a) in call.args.iter().enumerate() {
+            if let (1, Some(mode)) = (i, open_mode) {
+                args.push(mode);
+                continue;
+            }
             // A procedure parameter takes the *name* of a procedure, not a value [7.2]:
             // the argument is an address, which is made here and nowhere else.
             if let Some(crate::sig::Param::Proc {

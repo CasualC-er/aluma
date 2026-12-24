@@ -1,46 +1,13 @@
-//! Text and the standard streams [9.2], and `std`'s I/O procedures (`abi.md` §12).
+//! Text encoding [9.2], and the `std` procedures about text alone (`abi.md` §12).
+//!
+//! The streams themselves are in `file.rs`: [9.3] makes them files of the task's table,
+//! and the buffers with them.
 //!
 //! A string is `ref array of char` and a `char` is a 32-bit code point [7.3], so the
 //! heap holds code points and **the encoding happens at the edges** [9.2]. That is why
 //! there is no UTF-8 anywhere above this file.
 
-use std::cell::UnsafeCell;
-use std::io::Write;
-
 use alm_core::abi;
-
-/// Output buffered until a round boundary [8.3].
-///
-/// Not line-buffered and not unbuffered: [8.3] makes the boundary the point at which a
-/// task's output becomes visible, so that two tasks writing in one round cannot
-/// interleave within it. With one task that is not yet observable, but the buffer is
-/// where the guarantee will live, so it is here from the start.
-struct Buffer(UnsafeCell<Vec<u8>>);
-unsafe impl Sync for Buffer {}
-static OUT: Buffer = Buffer(UnsafeCell::new(Vec::new()));
-static ERR: Buffer = Buffer(UnsafeCell::new(Vec::new()));
-
-#[allow(clippy::mut_from_ref)]
-fn buffer(err: bool) -> &'static mut Vec<u8> {
-    // Sound by the single-thread invariant of the sequential runtime.
-    unsafe { &mut *if err { ERR.0.get() } else { OUT.0.get() } }
-}
-
-/// Write both buffers out. Called at a round boundary and before the program exits.
-pub fn flush() {
-    let out = buffer(false);
-    if !out.is_empty() {
-        let _ = std::io::stdout().write_all(out);
-        let _ = std::io::stdout().flush();
-        out.clear();
-    }
-    let err = buffer(true);
-    if !err.is_empty() {
-        let _ = std::io::stderr().write_all(err);
-        let _ = std::io::stderr().flush();
-        err.clear();
-    }
-}
 
 /// The code points of a string object, as a Rust `String`, or `None` if one of them is
 /// not a Unicode code point.
@@ -161,18 +128,22 @@ macro_rules! writer {
                 Ok(s) => s,
                 Err(status) => return status,
             };
-            let buffer = buffer($err);
-            buffer.extend_from_slice(s.as_bytes());
+            let mut bytes = s.into_bytes();
             if $newline {
-                buffer.push(b'\n');
+                bytes.push(b'\n');
             }
-            abi::status::OK
+            // Into the table entry `stderr()` names, not a buffer of its own: [9.3]
+            // makes the standard streams files like any other, and two buffers would
+            // mean a program mixing `writeErr` and `write(stderr(), s)` saw its own
+            // output reordered.
+            crate::file::write_standard($err, &bytes)
         }
     };
 }
 
-writer!("alm.std.write", write, false, false);
-writer!("alm.std.writeLine", write_line, false, true);
+// [9.3] gives `write`, `writeLine` and `readLine` a `File` parameter -- "`write(s)`
+// means `write(stdout(), s)`" -- so those three live in `file.rs` and the compiler
+// supplies the stream. These two name no file and stay here.
 writer!("alm.std.writeErr", write_err, true, false);
 writer!("alm.std.writeErrLine", write_err_line, true, true);
 

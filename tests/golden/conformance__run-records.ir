@@ -24,6 +24,7 @@ types
   6 bool
   7 refarray 5
   8 taparray 4
+  9 File
 constants
   0 int 0
   1 int 1
@@ -55,14 +56,15 @@ module Chain
     slot 10 : 1
     slot 11 : 1
     slot 12 : 1
-    slot 13 : 5 owns
-    slot 14 : 1
+    slot 13 : 9
+    slot 14 : 5 owns
     slot 15 : 1
     slot 16 : 1
     slot 17 : 1
-    slot 18 : 6
-    slot 19 : 1
-    slot 20 : 6
+    slot 18 : 1
+    slot 19 : 6
+    slot 20 : 1
+    slot 21 : 6
     site 0 "0"
     site 1 "new(Node)"
     site 2 "head := new(Node)"
@@ -77,8 +79,8 @@ module Chain
     site 11 "head.tail.tail.value"
     site 12 "3"
     site 13 "i + 1"
-    site 14 "\"chain ok\""
-    site 15 "writeLine(\"chain ok\")"
+    site 14 "writeLine(\"chain ok\")"
+    site 15 "\"chain ok\""
     site 16 "head.value + head.tail.value"
     site 17 "head.value + head.tail.value + head.tail.tail.value"
     L0:
@@ -142,31 +144,32 @@ module Chain
       br L1
     L2:
       charge 1 stmt
+      s13 = call std::stdout() @14
       charge 2 copy
-      newtext s13 k12 @14
-      call std::writeLine(s13) @15
-      chargedyn release s13
-      release s13 @15
+      newtext s14 k12 @15
+      call std::writeLine(s13, s14) @14
+      chargedyn release s14
+      release s14 @14
       charge 1 stmt
       p9 = field s0 0 ref @3
       p10 = field s0 1 ref @7
       p11 = field p10 0 ref @7
-      iadd s15 p9 p11 @16
+      iadd s16 p9 p11 @16
       p12 = field s0 1 ref @11
       p13 = field p12 1 ref @11
       p14 = field p13 0 ref @11
-      iadd s16 s15 p14 @17
-      copy s14 s16
-      load s17 k0
-      le s18 s17 s14
-      brif s18 L4 L5
+      iadd s17 s16 p14 @17
+      copy s15 s17
+      load s18 k0
+      le s19 s18 s15
+      brif s19 L4 L5
     L4:
-      load s19 k13
-      le s20 s14 s19
-      brif s20 L6 L5
+      load s20 k13
+      le s21 s15 s20
+      brif s21 L6 L5
     L5:
       raise ::Overflow @17
     L6:
-      ret s14
+      ret s15
     L7:
       ret

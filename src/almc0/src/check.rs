@@ -1398,12 +1398,27 @@ impl Checker<'_, '_> {
         // `writeLine(f, s)` and `readLine(f)` on any `File`. Only the stream forms have
         // signatures -- [9.3] is a later slice -- so the file form is left alone rather
         // than reported as the wrong number of arguments for the stream one.
-        let file_form = matches!(name, "write" | "writeLine" | "readLine")
-            && call.args.len() == sig.params.len() + 1;
-        if file_form {
-            return Some(Typed::Unknown);
+        // Three names have a short form: [9.3] says "`write(s)` means `write(stdout(),
+        // s)` and `readLine()` means `readLine(stdin())`". That is one procedure with the
+        // stream supplied, not a second procedure, so the signature is the long form and
+        // the short one is checked against its parameters after the `File`.
+        let short = matches!(name, "write" | "writeLine" | "readLine")
+            && call.args.len() + 1 == sig.params.len();
+        // And two have a *long* form: [9.3]'s `readLine(f, timeout)` and `readBytes(f, n,
+        // timeout)`, "the same reads with a time limit in milliseconds". The limit is an
+        // `int` that no signature states, because the untimed forms pass no limit at all
+        // (abi §12.1).
+        let timed =
+            matches!(name, "readLine" | "readBytes") && call.args.len() == sig.params.len() + 1;
+        if short {
+            self.check_args(call, &sig.params[1..], None);
+        } else if timed {
+            let mut params = sig.params.clone();
+            params.push(crate::sig::Param::Value(self.types.interned("int")));
+            self.check_args(call, &params, None);
+        } else {
+            self.check_args(call, &sig.params, None);
         }
-        self.check_args(call, &sig.params, None);
         Some(if sig.has_result {
             sig.result.map_or(Typed::Unknown, Typed::Known)
         } else {
@@ -1791,6 +1806,24 @@ impl Checker<'_, '_> {
                 }
                 self.scale_arg(call, 2, name)
                     .map_or(Typed::Unknown, |k| Typed::number(Num::Fixed { scale: k }))
+            }
+            // `open(path, mode)` [9.3]. The path is checked against the signature like
+            // any `String` argument; the mode is a name the compiler recognises, so it
+            // cannot go through `check_args` at all.
+            "open" => {
+                if !self.arity(call, &[2], "`open(path, mode)`") {
+                    return Typed::Unknown;
+                }
+                let Some(sig) = self.sigs.get(alm_core::library::MODULE, name).cloned() else {
+                    return Typed::Unknown;
+                };
+                // Argument 0 on its own, not through `check_args`: the mode is not an
+                // expression, so there is no list of parameters the call matches.
+                if let Some(crate::sig::Param::Value(want)) = sig.params.first() {
+                    self.argument(*want, args[0], &call.args[0], 0, None);
+                }
+                self.open_mode(&call.args[1]);
+                sig.result.map_or(Typed::Unknown, Typed::Known)
             }
             // `rescale(x, k)`, `rescale(x, k, mode)` [9.5].
             "rescale" => {
@@ -2321,6 +2354,36 @@ impl Checker<'_, '_> {
     }
 
     /// The mode argument of `divide` or `rescale`: "a constant naming a mode" [7.4].
+    /// The `mode` argument of `open`, which is a name and not a value [9.3].
+    ///
+    /// `ModeRead`, `ModeWrite` and `ModeAppend` are recognised here, at the call site,
+    /// for the reason a rounding mode is: nothing declares them as constants of a type,
+    /// and the integer the runtime reads is private between the compiler and the ABI.
+    /// The scope rule is repeated for the reason `rounding_mode` repeats it — a module
+    /// may declare its own `ModeRead` and hide the library's [4.1].
+    fn open_mode(&mut self, e: &Expr) {
+        if let ExprKind::Designator(d) = &e.kind
+            && d.selectors.is_empty()
+            && let Some(reached) = self.library_call(&d.base)
+            && alm_core::abi::mode::of(reached).is_some()
+        {
+            return;
+        }
+        self.diags.push(
+            Diagnostic::error(
+                e.span,
+                "the mode of `open` is a constant naming an open mode [9.3]".to_owned(),
+            )
+            .note(
+                e.span,
+                format!(
+                    "the modes are {} [9.3]",
+                    alm_core::abi::mode::NAMES.join(", ")
+                ),
+            ),
+        );
+    }
+
     fn rounding_mode(&mut self, e: &Expr, name: &str) {
         const MODES: [&str; 6] = [
             "RoundHalfAway",

@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -41,35 +42,41 @@ module Echo
     slot 0 : 1 owns
     slot 1 : 2
     slot 2 : 2
-    slot 3 : 1 owns
+    slot 3 : 6
     slot 4 : 1 owns
     slot 5 : 1 owns
-    slot 6 : 3
-    slot 7 : 3
-    slot 8 : 1 owns
-    slot 9 : 1 owns
-    slot 10 : 2
-    slot 11 : 2
+    slot 6 : 6
+    slot 7 : 1 owns
+    slot 8 : 3
+    slot 9 : 3
+    slot 10 : 6
+    slot 11 : 1 owns
     slot 12 : 1 owns
-    slot 13 : 1 owns
-    slot 14 : 1 owns
-    slot 15 : 2
-    slot 16 : 2
-    slot 17 : 3
-    slot 18 : 2
-    slot 19 : 3
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 6
+    slot 16 : 1 owns
+    slot 17 : 1 owns
+    slot 18 : 6
+    slot 19 : 6
+    slot 20 : 1 owns
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 3
+    slot 24 : 2
+    slot 25 : 3
     site 0 "0"
-    site 1 "\"> \""
-    site 2 "write(\"> \")"
+    site 1 "write(\"> \")"
+    site 2 "\"> \""
     site 3 "readLine()"
     site 4 "line := readLine()"
     site 5 "not (line ~ nil)"
-    site 6 "\"read \""
-    site 7 "concat(\"read \", line)"
-    site 8 "writeLine(concat(\"read \", line))"
+    site 6 "writeLine(concat(\"read \", line))"
+    site 7 "\"read \""
+    site 8 "concat(\"read \", line)"
     site 9 "seen + 1"
-    site 10 "\"done\""
-    site 11 "writeLine(\"done\")"
+    site 10 "writeLine(\"done\")"
+    site 11 "\"done\""
     site 12 "seen"
     L0:
       charge 1 entry
@@ -77,74 +84,80 @@ module Echo
       load s2 k0
       copy s1 s2
       charge 1 stmt
+      s3 = call std::stdout() @1
       charge 2 copy
-      newtext s3 k9 @1
-      call std::write(s3) @2
-      chargedyn release s3
-      release s3 @2
+      newtext s4 k9 @2
+      call std::write(s3, s4) @1
+      chargedyn release s4
+      release s4 @1
       charge 1 stmt
-      s4 = call std::readLine() @3
+      s6 = call std::stdin() @3
+      s5 = call std::readLine(s6) @3
       chargedyn release s0
       release s0 @3
-      move s0 s4
-      chargedyn release s4
-      release s4 @4
+      move s0 s5
+      chargedyn release s5
+      release s5 @4
       br L1
     L1:
       charge 1 cond
-      nil s5
-      same s6 s0 s5
-      not s7 s6
-      chargedyn release s5
-      release s5 @5
-      brif s7 L3 L2
+      nil s7
+      same s8 s0 s7
+      not s9 s8
+      chargedyn release s7
+      release s7 @5
+      brif s9 L3 L2
     L3:
       charge 1 stmt
+      s10 = call std::stdout() @6
       charge 2 copy
-      newtext s9 k10 @6
-      s8 = call std::concat(s9, s0) @7
-      call std::writeLine(s8) @8
-      chargedyn release s9
-      release s9 @8
-      chargedyn release s8
-      release s8 @8
-      charge 1 stmt
-      load s10 k1
-      iadd s11 s1 s10 @9
-      copy s1 s11
-      charge 1 stmt
-      charge 2 copy
-      newtext s12 k9 @1
-      call std::write(s12) @2
+      newtext s12 k10 @7
+      s11 = call std::concat(s12, s0) @8
+      call std::writeLine(s10, s11) @6
       chargedyn release s12
-      release s12 @2
+      release s12 @6
+      chargedyn release s11
+      release s11 @6
       charge 1 stmt
-      s13 = call std::readLine() @3
+      load s13 k1
+      iadd s14 s1 s13 @9
+      copy s1 s14
+      charge 1 stmt
+      s15 = call std::stdout() @1
+      charge 2 copy
+      newtext s16 k9 @2
+      call std::write(s15, s16) @1
+      chargedyn release s16
+      release s16 @1
+      charge 1 stmt
+      s18 = call std::stdin() @3
+      s17 = call std::readLine(s18) @3
       chargedyn release s0
       release s0 @3
-      move s0 s13
-      chargedyn release s13
-      release s13 @4
+      move s0 s17
+      chargedyn release s17
+      release s17 @4
       br L1
     L2:
       charge 1 stmt
+      s19 = call std::stdout() @10
       charge 2 copy
-      newtext s14 k11 @10
-      call std::writeLine(s14) @11
-      chargedyn release s14
-      release s14 @11
+      newtext s20 k11 @11
+      call std::writeLine(s19, s20) @10
+      chargedyn release s20
+      release s20 @10
       charge 1 stmt
-      copy s15 s1
-      load s16 k0
-      le s17 s16 s15
-      brif s17 L4 L5
+      copy s21 s1
+      load s22 k0
+      le s23 s22 s21
+      brif s23 L4 L5
     L4:
-      load s18 k12
-      le s19 s15 s18
-      brif s19 L6 L5
+      load s24 k12
+      le s25 s21 s24
+      brif s25 L6 L5
     L5:
       raise ::Overflow @12
     L6:
-      ret s15
+      ret s21
     L7:
       ret

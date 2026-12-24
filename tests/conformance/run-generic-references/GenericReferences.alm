@@ -1,0 +1,27 @@
+# [4.4]: "the same generic module with the same arguments is one instance, wherever it is
+# imported", so `Ints` and `Also` name one instance and their types are interchangeable.
+# A repeat instantiation that is not the most recently interned used to fall through the
+# "already known" test in the instance table.
+import Ints is Stack(int), Flags is Stack(bool), Also is Stack(int);
+
+proc start(): int
+  var a: ref Ints::Stack;
+  var b: ref Also::Stack;
+  var f: ref Flags::Stack;
+begin
+  a := new(Ints::Stack);
+  b := new(Also::Stack);
+  f := new(Flags::Stack);
+
+  Ints::push(a, 10);
+  Ints::push(a, 20);
+  # Through the other name for the same instance, and with the arguments crossed over.
+  Also::push(b, 30);
+  Also::push(a, 40);
+  Ints::push(b, 50);
+
+  Flags::push(f, true);
+
+  writeLine(intStr(Ints::depth(a) + Also::depth(b) + Flags::depth(f)));
+  return Also::depth(a) * 10 + Ints::depth(b) + Flags::depth(f);
+end;

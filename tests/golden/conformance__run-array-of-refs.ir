@@ -25,6 +25,7 @@ types
   7 refarray 5
   8 taparray 4
   9 refarray 3
+  10 File
 constants
   0 int 0
   1 int 1
@@ -63,24 +64,26 @@ module Forest
     slot 20 : 1
     slot 21 : 1
     slot 22 : 1
-    slot 23 : 5 owns
-    slot 24 : 9 owns
-    slot 25 : 1
-    slot 26 : 9 owns
-    slot 27 : 1
+    slot 23 : 10
+    slot 24 : 5 owns
+    slot 25 : 9 owns
+    slot 26 : 1
+    slot 27 : 9 owns
     slot 28 : 1
-    slot 29 : 6
-    slot 30 : 3 owns
+    slot 29 : 1
+    slot 30 : 6
     slot 31 : 3 owns
-    slot 32 : 1
+    slot 32 : 3 owns
     slot 33 : 1
-    slot 34 : 5 owns
-    slot 35 : 1
-    slot 36 : 1
+    slot 34 : 1
+    slot 35 : 10
+    slot 36 : 5 owns
     slot 37 : 1
-    slot 38 : 6
+    slot 38 : 1
     slot 39 : 1
     slot 40 : 6
+    slot 41 : 1
+    slot 42 : 6
     site 0 "new(array of ref Tree, 4)"
     site 1 "trees := new(array of ref Tree, 4)"
     site 2 "0"
@@ -96,12 +99,12 @@ module Forest
     site 12 "10"
     site 13 "total + trees[i].value"
     site 14 "total + trees[i].value + trees[i].left.value"
-    site 15 "intStr(total)"
-    site 16 "writeLine(intStr(total))"
+    site 15 "writeLine(intStr(total))"
+    site 16 "intStr(total)"
     site 17 "nil"
     site 18 "trees := nil"
-    site 19 "intStr(len(trees))"
-    site 20 "writeLine(intStr(len(trees)))"
+    site 19 "writeLine(intStr(len(trees)))"
+    site 20 "intStr(len(trees))"
     site 21 "total"
     L0:
       charge 1 entry
@@ -190,79 +193,81 @@ module Forest
       br L4
     L5:
       charge 1 stmt
-      s23 = call std::intStr(s2) @15
-      call std::writeLine(s23) @16
-      chargedyn release s23
-      release s23 @16
+      s23 = call std::stdout() @15
+      s24 = call std::intStr(s2) @16
+      call std::writeLine(s23, s24) @15
+      chargedyn release s24
+      release s24 @15
       charge 1 stmt
-      nil s24
+      nil s25
       chargedyn release s0
       release s0 @17
-      move s0 s24
-      chargedyn release s24
-      release s24 @18
+      move s0 s25
+      chargedyn release s25
+      release s25 @18
       charge 1 stmt
-      load s25 k9
+      load s26 k9
       charge 2 copy
-      newarray s26 3 s25 @0
+      newarray s27 3 s26 @0
       chargedyn release s0
       release s0 @0
-      move s0 s26
-      chargedyn release s26
-      release s26 @1
+      move s0 s27
+      chargedyn release s27
+      release s27 @1
       charge 1 stmt
-      load s27 k0
-      copy s1 s27
+      load s28 k0
+      copy s1 s28
       br L7
     L7:
       charge 1 cond
-      s28 = call std::len(s0) @3
-      lt s29 s1 s28
-      brif s29 L9 L8
+      s29 = call std::len(s0) @3
+      lt s30 s1 s29
+      brif s30 L9 L8
     L9:
       charge 1 stmt
       p13 = elem s0 s1 ref @4
       charge 2 copy
-      new s30 2 @5
+      new s31 2 @5
       chargedyn release p13
       release p13 @5
-      move p13 s30
-      chargedyn release s30
-      release s30 @6
+      move p13 s31
+      chargedyn release s31
+      release s31 @6
       charge 1 stmt
       p14 = elem s0 s1 ref @9
       p15 = field p14 1 ref @9
       charge 2 copy
-      new s31 2 @5
+      new s32 2 @5
       chargedyn release p15
       release p15 @5
-      move p15 s31
-      chargedyn release s31
-      release s31 @10
+      move p15 s32
+      chargedyn release s32
+      release s32 @10
       charge 1 stmt
-      load s32 k1
-      iadd s33 s1 s32 @8
-      copy s1 s33
+      load s33 k1
+      iadd s34 s1 s33 @8
+      copy s1 s34
       br L7
     L8:
       charge 1 stmt
-      s35 = call std::len(s0) @3
-      s34 = call std::intStr(s35) @19
-      call std::writeLine(s34) @20
-      chargedyn release s34
-      release s34 @20
+      s35 = call std::stdout() @19
+      s37 = call std::len(s0) @3
+      s36 = call std::intStr(s37) @20
+      call std::writeLine(s35, s36) @19
+      chargedyn release s36
+      release s36 @19
       charge 1 stmt
-      copy s36 s2
-      load s37 k0
-      le s38 s37 s36
-      brif s38 L10 L11
+      copy s38 s2
+      load s39 k0
+      le s40 s39 s38
+      brif s40 L10 L11
     L10:
-      load s39 k10
-      le s40 s36 s39
-      brif s40 L12 L11
+      load s41 k10
+      le s42 s38 s41
+      brif s42 L12 L11
     L11:
       raise ::Overflow @21
     L12:
-      ret s36
+      ret s38
     L13:
       ret

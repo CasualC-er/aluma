@@ -1,0 +1,13 @@
+# name: a file is written, appended to, closed and read back
+# source: documentation/language_reference.md:9.3
+mode = run
+main = Files.alm
+exit = 0
+
+[stdout]
+first
+second
+third
+
+[stderr]
+done

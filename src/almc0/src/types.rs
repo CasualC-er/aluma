@@ -477,6 +477,10 @@ pub fn build(
         format!("refarrayof{}", string.0),
         TypeKind::RefArray(string),
     );
+    // And `ref array of byte`, which is `readBytes`'s result and `writeBytes`'s
+    // parameter [9.3] -- the same reason again.
+    let byte = types.intern("byte".to_owned(), TypeKind::Byte);
+    types.intern(format!("refarrayof{}", byte.0), TypeKind::RefArray(byte));
 
     // Every declared type gets an id before any body is built, so that a group's
     // members can refer to each other [4.3] and a type can refer to itself through
@@ -657,6 +661,26 @@ pub fn build(
         }
     }
 
+    // And substitute again, because that walk is where a generic module's *signatures*
+    // are interned -- `b: ref Box` is not a declared type and no declared type reaches it,
+    // so it did not exist when the drain above asked `mentions` what to substitute. Its
+    // parameter then stayed `ref Holder::Box` while the caller's variable was
+    // `ref Holder$0::Box`, and [7.2]'s "its type must match exactly" refused every call
+    // taking a reference to an instance's own record.
+    //
+    // A second pass and not a move, because the drain has to come *first* as well: it is
+    // what creates the instance's declared types, which this walk resolves `ref A::Box`
+    // against. `substitute` is memoized and claims its placeholders, so running it twice
+    // over a type it has already done is a map lookup.
+    let generics: Vec<String> = (0..types.instances.len())
+        .filter_map(|n| types.instances.get(n).map(|e| e.generic.clone()))
+        .collect();
+    for (n, generic) in generics.iter().enumerate() {
+        for id in mentions(&types, generic) {
+            inst.substitute(&mut types, n, id, diags);
+        }
+    }
+
     check_cycles(&types, &pending, diags);
     types
 }
@@ -756,6 +780,10 @@ impl Lookup<'_> {
         let module = redirected.as_deref().unwrap_or(written);
         if let Some(id) = self.types.declared(module, &q.name.text) {
             return Some(id);
+        }
+        // `Net::Listener` [9.7], interned by `Builder::named` for the reason given there.
+        if q.module.as_ref().is_some_and(|m| m.text == "Net") && q.name.text == "Listener" {
+            return self.types.interned.get("Listener").copied();
         }
         // The library's types [9].
         if q.module.as_ref().is_none_or(|m| m.text == "std") {
@@ -952,6 +980,19 @@ impl Builder<'_, '_> {
         let module = redirected.as_deref().unwrap_or(written);
         if let Some(id) = self.types.declared(module, &q.name.text) {
             return id;
+        }
+        // `Net::Listener` [9.7], the second of [7.1]'s two "predefined opaque reference
+        // types". The rest of `Net` is Phase 7, and a program that names it stops at the
+        // first call -- but the *type* has to exist, or a variable declared with it has
+        // no id and lowering reports a compiler fault for a program that is merely ahead
+        // of the slice. `IrType::Listener` is already the shape it lowers to.
+        if q.module.as_ref().is_some_and(|m| m.text == "Net") && q.name.text == "Listener" {
+            return self.types.intern(
+                "Listener".to_owned(),
+                TypeKind::Opaque {
+                    name: "Listener".to_owned(),
+                },
+            );
         }
         // The library's types [9]: `String` is `ref array of char`, `File` is opaque,
         // and `Version` and `Round` are `fixed(36, 0)`.
@@ -1329,7 +1370,17 @@ impl Instantiator<'_> {
     ) -> Option<usize> {
         let before = types.instances.len();
         let n = types.instances.intern(generic, args, bind, at);
-        if n + 1 == before {
+        // "Already known" is *nothing was interned*, not "the match is the last entry":
+        // `n + 1 == before` only recognised a repeat whose instance happened to be the
+        // most recent one, so `A is Holder(int), B is Holder(bool), C is Holder(int)` fell
+        // through on `C` and gave instance 0 a second set of `Error` placeholders.
+        //
+        // Harmless while every `discover` runs before the drain -- the placeholders are
+        // filled afterwards either way -- which is why no program shows it. It stops being
+        // harmless the moment a `discover` happens *during* the drain, which is what
+        // `remap_module` does for a generic module that instantiates another: there, fresh
+        // placeholders would overwrite types already substituted.
+        if types.instances.len() == before {
             // Already known, and already queued or filled.
             return Some(n);
         }

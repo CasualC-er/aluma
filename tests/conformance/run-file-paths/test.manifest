@@ -1,0 +1,16 @@
+# name: paths are made, listed in code-point order, renamed and deleted
+# source: documentation/language_reference.md:9.3
+mode = run
+main = Paths.alm
+exit = 0
+
+[stdout]
+made
+Mango
+apple
+zebra
+renamed
+and the old name is gone
+FileNotFound
+IOError
+cleaned up

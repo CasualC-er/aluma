@@ -600,3 +600,44 @@ having been moved out of, so A-011's release of it frees nothing.
 
 **Implemented in.** `almc0::lower::store_scaled`, which is every assignment. `ir.md` §3.2
 states the order the two instructions are emitted in.
+
+## A-014 — "A byte costs one step" is every byte that crosses the boundary
+
+[9.3] ends with two sentences: "A byte costs one step. Eight bytes of an array cost one
+size unit (8.4)." The second is plainly about the `byte` type, and [8.4]'s table says
+exactly that. The first cannot be about the type: the same table prices "`int` and `byte`
+arithmetic, comparison, indexing" as **free**, so a byte in an expression already costs
+nothing and the sentence would contradict the row four lines above it.
+
+**What it means here.** Every byte an operation of [9.3] moves across the boundary costs
+one step, read or written, in addition to the one step [8.4] charges the statement. Text
+operations pay it on the bytes of their UTF-8, not on the code points of the string.
+
+**Why text and not only `readBytes` and `writeBytes`.** The narrow reading — that the
+sentence governs only the two operations with `byte` in their names — leaves `writeLine`
+of a megabyte costing one step while `writeBytes` of the same megabyte costs a million.
+That is not a cost model; it is a hole in one. [8.4] states the principle the table is
+built on: "Expressions are otherwise free because their size is fixed by the program text,
+and anything that loops is charged." Encoding a string loops over its characters, and the
+length is not fixed by the program text. A budget that does not see it does not bound the
+program, which is what the budget is for.
+
+[9.3] also puts text and byte operations on the same footing in the sentence before:
+"Text operations and byte operations on the same file may be mixed. Text operations decode
+and encode UTF-8 and byte operations do not." The only stated difference between them is
+the encoding, so a cost that applied to one and not the other would need a reason the
+section does not give.
+
+**Why after the transfer and not before.** [8.4]: "An operation cannot be interrupted: if
+it costs more than the budget left, it completes and the balance goes negative." So the
+bytes are already buffered or already read when the charge is made, and under
+`--strict-steps` the `OutOfSteps` it raises is raised against an operation that happened.
+
+**What it costs.** Two conformance cases were retuned, because their budgets were set
+against the table without this row: `run-strict-steps` completes six iterations where it
+completed seven, and `run-unwind-once` needs 28 steps where 20 did. Both still measure
+what they were written to measure; the numbers are the step table applied to one program,
+and the table gained a row.
+
+**Implemented in.** `almrt::file::charge_bytes`, which every read and write of [9.3] goes
+through.

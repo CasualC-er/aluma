@@ -41,12 +41,16 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("hashInt", 1, true),
     p("hashString", 1, true),
     p("assert", 1, false),
-    // [9.2] Text and standard streams.
-    p("write", 1, false),
-    p("writeLine", 1, false),
+    // [9.2] Text and standard streams, and [9.3]'s `File` parameter on the three of
+    // them that take one. [9.3]: "`write(s)` means `write(stdout(), s)` and `readLine()`
+    // means `readLine(stdin())`" -- so there is one procedure, not two, and the compiler
+    // supplies the stream for the short form. `writeErr` and `writeErrLine` name no file
+    // and keep [9.2]'s own shape.
+    p("write", 2, false),
+    p("writeLine", 2, false),
     p("writeErr", 1, false),
     p("writeErrLine", 1, false),
-    p("readLine", 0, true),
+    p("readLine", 1, true),
     p("intStr", 1, true),
     p("charStr", 1, true),
     p("strInt", 1, true),
@@ -68,6 +72,19 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("wrapSub", 2, true),
     p("wrapMul", 2, true),
     p("gcd", 2, true),
+    // [9.3] Files and bytes.
+    p("open", 2, true),
+    p("close", 1, false),
+    p("stdin", 0, true),
+    p("stdout", 0, true),
+    p("stderr", 0, true),
+    p("readBytes", 2, true),
+    p("writeBytes", 2, false),
+    p("exists", 1, true),
+    p("delete", 1, false),
+    p("rename", 2, false),
+    p("mkdir", 1, false),
+    p("list", 1, true),
 ];
 
 /// The `std` procedures the runtime supplies that **only the compiler emits**.
@@ -105,6 +122,12 @@ pub const EMITTED: &[InRuntime] = &[
     // of the statement, because [7.4] makes `strFixed` a rounding step.
     p("fixed$str", 1, true),
     p("fixed$parse", 3, true),
+    // [9.3]'s timeout reads. `readLine(f, timeout)` and `readBytes(f, n, timeout)` are
+    // the same reads "with a time limit in milliseconds", and a limit of "no limit" is
+    // not a value a program can pass: every negative one raises `NegativeSize`, so there
+    // is no number left to mean it. A second symbol says it instead of a sentinel.
+    p("file$readLine", 2, true),
+    p("file$readBytes", 3, true),
 ];
 
 /// Is this a `std` procedure the runtime supplies?
@@ -140,8 +163,11 @@ mod tests {
 
     #[test]
     fn lookup_finds_what_the_list_holds_and_nothing_else() {
-        assert_eq!(in_runtime("writeLine").map(|l| l.params), Some(1));
+        // Two, not one: [9.3] gives `writeLine` a `File`, and the one-argument form is
+        // the compiler supplying `stdout()`.
+        assert_eq!(in_runtime("writeLine").map(|l| l.params), Some(2));
         assert_eq!(in_runtime("writeLine").map(|l| l.result), Some(false));
+        assert_eq!(in_runtime("writeErrLine").map(|l| l.params), Some(1));
         // Written in Alúma [9.4], so not the runtime's to supply.
         assert_eq!(in_runtime("concat"), None);
         assert_eq!(in_runtime("start"), None);

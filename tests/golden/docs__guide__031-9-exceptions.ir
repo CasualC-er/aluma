@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -61,22 +62,24 @@ module Exceptions
       ret
   proc Exceptions::start params=0 result=2 places=0 defers=0
     slot 0 : 2
-    slot 1 : 1 owns
+    slot 1 : 6
     slot 2 : 1 owns
-    slot 3 : 2
-    slot 4 : 2
+    slot 3 : 6
+    slot 4 : 1 owns
     slot 5 : 2
-    slot 6 : 3
+    slot 6 : 2
     slot 7 : 2
     slot 8 : 3
+    slot 9 : 2
+    slot 10 : 3
     region 0
       catch Exceptions::TooBig -> L2
       catch * -> L3
     site 0 "check(500)"
-    site 1 "\"too big\""
-    site 2 "writeLine(\"too big\")"
-    site 3 "\"something else\""
-    site 4 "writeLine(\"something else\")"
+    site 1 "writeLine(\"too big\")"
+    site 2 "\"too big\""
+    site 3 "writeLine(\"something else\")"
+    site 4 "\"something else\""
     site 5 "0"
     L0:
       charge 1 entry
@@ -88,34 +91,36 @@ module Exceptions
       br L1
     L2:
       charge 1 stmt
+      s1 = call std::stdout() @1
       charge 2 copy
-      newtext s1 k11 @1
-      call std::writeLine(s1) @2
-      chargedyn release s1
-      release s1 @2
+      newtext s2 k11 @2
+      call std::writeLine(s1, s2) @1
+      chargedyn release s2
+      release s2 @1
       br L1
     L3:
       charge 1 stmt
+      s3 = call std::stdout() @3
       charge 2 copy
-      newtext s2 k12 @3
-      call std::writeLine(s2) @4
-      chargedyn release s2
-      release s2 @4
+      newtext s4 k12 @4
+      call std::writeLine(s3, s4) @3
+      chargedyn release s4
+      release s4 @3
       br L1
     L1:
       charge 1 stmt
-      load s4 k0
-      copy s3 s4
-      load s5 k0
-      le s6 s5 s3
-      brif s6 L4 L5
+      load s6 k0
+      copy s5 s6
+      load s7 k0
+      le s8 s7 s5
+      brif s8 L4 L5
     L4:
-      load s7 k13
-      le s8 s3 s7
-      brif s8 L6 L5
+      load s9 k13
+      le s10 s5 s9
+      brif s10 L6 L5
     L5:
       raise ::Overflow @5
     L6:
-      ret s3
+      ret s5
     L7:
       ret

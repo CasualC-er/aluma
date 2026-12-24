@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -45,17 +46,19 @@ module Replaces
     L1:
       ret
   proc Replaces::quiet params=0 result=- places=0 defers=0
-    slot 0 : 1 owns
-    site 0 "\"quiet ran\""
-    site 1 "writeLine(\"quiet ran\")"
+    slot 0 : 6
+    slot 1 : 1 owns
+    site 0 "writeLine(\"quiet ran\")"
+    site 1 "\"quiet ran\""
     L0:
       charge 1 entry
       charge 1 stmt
+      s0 = call std::stdout() @0
       charge 2 copy
-      newtext s0 k9 @0
-      call std::writeLine(s0) @1
-      chargedyn release s0
-      release s0 @1
+      newtext s1 k9 @1
+      call std::writeLine(s0, s1) @0
+      chargedyn release s1
+      release s1 @0
       ret
   proc Replaces::both params=0 result=- places=0 defers=2
     site 0 "defer quiet()"

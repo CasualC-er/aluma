@@ -8,7 +8,9 @@
 #
 # [8.4]'s "an operation cannot be interrupted" covers the exit, so the teardown charges
 # spend the budget without raising (abi §7, `alm_charge_quiet`). The budget below is tuned
-# so that the charge which raised is one of them.
+# so that the charge which raised is one of them: at 26 the deferred `writeLine` runs out
+# on its own and reports `OutOfSteps` against itself, which is a different rule, and at 28
+# the only charges left with nothing to spend are the teardown's.
 
 type Node is record value: int; end;
 

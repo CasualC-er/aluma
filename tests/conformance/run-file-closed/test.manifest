@@ -1,0 +1,11 @@
+# name: a closed file is IOError and a nil file is NilReference
+# source: documentation/language_reference.md:9.3
+mode = run
+main = Closed.alm
+exit = 0
+
+[stdout]
+IOError
+NilReference
+stale
+closed twice

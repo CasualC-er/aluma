@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -70,53 +71,55 @@ module HidingALibraryName
     L5:
       ret
   proc HidingALibraryName::start params=0 result=2 places=0 defers=0
-    slot 0 : 5
-    slot 1 : 1 owns
+    slot 0 : 6
+    slot 1 : 5
     slot 2 : 1 owns
-    slot 3 : 1 borrows
-    slot 4 : 2
+    slot 3 : 1 owns
+    slot 4 : 1 borrows
     slot 5 : 2
     slot 6 : 2
     slot 7 : 2
     slot 8 : 2
-    slot 9 : 3
-    slot 10 : 2
-    slot 11 : 3
-    site 0 "\"apple\""
-    site 1 "\"pear\""
-    site 2 "max(\"apple\", \"pear\")"
-    site 3 "writeLine(max(\"apple\", \"pear\"))"
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 2
+    slot 12 : 3
+    site 0 "writeLine(max(\"apple\", \"pear\"))"
+    site 1 "\"apple\""
+    site 2 "\"pear\""
+    site 3 "max(\"apple\", \"pear\")"
     site 4 "std::max(3, 9)"
     L0:
       charge 1 entry
       charge 1 stmt
+      s0 = call std::stdout() @0
       charge 2 copy
-      newtext s1 k9 @0
+      newtext s2 k9 @1
       charge 2 copy
-      newtext s2 k10 @1
-      s0 = call HidingALibraryName::max(s1, s2) @2
+      newtext s3 k10 @2
+      s1 = call HidingALibraryName::max(s2, s3) @3
       charge 1 borrow
-      borrow s3 s0 @2
-      call std::writeLine(s3) @3
+      borrow s4 s1 @3
+      call std::writeLine(s0, s4) @0
+      chargedyn release s3
+      release s3 @0
       chargedyn release s2
-      release s2 @3
-      chargedyn release s1
-      release s1 @3
+      release s2 @0
       charge 1 stmt
-      load s5 k11
-      load s6 k6
-      s7 = call std::int$max(s5, s6) @4
-      copy s4 s7
-      load s8 k0
-      le s9 s8 s4
-      brif s9 L1 L2
+      load s6 k11
+      load s7 k6
+      s8 = call std::int$max(s6, s7) @4
+      copy s5 s8
+      load s9 k0
+      le s10 s9 s5
+      brif s10 L1 L2
     L1:
-      load s10 k12
-      le s11 s4 s10
-      brif s11 L3 L2
+      load s11 k12
+      le s12 s5 s11
+      brif s12 L3 L2
     L2:
       raise ::Overflow @4
     L3:
-      ret s4
+      ret s5
     L4:
       ret

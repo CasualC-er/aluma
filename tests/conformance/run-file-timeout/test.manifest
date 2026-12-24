@@ -1,0 +1,12 @@
+# name: a time limit that does not expire, a negative one, and end of input
+# source: documentation/language_reference.md:9.3
+mode = run
+main = Timed.alm
+exit = 0
+
+[stdout]
+waiting
+4
+NegativeSize
+NegativeSize again
+nil at end of input

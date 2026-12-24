@@ -1,0 +1,49 @@
+# The timeout reads of [9.3]. `Timeout` itself needs a source that stays open and silent,
+# which this harness cannot give a program -- standard input is a pipe it closes -- so the
+# raise is pinned in `almrt::file`'s own tests against a connected socket, and what is
+# pinned here is everything a program can see: a limit that does not expire, a negative
+# limit, and end of input answering `nil` rather than `Timeout`.
+
+proc start(): int
+  var f: File;
+  var line: String;
+  var bytes: ref array of byte;
+begin
+  f := open("alm-conformance-timed.txt", ModeWrite);
+  writeLine(f, "waiting");
+  close(f);
+
+  f := open("alm-conformance-timed.txt", ModeRead);
+  # A file on disk is always ready, so a limit on one never expires.
+  writeLine(readLine(f, 1000));
+  close(f);
+
+  f := open("alm-conformance-timed.txt", ModeRead);
+  bytes := readBytes(f, 4, 1000);
+  writeLine(intStr(len(bytes)));
+  close(f);
+
+  # "a negative limit raises `NegativeSize`" [9.3] -- for both reads.
+  f := open("alm-conformance-timed.txt", ModeRead);
+  try
+    line := readLine(f, _1);
+  catch NegativeSize do
+    writeLine("NegativeSize");
+  end;
+  try
+    bytes := readBytes(f, 4, _1);
+  catch NegativeSize do
+    writeLine("NegativeSize again");
+  end;
+  close(f);
+
+  # End of input is `nil`, not `Timeout`: the read had an answer, and the answer was that
+  # there is nothing more.
+  line := readLine(stdin(), 1000);
+  if line ~ nil then
+    writeLine("nil at end of input");
+  end;
+
+  delete("alm-conformance-timed.txt");
+  return 0;
+end;

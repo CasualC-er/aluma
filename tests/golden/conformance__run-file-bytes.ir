@@ -1,0 +1,319 @@
+program main=Bytes
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 File
+  7 byte
+  8 refarray 7
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 3
+  10 int 65
+  11 int 66
+  12 int 2
+  13 int 67
+  14 text "alm-conformance-bytes.bin"
+  15 int 8
+  16 text "end"
+  17 int 999999999999
+  18 int 255
+module std (elided: see conformance__std.ir)
+module Bytes
+  proc Bytes::start params=0 result=2 places=4 defers=0
+    slot 0 : 6
+    slot 1 : 8 owns
+    slot 2 : 8 owns
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 8 owns
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 6
+    slot 14 : 2
+    slot 15 : 1 owns
+    slot 16 : 6
+    slot 17 : 2
+    slot 18 : 1 owns
+    slot 19 : 6
+    slot 20 : 1 owns
+    slot 21 : 6
+    slot 22 : 2
+    slot 23 : 1 owns
+    slot 24 : 8 owns
+    slot 25 : 2
+    slot 26 : 6
+    slot 27 : 1 owns
+    slot 28 : 2
+    slot 29 : 2
+    slot 30 : 2
+    slot 31 : 3
+    slot 32 : 6
+    slot 33 : 1 owns
+    slot 34 : 2
+    slot 35 : 2
+    slot 36 : 8 owns
+    slot 37 : 2
+    slot 38 : 8 owns
+    slot 39 : 3
+    slot 40 : 6
+    slot 41 : 1 owns
+    slot 42 : 6
+    slot 43 : 2
+    slot 44 : 1 owns
+    slot 45 : 8 owns
+    slot 46 : 2
+    slot 47 : 6
+    slot 48 : 1 owns
+    slot 49 : 2
+    slot 50 : 1 owns
+    slot 51 : 2
+    slot 52 : 2
+    slot 53 : 2
+    slot 54 : 3
+    slot 55 : 2
+    slot 56 : 3
+    site 0 "new(array of byte, 3)"
+    site 1 "out := new(array of byte, 3)"
+    site 2 "out[0]"
+    site 3 "65"
+    site 4 "out[1]"
+    site 5 "66"
+    site 6 "out[2]"
+    site 7 "67"
+    site 8 "\"alm-conformance-bytes.bin\""
+    site 9 "open(\"alm-conformance-bytes.bin\", ModeWrite)"
+    site 10 "f := open(\"alm-conformance-bytes.bin\", ModeWrite)"
+    site 11 "writeBytes(f, out)"
+    site 12 "close(f)"
+    site 13 "open(\"alm-conformance-bytes.bin\", ModeRead)"
+    site 14 "f := open(\"alm-conformance-bytes.bin\", ModeRead)"
+    site 15 "writeLine(readLine(f))"
+    site 16 "readLine(f)"
+    site 17 "readBytes(f, 8)"
+    site 18 "back := readBytes(f, 8)"
+    site 19 "writeLine(intStr(len(back)))"
+    site 20 "len(back)"
+    site 21 "intStr(len(back))"
+    site 22 "0"
+    site 23 "back[i]"
+    site 24 "writeLine(intStr(n))"
+    site 25 "intStr(n)"
+    site 26 "i + 1"
+    site 27 "back ~ nil"
+    site 28 "writeLine(\"end\")"
+    site 29 "\"end\""
+    site 30 "readBytes(f, 999999999999)"
+    site 31 "back := readBytes(f, 999999999999)"
+    site 32 "delete(\"alm-conformance-bytes.bin\")"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s5 k9
+      charge 2 copy
+      newarray s6 7 s5 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s6
+      chargedyn release s6
+      release s6 @1
+      charge 1 stmt
+      load s7 k0
+      p0 = elem s1 s7 ref @2
+      load s8 k10
+      bytecheck s8 @3
+      copy p0 s8
+      charge 1 stmt
+      load s9 k1
+      p1 = elem s1 s9 ref @4
+      load s10 k11
+      bytecheck s10 @5
+      copy p1 s10
+      charge 1 stmt
+      load s11 k12
+      p2 = elem s1 s11 ref @6
+      load s12 k13
+      bytecheck s12 @7
+      copy p2 s12
+      charge 1 stmt
+      load s14 k1
+      charge 3 copy
+      newtext s15 k14 @8
+      s13 = call std::open(s15, s14) @9
+      copy s0 s13
+      chargedyn release s15
+      release s15 @10
+      charge 1 stmt
+      call std::writeBytes(s0, s1) @11
+      charge 1 stmt
+      call std::close(s0) @12
+      charge 1 stmt
+      load s17 k0
+      charge 3 copy
+      newtext s18 k14 @8
+      s16 = call std::open(s18, s17) @13
+      copy s0 s16
+      chargedyn release s18
+      release s18 @14
+      charge 1 stmt
+      s19 = call std::stdout() @15
+      s20 = call std::readLine(s0) @16
+      call std::writeLine(s19, s20) @15
+      chargedyn release s20
+      release s20 @15
+      charge 1 stmt
+      call std::close(s0) @12
+      charge 1 stmt
+      load s22 k0
+      charge 3 copy
+      newtext s23 k14 @8
+      s21 = call std::open(s23, s22) @13
+      copy s0 s21
+      chargedyn release s23
+      release s23 @14
+      charge 1 stmt
+      load s25 k15
+      s24 = call std::readBytes(s0, s25) @17
+      chargedyn release s2
+      release s2 @17
+      move s2 s24
+      chargedyn release s24
+      release s24 @18
+      charge 1 stmt
+      s26 = call std::stdout() @19
+      s28 = call std::len(s2) @20
+      s27 = call std::intStr(s28) @21
+      call std::writeLine(s26, s27) @19
+      chargedyn release s27
+      release s27 @19
+      charge 1 stmt
+      load s29 k0
+      copy s3 s29
+      br L1
+    L1:
+      charge 1 cond
+      s30 = call std::len(s2) @20
+      lt s31 s3 s30
+      brif s31 L3 L2
+    L3:
+      charge 1 stmt
+      p3 = elem s2 s3 ref @23
+      copy s4 p3
+      charge 1 stmt
+      s32 = call std::stdout() @24
+      s33 = call std::intStr(s4) @25
+      call std::writeLine(s32, s33) @24
+      chargedyn release s33
+      release s33 @24
+      charge 1 stmt
+      load s34 k1
+      iadd s35 s3 s34 @26
+      copy s3 s35
+      br L1
+    L2:
+      charge 1 stmt
+      load s37 k15
+      s36 = call std::readBytes(s0, s37) @17
+      chargedyn release s2
+      release s2 @17
+      move s2 s36
+      chargedyn release s36
+      release s36 @18
+      charge 1 cond
+      nil s38
+      same s39 s2 s38
+      chargedyn release s38
+      release s38 @27
+      brif s39 L5 L6
+    L5:
+      charge 1 stmt
+      s40 = call std::stdout() @28
+      charge 2 copy
+      newtext s41 k16 @29
+      call std::writeLine(s40, s41) @28
+      chargedyn release s41
+      release s41 @28
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      call std::close(s0) @12
+      charge 1 stmt
+      load s43 k0
+      charge 3 copy
+      newtext s44 k14 @8
+      s42 = call std::open(s44, s43) @13
+      copy s0 s42
+      chargedyn release s44
+      release s44 @14
+      charge 1 stmt
+      load s46 k17
+      s45 = call std::readBytes(s0, s46) @30
+      chargedyn release s2
+      release s2 @30
+      move s2 s45
+      chargedyn release s45
+      release s45 @31
+      charge 1 stmt
+      s47 = call std::stdout() @19
+      s49 = call std::len(s2) @20
+      s48 = call std::intStr(s49) @21
+      call std::writeLine(s47, s48) @19
+      chargedyn release s48
+      release s48 @19
+      charge 1 stmt
+      call std::close(s0) @12
+      charge 1 stmt
+      charge 3 copy
+      newtext s50 k14 @8
+      call std::delete(s50) @32
+      chargedyn release s50
+      release s50 @32
+      charge 1 stmt
+      load s52 k0
+      copy s51 s52
+      load s53 k0
+      le s54 s53 s51
+      brif s54 L7 L8
+    L7:
+      load s55 k18
+      le s56 s51 s55
+      brif s56 L9 L8
+    L8:
+      raise ::Overflow @22
+    L9:
+      ret s51
+    L10:
+      ret

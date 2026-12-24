@@ -190,17 +190,26 @@ is what makes "alongside" checkable.
 
 ## Phase 5 — Files and bytes (`almrt`)
 
-- [ ] `File` opaque type; `open` with `ModeRead`/`ModeWrite`/`ModeAppend`; `close` flushing
-- [ ] `stdin`, `stdout`, `stderr` per task
-- [ ] `readLine(f)`, `write(f,s)`, `writeLine(f,s)`, `readBytes(f,n)`, `writeBytes(f,a)` with the 0–255 rule
-- [ ] Timeout forms `readLine(f,t)`, `readBytes(f,n,t)`; `Timeout`; `NegativeSize` on a negative limit
-- [ ] `exists`, `delete`, `rename`, `mkdir`, `list` (sorted by code point, no `.`/`..`)
-- [ ] `FileNotFound`, `PermissionDenied`, `IOError`, use-after-close, `nil` use
-- [ ] Buffered writes emitted in task order at the boundary; deferred write failure surfacing as `IOError` on the next operation or `close`
-- [ ] Reads and path operations as boundary-completing outside events
-- [ ] Per-task `--handles` limit
-- [ ] Files closed in open order when a task ends, including files it was given
-- [ ] Byte = one step and one size unit
+- [x] `File` opaque type; `open` with `ModeRead`/`ModeWrite`/`ModeAppend`; `close` flushing
+- [x] `stdin`, `stdout`, `stderr` per task
+- [x] `readLine(f)`, `write(f,s)`, `writeLine(f,s)`, `readBytes(f,n)`, `writeBytes(f,a)` with the 0–255 rule
+- [x] Timeout forms `readLine(f,t)`, `readBytes(f,n,t)`; `Timeout`; `NegativeSize` on a negative limit
+  - `Timeout` itself rests on a readiness test, pinned in `almrt::file`'s tests against a
+    connected socket: no corpus source stays open and silent, since the harness closes
+    standard input and a file on disk is always ready.
+- [x] `exists`, `delete`, `rename`, `mkdir`, `list` (sorted by code point, no `.`/`..`)
+- [x] `FileNotFound`, `PermissionDenied`, `IOError`, use-after-close, `nil` use
+  - `PermissionDenied` is mapped from the OS and has no corpus case: a test that creates an
+    unreadable file passes or fails by who runs it, and under `root` it never raises.
+- [x] Buffered writes emitted in task order at the boundary; deferred write failure surfacing as `IOError` on the next operation or `close`
+- [x] Reads and path operations as boundary-completing outside events
+- [x] Per-task `--handles` limit
+  - The object table was charged to `--handles`, which [8.9] spends on files; it is bounded
+    by `--memory` instead, since [8.4] gives every object a header unit.
+- [x] Files closed in open order when a task ends, including files it was given
+  - "the ones it was given" waits on `spawn` (Phase 6), which is the only way a `File`
+    reaches another task [9.3].
+- [x] Byte = one step and one size unit (A-014)
 
 ## Phase 6 — Concurrency (`almrt`) → **M3**
 

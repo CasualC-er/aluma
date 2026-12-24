@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -1861,13 +1862,14 @@ module stdTest
       release s22 @24
       ret
   proc stdTest::start params=0 result=2 places=0 defers=0
-    slot 0 : 1 owns
-    slot 1 : 2
+    slot 0 : 6
+    slot 1 : 1 owns
     slot 2 : 2
     slot 3 : 2
-    slot 4 : 3
-    slot 5 : 2
-    slot 6 : 3
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 3
     site 0 "checkConcat()"
     site 1 "checkCompare()"
     site 2 "checkEqual()"
@@ -1883,8 +1885,8 @@ module stdTest
     site 12 "checkRepeatRaises()"
     site 13 "checkPad()"
     site 14 "checkTrim()"
-    site 15 "\"std ok\""
-    site 16 "writeLine(\"std ok\")"
+    site 15 "writeLine(\"std ok\")"
+    site 16 "\"std ok\""
     site 17 "0"
     L0:
       charge 1 entry
@@ -1919,24 +1921,25 @@ module stdTest
       charge 1 stmt
       call stdTest::checkTrim() @14
       charge 1 stmt
+      s0 = call std::stdout() @15
       charge 2 copy
-      newtext s0 k56 @15
-      call std::writeLine(s0) @16
-      chargedyn release s0
-      release s0 @16
+      newtext s1 k56 @16
+      call std::writeLine(s0, s1) @15
+      chargedyn release s1
+      release s1 @15
       charge 1 stmt
-      load s2 k0
-      copy s1 s2
       load s3 k0
-      le s4 s3 s1
-      brif s4 L1 L2
+      copy s2 s3
+      load s4 k0
+      le s5 s4 s2
+      brif s5 L1 L2
     L1:
-      load s5 k57
-      le s6 s1 s5
-      brif s6 L3 L2
+      load s6 k57
+      le s7 s2 s6
+      brif s7 L3 L2
     L2:
       raise ::Overflow @17
     L3:
-      ret s1
+      ret s2
     L4:
       ret

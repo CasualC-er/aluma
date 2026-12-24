@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -87,16 +88,17 @@ module App
     slot 1 : 2
     slot 2 : 2
     slot 3 : 2
-    slot 4 : 1 owns
-    slot 5 : 2
+    slot 4 : 6
+    slot 5 : 1 owns
     slot 6 : 2
     slot 7 : 2
-    slot 8 : 3
-    slot 9 : 2
-    slot 10 : 3
+    slot 8 : 2
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 3
     site 0 "Stats::average(9223372036854775807, 9223372036854775807)"
-    site 1 "\"unreachable\""
-    site 2 "writeLine(\"unreachable\")"
+    site 1 "writeLine(\"unreachable\")"
+    site 2 "\"unreachable\""
     site 3 "0"
     L0:
       charge 1 entry
@@ -106,24 +108,25 @@ module App
       s1 = call Stats::average(s2, s3) @0
       copy s0 s1
       charge 1 stmt
+      s4 = call std::stdout() @1
       charge 2 copy
-      newtext s4 k11 @1
-      call std::writeLine(s4) @2
-      chargedyn release s4
-      release s4 @2
+      newtext s5 k11 @2
+      call std::writeLine(s4, s5) @1
+      chargedyn release s5
+      release s5 @1
       charge 1 stmt
-      load s6 k0
-      copy s5 s6
       load s7 k0
-      le s8 s7 s5
-      brif s8 L1 L2
+      copy s6 s7
+      load s8 k0
+      le s9 s8 s6
+      brif s9 L1 L2
     L1:
-      load s9 k12
-      le s10 s5 s9
-      brif s10 L3 L2
+      load s10 k12
+      le s11 s6 s10
+      brif s11 L3 L2
     L2:
       raise ::Overflow @3
     L3:
-      ret s5
+      ret s6
     L4:
       ret

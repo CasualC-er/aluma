@@ -29,6 +29,7 @@ types
   11 refarray 10
   12 fixed(20,2)
   13 refarray 12
+  14 File
 constants
   0 int 0
   1 int 1
@@ -170,19 +171,20 @@ module Elements
     slot 3 : 7
     slot 4 : 2
     slot 5 : 2
-    slot 6 : 6 owns
-    slot 7 : 2
+    slot 6 : 14
+    slot 7 : 6 owns
     slot 8 : 2
     slot 9 : 2
-    slot 10 : 7
-    slot 11 : 2
-    slot 12 : 7
+    slot 10 : 2
+    slot 11 : 7
+    slot 12 : 2
+    slot 13 : 7
     site 0 "0"
     site 1 "records()"
     site 2 "decimals()"
     site 3 "i + 1"
-    site 4 "\"survived\""
-    site 5 "writeLine(\"survived\")"
+    site 4 "writeLine(\"survived\")"
+    site 5 "\"survived\""
     L0:
       charge 1 entry
       charge 1 stmt
@@ -206,24 +208,25 @@ module Elements
       br L1
     L2:
       charge 1 stmt
+      s6 = call std::stdout() @4
       charge 2 copy
-      newtext s6 k12 @4
-      call std::writeLine(s6) @5
-      chargedyn release s6
-      release s6 @5
+      newtext s7 k12 @5
+      call std::writeLine(s6, s7) @4
+      chargedyn release s7
+      release s7 @4
       charge 1 stmt
-      load s8 k0
-      copy s7 s8
       load s9 k0
-      le s10 s9 s7
-      brif s10 L4 L5
+      copy s8 s9
+      load s10 k0
+      le s11 s10 s8
+      brif s11 L4 L5
     L4:
-      load s11 k13
-      le s12 s7 s11
-      brif s12 L6 L5
+      load s12 k13
+      le s13 s8 s12
+      brif s13 L6 L5
     L5:
       raise ::Overflow @0
     L6:
-      ret s7
+      ret s8
     L7:
       ret

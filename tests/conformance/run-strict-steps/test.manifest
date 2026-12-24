@@ -5,7 +5,9 @@ main = Steps.alm
 # "A task whose balance has reached zero or below raises `OutOfSteps` at the next step it
 # is charged, instead of being stopped" [8.4]. The loop never ends on its own, so the
 # budget is the only thing that stops it, and the count of completed iterations is the
-# whole step table applied to one program: every charge this program pays moves it.
+# whole step table applied to one program: every charge this program pays moves it --
+# including [9.3]'s "a byte costs one step", which is why six and not seven: each
+# iteration writes a digit and a newline.
 options = --strict-steps --steps 60
 exit = 1
 # Uncaught, because the handler names `Overflow` and `OutOfSteps` is not that [5].
@@ -17,7 +19,6 @@ exit = 1
 4
 5
 6
-7
 
 [stderr]
 uncaught OutOfSteps in Steps::start (task 1)

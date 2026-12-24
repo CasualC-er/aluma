@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -47,14 +48,15 @@ module Steps
     slot 2 : 3
     slot 3 : 2
     slot 4 : 2
-    slot 5 : 1 owns
+    slot 5 : 6
+    slot 6 : 1 owns
     region 0
       catch ::Overflow -> L5
     site 0 "0"
     site 1 "blowUp()"
     site 2 "n + 1"
-    site 3 "intStr(n)"
-    site 4 "writeLine(intStr(n))"
+    site 3 "writeLine(intStr(n))"
+    site 4 "intStr(n)"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -79,10 +81,11 @@ module Steps
       br L4
     L4:
       charge 1 stmt
-      s5 = call std::intStr(s0) @3
-      call std::writeLine(s5) @4
-      chargedyn release s5
-      release s5 @4
+      s5 = call std::stdout() @3
+      s6 = call std::intStr(s0) @4
+      call std::writeLine(s5, s6) @3
+      chargedyn release s6
+      release s6 @3
       br L1
     L2:
       ret

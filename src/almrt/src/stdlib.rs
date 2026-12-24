@@ -244,7 +244,7 @@ pub unsafe extern "C" fn gcd(out: *mut i64, a: *const i64, b: *const i64) -> i32
 ///
 /// # Safety
 /// `out` is the caller's place for a `ref array of char`.
-unsafe fn answer_string(out: *mut *mut u8, made: &str) -> i32 {
+pub(crate) unsafe fn answer_string(out: *mut *mut u8, made: &str) -> i32 {
     let object = text::new(made);
     if object.is_null() {
         return abi::status::RAISED;
@@ -337,12 +337,12 @@ pub(crate) fn keep_arguments(argc: i32, argv: *const *const u8) {
     ARGUMENTS.vector.store(argv.cast_mut(), Ordering::Relaxed);
 }
 
-/// The descriptor `args()`'s result is allocated against: `ref array of String`.
+/// The descriptor a `ref array of String` result is allocated against.
 ///
 /// Kind 2, because every element owns the string it holds, so releasing the array
 /// releases the strings (abi §13). One row describes the element, and the element is
 /// one word -- the array of code points it points at is counted when *it* is allocated.
-fn arguments_type() -> *const crate::TypeDesc {
+pub(crate) fn string_array_type() -> *const crate::TypeDesc {
     use std::sync::OnceLock;
     struct Shared<T>(T);
     // Sound for the same reason the program's own descriptors are: these are immutable
@@ -409,18 +409,32 @@ pub unsafe extern "C" fn args(out: *mut *mut u8) -> i32 {
         }
     }
 
-    let array = unsafe { crate::alm_new(arguments_type(), decoded.len() as i64) };
+    unsafe { answer_strings(out, &decoded) }
+}
+
+/// Answer a `ref array of String` holding `items`.
+///
+/// Shared by `args()` [9.1] and `list(path)` [9.3], which differ only in where the
+/// strings come from. `out` is written only on the way to `OK`, so a failure part-way
+/// leaves the caller nothing to own and nothing to release.
+///
+/// # Safety
+/// `out` is the caller's place for a `ref array of `ref array of char``.
+pub(crate) unsafe fn answer_strings(out: *mut *mut u8, items: &[String]) -> i32 {
+    let array = unsafe { crate::alm_new(string_array_type(), items.len() as i64) };
     if array.is_null() {
+        // `OutOfMemory` already raised: `alm_new`'s result is the object and it has no
+        // status to return (abi §11).
         return abi::status::RAISED;
     }
-    for (i, item) in decoded.iter().enumerate() {
+    for (i, item) in items.iter().enumerate() {
         let object = text::new(item);
         if object.is_null() {
-            // `OutOfMemory` is already raised. The array and the strings already in it
-            // are released, because nothing else holds them: `out` has not been written,
-            // so the caller has no place that would.
+            // The array and the strings already in it are released, because nothing else
+            // holds them: `out` has not been written, so the caller has no place that
+            // would.
             let mut place = array;
-            unsafe { crate::alm_release(&mut place, arguments_type()) };
+            unsafe { crate::alm_release(&mut place, string_array_type()) };
             return abi::status::RAISED;
         }
         unsafe {
@@ -432,61 +446,6 @@ pub unsafe extern "C" fn args(out: *mut *mut u8) -> i32 {
     }
     unsafe { out.write(array) };
     abi::status::OK
-}
-
-/// `readLine()`: "the next line of standard input as a `String`, without its terminator
-/// (`\n` or `\r\n`), or `nil` at end of input" [9.2].
-///
-/// # Safety
-/// `out` is the caller's place for a `ref array of char`.
-#[unsafe(export_name = "alm.std.readLine")]
-pub unsafe extern "C" fn read_line(out: *mut *mut u8) -> i32 {
-    // A read is a block, and a block ends the round: [8.3] has input "take effect only at
-    // round boundaries", with "a task blocked on one resumes in the first round that
-    // starts after its result is available". So the boundary is crossed *before* the
-    // bytes are read, which also flushes a prompt written in this round -- it would
-    // otherwise sit in the buffer until the boundary, which is after the read.
-    // Interactive use is the only thing that notices, and it notices completely.
-    //
-    // With one task the three events of a real boundary -- this task blocking, the input
-    // taking effect at step 9, and the task becoming runnable again at step 10 -- collapse
-    // into one crossing, because there is nobody else to run in between.
-    crate::park();
-    // Bytes, not a Rust `String`: `read_line` on a `String` fails with an I/O error on
-    // invalid UTF-8, and [7.5] names that case `BadEncoding` -- "bytes read as text are
-    // not valid UTF-8" -- not `IOError`. The two are told apart only by reading the
-    // bytes first and decoding them here, at the boundary [9.2] puts the encoding at.
-    let mut bytes = Vec::new();
-    match std::io::BufRead::read_until(&mut std::io::stdin().lock(), b'\n', &mut bytes) {
-        // End of input: `nil`, which is how a program sees it — there is no separate
-        // end-of-file test [9.2].
-        Ok(0) => {
-            unsafe { out.write(std::ptr::null_mut()) };
-            abi::status::OK
-        }
-        Ok(_) => {
-            // "without its terminator (`\n` or `\r\n`)": the `\r` goes only when it is
-            // there, so a lone `\r` inside the line survives. Trimmed as bytes, which is
-            // the same cut -- neither terminator can be part of a multi-byte sequence.
-            if bytes.last() == Some(&b'\n') {
-                bytes.pop();
-                if bytes.last() == Some(&b'\r') {
-                    bytes.pop();
-                }
-            }
-            let line = match text::decode(&bytes) {
-                Ok(t) => t,
-                Err(status) => return status,
-            };
-            unsafe { answer_string(out, &line) }
-        }
-        // [9.2] gives no exception of its own for a failing read of standard input, and
-        // [7.5] makes `IOError` "any other file or stream failure".
-        Err(_) => {
-            raise(alm_core::Predefined::IOError);
-            abi::status::RAISED
-        }
-    }
 }
 
 #[cfg(test)]
@@ -532,8 +491,8 @@ mod tests {
         assert_ne!(first, second, "each call is its own copy");
 
         // Releasing the array releases the strings in it, which is the kind-2 walk.
-        unsafe { crate::alm_release(&mut first, arguments_type()) };
-        unsafe { crate::alm_release(&mut second, arguments_type()) };
+        unsafe { crate::alm_release(&mut first, string_array_type()) };
+        unsafe { crate::alm_release(&mut second, string_array_type()) };
     }
 
     /// [9] fixes the answer — "the same on every run and in every implementation: 64-bit

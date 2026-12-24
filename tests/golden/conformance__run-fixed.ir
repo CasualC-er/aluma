@@ -25,11 +25,12 @@ types
   7 fixed(7,2)
   8 fixed(7,4)
   9 fixed(1,1)
-  10 fixed(3,3)
-  11 fixed(2,2)
-  12 fixed(7,0)
-  13 fixed(4,4)
-  14 fixed(1,0)
+  10 File
+  11 fixed(3,3)
+  12 fixed(2,2)
+  13 fixed(7,0)
+  14 fixed(4,4)
+  15 fixed(1,0)
 constants
   0 int 0
   1 int 1
@@ -71,175 +72,199 @@ module Fixed
     slot 4 : 9 owns
     slot 5 : 9 owns
     slot 6 : 6 owns
-    slot 7 : 1 owns
-    slot 8 : 10 owns
-    slot 9 : 7 owns
-    slot 10 : 1 owns
-    slot 11 : 11 owns
-    slot 12 : 11 owns
-    slot 13 : 8 owns
-    slot 14 : 1 owns
-    slot 15 : 9 owns
-    slot 16 : 9 owns
-    slot 17 : 12 owns
-    slot 18 : 7 owns
-    slot 19 : 1 owns
-    slot 20 : 1 owns
-    slot 21 : 9 owns
-    slot 22 : 9 owns
-    slot 23 : 2
-    slot 24 : 2
+    slot 7 : 10
+    slot 8 : 1 owns
+    slot 9 : 11 owns
+    slot 10 : 7 owns
+    slot 11 : 10
+    slot 12 : 1 owns
+    slot 13 : 12 owns
+    slot 14 : 12 owns
+    slot 15 : 8 owns
+    slot 16 : 10
+    slot 17 : 1 owns
+    slot 18 : 9 owns
+    slot 19 : 9 owns
+    slot 20 : 13 owns
+    slot 21 : 7 owns
+    slot 22 : 10
+    slot 23 : 1 owns
+    slot 24 : 10
     slot 25 : 1 owns
     slot 26 : 9 owns
     slot 27 : 9 owns
     slot 28 : 2
     slot 29 : 2
-    slot 30 : 1 owns
-    slot 31 : 9 owns
+    slot 30 : 10
+    slot 31 : 1 owns
     slot 32 : 9 owns
-    slot 33 : 2
+    slot 33 : 9 owns
     slot 34 : 2
-    slot 35 : 1 owns
-    slot 36 : 11 owns
-    slot 37 : 2
-    slot 38 : 2
-    slot 39 : 2
-    slot 40 : 11 owns
-    slot 41 : 1 owns
-    slot 42 : 11 owns
-    slot 43 : 13 owns
-    slot 44 : 1 owns
-    slot 45 : 1 owns
-    slot 46 : 2
+    slot 35 : 2
+    slot 36 : 10
+    slot 37 : 1 owns
+    slot 38 : 9 owns
+    slot 39 : 9 owns
+    slot 40 : 2
+    slot 41 : 2
+    slot 42 : 10
+    slot 43 : 1 owns
+    slot 44 : 12 owns
+    slot 45 : 2
+    slot 46 : 10
     slot 47 : 2
     slot 48 : 2
-    slot 49 : 1 owns
-    slot 50 : 2
-    slot 51 : 2
-    slot 52 : 1 owns
-    slot 53 : 2
-    slot 54 : 2
-    slot 55 : 2
+    slot 49 : 12 owns
+    slot 50 : 1 owns
+    slot 51 : 12 owns
+    slot 52 : 14 owns
+    slot 53 : 10
+    slot 54 : 1 owns
+    slot 55 : 10
     slot 56 : 1 owns
     slot 57 : 2
     slot 58 : 2
     slot 59 : 2
-    slot 60 : 1 owns
-    slot 61 : 9 owns
-    slot 62 : 9 owns
+    slot 60 : 10
+    slot 61 : 1 owns
+    slot 62 : 2
     slot 63 : 2
-    slot 64 : 1 owns
-    slot 65 : 11 owns
+    slot 64 : 10
+    slot 65 : 1 owns
     slot 66 : 2
-    slot 67 : 11 owns
+    slot 67 : 2
     slot 68 : 2
-    slot 69 : 2
-    slot 70 : 14 owns
+    slot 69 : 10
+    slot 70 : 1 owns
     slot 71 : 2
-    slot 72 : 7 owns
-    slot 73 : 1 owns
-    slot 74 : 11 owns
-    slot 75 : 2
-    slot 76 : 2
-    slot 77 : 14 owns
+    slot 72 : 2
+    slot 73 : 2
+    slot 74 : 10
+    slot 75 : 1 owns
+    slot 76 : 9 owns
+    slot 77 : 9 owns
     slot 78 : 2
-    slot 79 : 7 owns
+    slot 79 : 10
     slot 80 : 1 owns
-    slot 81 : 11 owns
-    slot 82 : 11 owns
-    slot 83 : 1 owns
-    slot 84 : 11 owns
-    slot 85 : 1 owns
-    slot 86 : 2
-    slot 87 : 1 owns
-    slot 88 : 1 owns
-    slot 89 : 2
-    slot 90 : 2
-    slot 91 : 7 owns
-    slot 92 : 1 owns
-    slot 93 : 1 owns
-    slot 94 : 2
-    slot 95 : 1 owns
-    slot 96 : 2
-    slot 97 : 2
-    slot 98 : 2
-    slot 99 : 2
-    slot 100 : 3
-    slot 101 : 2
-    slot 102 : 3
+    slot 81 : 12 owns
+    slot 82 : 2
+    slot 83 : 12 owns
+    slot 84 : 2
+    slot 85 : 2
+    slot 86 : 15 owns
+    slot 87 : 2
+    slot 88 : 7 owns
+    slot 89 : 10
+    slot 90 : 1 owns
+    slot 91 : 12 owns
+    slot 92 : 2
+    slot 93 : 2
+    slot 94 : 15 owns
+    slot 95 : 2
+    slot 96 : 7 owns
+    slot 97 : 10
+    slot 98 : 1 owns
+    slot 99 : 10
+    slot 100 : 12 owns
+    slot 101 : 12 owns
+    slot 102 : 1 owns
+    slot 103 : 10
+    slot 104 : 12 owns
+    slot 105 : 1 owns
+    slot 106 : 10
+    slot 107 : 2
+    slot 108 : 1 owns
+    slot 109 : 1 owns
+    slot 110 : 2
+    slot 111 : 2
+    slot 112 : 7 owns
+    slot 113 : 10
+    slot 114 : 1 owns
+    slot 115 : 10
+    slot 116 : 1 owns
+    slot 117 : 2
+    slot 118 : 10
+    slot 119 : 1 owns
+    slot 120 : 2
+    slot 121 : 2
+    slot 122 : 2
+    slot 123 : 2
+    slot 124 : 3
+    slot 125 : 2
+    slot 126 : 3
     site 0 "divide(1v0, 8v0, 3)"
     site 1 "a := divide(1v0, 8v0, 3)"
-    site 2 "fixedStr(a)"
-    site 3 "writeLine(fixedStr(a))"
+    site 2 "writeLine(fixedStr(a))"
+    site 3 "fixedStr(a)"
     site 4 "rescale(2v675, 2, RoundHalfEven)"
     site 5 "b := rescale(2v675, 2, RoundHalfEven)"
-    site 6 "fixedStr(b)"
-    site 7 "writeLine(fixedStr(b))"
+    site 6 "writeLine(fixedStr(b))"
+    site 7 "fixedStr(b)"
     site 8 "divide(1v00, 3v00, 4, RoundHalfAway)"
     site 9 "c := divide(1v00, 3v00, 4, RoundHalfAway)"
-    site 10 "fixedStr(c)"
-    site 11 "writeLine(fixedStr(c))"
+    site 10 "writeLine(fixedStr(c))"
+    site 11 "fixedStr(c)"
     site 12 "rescale(_2v5, 0, RoundFloor)"
     site 13 "_2v5"
     site 14 "b := rescale(_2v5, 0, RoundFloor)"
-    site 15 "floor(_2v5)"
-    site 16 "intStr(floor(_2v5))"
-    site 17 "writeLine(intStr(floor(_2v5)))"
-    site 18 "ceiling(_2v5)"
-    site 19 "intStr(ceiling(_2v5))"
-    site 20 "writeLine(intStr(ceiling(_2v5)))"
-    site 21 "truncate(_2v5)"
-    site 22 "intStr(truncate(_2v5))"
-    site 23 "writeLine(intStr(truncate(_2v5)))"
-    site 24 "units(12v50)"
-    site 25 "intStr(units(12v50))"
-    site 26 "writeLine(intStr(units(12v50)))"
-    site 27 "fixedStr(fromUnits(1250, 2))"
-    site 28 "fromUnits(1250, 2)"
-    site 29 "writeLine(fixedStr(fromUnits(1250, 2)))"
+    site 15 "writeLine(intStr(floor(_2v5)))"
+    site 16 "floor(_2v5)"
+    site 17 "intStr(floor(_2v5))"
+    site 18 "writeLine(intStr(ceiling(_2v5)))"
+    site 19 "ceiling(_2v5)"
+    site 20 "intStr(ceiling(_2v5))"
+    site 21 "writeLine(intStr(truncate(_2v5)))"
+    site 22 "truncate(_2v5)"
+    site 23 "intStr(truncate(_2v5))"
+    site 24 "writeLine(intStr(units(12v50)))"
+    site 25 "units(12v50)"
+    site 26 "intStr(units(12v50))"
+    site 27 "writeLine(fixedStr(fromUnits(1250, 2)))"
+    site 28 "fixedStr(fromUnits(1250, 2))"
+    site 29 "fromUnits(1250, 2)"
     site 30 "power(1v10, 2)"
     site 31 "d := power(1v10, 2)"
-    site 32 "fixedStr(d)"
-    site 33 "writeLine(fixedStr(d))"
-    site 34 "power(3, 4)"
-    site 35 "intStr(power(3, 4))"
-    site 36 "writeLine(intStr(power(3, 4)))"
-    site 37 "abs(_5)"
-    site 38 "intStr(abs(_5))"
-    site 39 "writeLine(intStr(abs(_5)))"
-    site 40 "min(3, 7)"
-    site 41 "intStr(min(3, 7))"
-    site 42 "writeLine(intStr(min(3, 7)))"
-    site 43 "max(3, 7)"
-    site 44 "intStr(max(3, 7))"
-    site 45 "writeLine(intStr(max(3, 7)))"
-    site 46 "sign(_2v5)"
-    site 47 "intStr(sign(_2v5))"
-    site 48 "writeLine(intStr(sign(_2v5)))"
-    site 49 "sign(0v00)"
-    site 50 "intStr(sign(0v00))"
-    site 51 "writeLine(intStr(sign(0v00)))"
+    site 32 "writeLine(fixedStr(d))"
+    site 33 "fixedStr(d)"
+    site 34 "writeLine(intStr(power(3, 4)))"
+    site 35 "power(3, 4)"
+    site 36 "intStr(power(3, 4))"
+    site 37 "writeLine(intStr(abs(_5)))"
+    site 38 "abs(_5)"
+    site 39 "intStr(abs(_5))"
+    site 40 "writeLine(intStr(min(3, 7)))"
+    site 41 "min(3, 7)"
+    site 42 "intStr(min(3, 7))"
+    site 43 "writeLine(intStr(max(3, 7)))"
+    site 44 "max(3, 7)"
+    site 45 "intStr(max(3, 7))"
+    site 46 "writeLine(intStr(sign(_2v5)))"
+    site 47 "sign(_2v5)"
+    site 48 "intStr(sign(_2v5))"
+    site 49 "writeLine(intStr(sign(0v00)))"
+    site 50 "sign(0v00)"
+    site 51 "intStr(sign(0v00))"
     site 52 "min(1v25, 3)"
     site 53 "3"
     site 54 "b := min(1v25, 3)"
     site 55 "max(1v25, 3)"
     site 56 "b := max(1v25, 3)"
-    site 57 "fixedStr(_1v50)"
-    site 58 "_1v50"
-    site 59 "writeLine(fixedStr(_1v50))"
-    site 60 "fixedStr(0v00)"
-    site 61 "writeLine(fixedStr(0v00))"
-    site 62 "fixedStr(7)"
-    site 63 "writeLine(fixedStr(7))"
+    site 57 "writeLine(fixedStr(_1v50))"
+    site 58 "fixedStr(_1v50)"
+    site 59 "_1v50"
+    site 60 "writeLine(fixedStr(0v00))"
+    site 61 "fixedStr(0v00)"
+    site 62 "writeLine(fixedStr(7))"
+    site 63 "fixedStr(7)"
     site 64 "strFixed(\"1.25\", 2)"
     site 65 "\"1.25\""
     site 66 "b := strFixed(\"1.25\", 2)"
-    site 67 "scaleOf(a)"
-    site 68 "intStr(scaleOf(a))"
-    site 69 "writeLine(intStr(scaleOf(a)))"
-    site 70 "scaleOf(12)"
-    site 71 "intStr(scaleOf(12))"
-    site 72 "writeLine(intStr(scaleOf(12)))"
+    site 67 "writeLine(intStr(scaleOf(a)))"
+    site 68 "scaleOf(a)"
+    site 69 "intStr(scaleOf(a))"
+    site 70 "writeLine(intStr(scaleOf(12)))"
+    site 71 "scaleOf(12)"
+    site 72 "intStr(scaleOf(12))"
     site 73 "units(b)"
     L0:
       charge 1 entry
@@ -258,301 +283,325 @@ module Fixed
       chargedyn release s4
       release s4 @1
       charge 1 stmt
-      s7 = call std::fixed$str(s0) @2
-      call std::writeLine(s7) @3
-      chargedyn release s7
-      release s7 @3
+      s7 = call std::stdout() @2
+      s8 = call std::fixed$str(s0) @3
+      call std::writeLine(s7, s8) @2
+      chargedyn release s8
+      release s8 @2
       charge 1 stmt
-      load s8 k11
-      rescale s9 s8 scale=2 RoundHalfEven exact @4
+      load s9 k11
+      rescale s10 s9 scale=2 RoundHalfEven exact @4
       chargedyn release s1
       release s1 @4
-      move s1 s9
+      move s1 s10
+      chargedyn release s10
+      release s10 @5
       chargedyn release s9
       release s9 @5
-      chargedyn release s8
-      release s8 @5
       charge 1 stmt
-      s10 = call std::fixed$str(s1) @6
-      call std::writeLine(s10) @7
-      chargedyn release s10
-      release s10 @7
+      s11 = call std::stdout() @6
+      s12 = call std::fixed$str(s1) @7
+      call std::writeLine(s11, s12) @6
+      chargedyn release s12
+      release s12 @6
       charge 1 stmt
-      load s11 k12
-      load s12 k13
-      chargedyn fixedmul s11 s12
-      ddiv s13 s11 s12 scale=4 RoundHalfAway exact @8
+      load s13 k12
+      load s14 k13
+      chargedyn fixedmul s13 s14
+      ddiv s15 s13 s14 scale=4 RoundHalfAway exact @8
       chargedyn release s2
       release s2 @8
-      move s2 s13
+      move s2 s15
+      chargedyn release s15
+      release s15 @9
+      chargedyn release s14
+      release s14 @9
       chargedyn release s13
       release s13 @9
-      chargedyn release s12
-      release s12 @9
-      chargedyn release s11
-      release s11 @9
       charge 1 stmt
-      s14 = call std::fixed$str(s2) @10
-      call std::writeLine(s14) @11
-      chargedyn release s14
-      release s14 @11
+      s16 = call std::stdout() @10
+      s17 = call std::fixed$str(s2) @11
+      call std::writeLine(s16, s17) @10
+      chargedyn release s17
+      release s17 @10
       charge 1 stmt
-      load s15 k14
-      dneg s16 s15
-      rescale s17 s16 scale=0 RoundFloor exact @12
-      rescale s18 s17 scale=2 - exact @12
+      load s18 k14
+      dneg s19 s18
+      rescale s20 s19 scale=0 RoundFloor exact @12
+      rescale s21 s20 scale=2 - exact @12
       chargedyn release s1
       release s1 @12
-      move s1 s18
+      move s1 s21
+      chargedyn release s21
+      release s21 @14
+      chargedyn release s20
+      release s20 @14
+      chargedyn release s19
+      release s19 @14
       chargedyn release s18
       release s18 @14
-      chargedyn release s17
-      release s17 @14
-      chargedyn release s16
-      release s16 @14
-      chargedyn release s15
-      release s15 @14
       charge 1 stmt
-      s19 = call std::fixed$str(s1) @6
-      call std::writeLine(s19) @7
-      chargedyn release s19
-      release s19 @7
+      s22 = call std::stdout() @6
+      s23 = call std::fixed$str(s1) @7
+      call std::writeLine(s22, s23) @6
+      chargedyn release s23
+      release s23 @6
       charge 1 stmt
-      load s21 k14
-      dneg s22 s21
-      load s23 k15
-      s24 = call std::fixed$whole(s22, s23) @15
-      s20 = call std::intStr(s24) @16
-      call std::writeLine(s20) @17
-      chargedyn release s22
-      release s22 @17
-      chargedyn release s21
-      release s21 @17
-      chargedyn release s20
-      release s20 @17
-      charge 1 stmt
+      s24 = call std::stdout() @15
       load s26 k14
       dneg s27 s26
-      load s28 k16
-      s29 = call std::fixed$whole(s27, s28) @18
-      s25 = call std::intStr(s29) @19
-      call std::writeLine(s25) @20
+      load s28 k15
+      s29 = call std::fixed$whole(s27, s28) @16
+      s25 = call std::intStr(s29) @17
+      call std::writeLine(s24, s25) @15
       chargedyn release s27
-      release s27 @20
+      release s27 @15
       chargedyn release s26
-      release s26 @20
+      release s26 @15
       chargedyn release s25
-      release s25 @20
+      release s25 @15
       charge 1 stmt
-      load s31 k14
-      dneg s32 s31
-      load s33 k17
-      s34 = call std::fixed$whole(s32, s33) @21
-      s30 = call std::intStr(s34) @22
-      call std::writeLine(s30) @23
+      s30 = call std::stdout() @18
+      load s32 k14
+      dneg s33 s32
+      load s34 k16
+      s35 = call std::fixed$whole(s33, s34) @19
+      s31 = call std::intStr(s35) @20
+      call std::writeLine(s30, s31) @18
+      chargedyn release s33
+      release s33 @18
       chargedyn release s32
-      release s32 @23
+      release s32 @18
       chargedyn release s31
-      release s31 @23
-      chargedyn release s30
-      release s30 @23
+      release s31 @18
       charge 1 stmt
-      load s36 k18
-      s37 = call std::fixed$units(s36) @24
-      s35 = call std::intStr(s37) @25
-      call std::writeLine(s35) @26
-      chargedyn release s36
-      release s36 @26
-      chargedyn release s35
-      release s35 @26
+      s36 = call std::stdout() @21
+      load s38 k14
+      dneg s39 s38
+      load s40 k17
+      s41 = call std::fixed$whole(s39, s40) @22
+      s37 = call std::intStr(s41) @23
+      call std::writeLine(s36, s37) @21
+      chargedyn release s39
+      release s39 @21
+      chargedyn release s38
+      release s38 @21
+      chargedyn release s37
+      release s37 @21
       charge 1 stmt
-      load s38 k19
-      load s39 k20
-      s40 = call std::fixed$fromUnits(s38, s39) @28
-      s41 = call std::fixed$str(s40) @27
-      call std::writeLine(s41) @29
-      chargedyn release s41
-      release s41 @29
-      chargedyn release s40
-      release s40 @29
+      s42 = call std::stdout() @24
+      load s44 k18
+      s45 = call std::fixed$units(s44) @25
+      s43 = call std::intStr(s45) @26
+      call std::writeLine(s42, s43) @24
+      chargedyn release s44
+      release s44 @24
+      chargedyn release s43
+      release s43 @24
       charge 1 stmt
-      load s42 k21
-      chargedyn fixedmul s42 s42
-      dmul s43 s42 s42 @30
+      s46 = call std::stdout() @27
+      load s47 k19
+      load s48 k20
+      s49 = call std::fixed$fromUnits(s47, s48) @29
+      s50 = call std::fixed$str(s49) @28
+      call std::writeLine(s46, s50) @27
+      chargedyn release s50
+      release s50 @27
+      chargedyn release s49
+      release s49 @27
+      charge 1 stmt
+      load s51 k21
+      chargedyn fixedmul s51 s51
+      dmul s52 s51 s51 @30
       chargedyn release s3
       release s3 @30
-      move s3 s43
-      chargedyn release s43
-      release s43 @31
-      chargedyn release s42
-      release s42 @31
-      charge 1 stmt
-      s44 = call std::fixed$str(s3) @32
-      call std::writeLine(s44) @33
-      chargedyn release s44
-      release s44 @33
-      charge 1 stmt
-      load s46 k17
-      load s47 k22
-      s48 = call std::int$power(s46, s47) @34
-      s45 = call std::intStr(s48) @35
-      call std::writeLine(s45) @36
-      chargedyn release s45
-      release s45 @36
-      charge 1 stmt
-      load s50 k23
-      s51 = call std::int$abs(s50) @37
-      s49 = call std::intStr(s51) @38
-      call std::writeLine(s49) @39
-      chargedyn release s49
-      release s49 @39
-      charge 1 stmt
-      load s53 k17
-      load s54 k24
-      s55 = call std::int$min(s53, s54) @40
-      s52 = call std::intStr(s55) @41
-      call std::writeLine(s52) @42
+      move s3 s52
       chargedyn release s52
-      release s52 @42
+      release s52 @31
+      chargedyn release s51
+      release s51 @31
       charge 1 stmt
+      s53 = call std::stdout() @32
+      s54 = call std::fixed$str(s3) @33
+      call std::writeLine(s53, s54) @32
+      chargedyn release s54
+      release s54 @32
+      charge 1 stmt
+      s55 = call std::stdout() @34
       load s57 k17
-      load s58 k24
-      s59 = call std::int$max(s57, s58) @43
-      s56 = call std::intStr(s59) @44
-      call std::writeLine(s56) @45
+      load s58 k22
+      s59 = call std::int$power(s57, s58) @35
+      s56 = call std::intStr(s59) @36
+      call std::writeLine(s55, s56) @34
       chargedyn release s56
-      release s56 @45
+      release s56 @34
       charge 1 stmt
-      load s61 k14
-      dneg s62 s61
-      s63 = call std::fixed$sign(s62) @46
-      s60 = call std::intStr(s63) @47
-      call std::writeLine(s60) @48
-      chargedyn release s62
-      release s62 @48
+      s60 = call std::stdout() @37
+      load s62 k23
+      s63 = call std::int$abs(s62) @38
+      s61 = call std::intStr(s63) @39
+      call std::writeLine(s60, s61) @37
       chargedyn release s61
-      release s61 @48
-      chargedyn release s60
-      release s60 @48
+      release s61 @37
       charge 1 stmt
-      load s65 k25
-      s66 = call std::fixed$sign(s65) @49
-      s64 = call std::intStr(s66) @50
-      call std::writeLine(s64) @51
+      s64 = call std::stdout() @40
+      load s66 k17
+      load s67 k24
+      s68 = call std::int$min(s66, s67) @41
+      s65 = call std::intStr(s68) @42
+      call std::writeLine(s64, s65) @40
       chargedyn release s65
-      release s65 @51
-      chargedyn release s64
-      release s64 @51
+      release s65 @40
       charge 1 stmt
-      load s67 k26
-      load s68 k17
-      load s69 k0
-      s70 = call std::fixed$fromUnits(s68, s69) @53
-      load s71 k20
-      s72 = call std::fixed$min(s67, s70, s71) @52
+      s69 = call std::stdout() @43
+      load s71 k17
+      load s72 k24
+      s73 = call std::int$max(s71, s72) @44
+      s70 = call std::intStr(s73) @45
+      call std::writeLine(s69, s70) @43
+      chargedyn release s70
+      release s70 @43
+      charge 1 stmt
+      s74 = call std::stdout() @46
+      load s76 k14
+      dneg s77 s76
+      s78 = call std::fixed$sign(s77) @47
+      s75 = call std::intStr(s78) @48
+      call std::writeLine(s74, s75) @46
+      chargedyn release s77
+      release s77 @46
+      chargedyn release s76
+      release s76 @46
+      chargedyn release s75
+      release s75 @46
+      charge 1 stmt
+      s79 = call std::stdout() @49
+      load s81 k25
+      s82 = call std::fixed$sign(s81) @50
+      s80 = call std::intStr(s82) @51
+      call std::writeLine(s79, s80) @49
+      chargedyn release s81
+      release s81 @49
+      chargedyn release s80
+      release s80 @49
+      charge 1 stmt
+      load s83 k26
+      load s84 k17
+      load s85 k0
+      s86 = call std::fixed$fromUnits(s84, s85) @53
+      load s87 k20
+      s88 = call std::fixed$min(s83, s86, s87) @52
       chargedyn release s1
       release s1 @52
-      move s1 s72
-      chargedyn release s72
-      release s72 @54
-      chargedyn release s70
-      release s70 @54
-      chargedyn release s67
-      release s67 @54
+      move s1 s88
+      chargedyn release s88
+      release s88 @54
+      chargedyn release s86
+      release s86 @54
+      chargedyn release s83
+      release s83 @54
       charge 1 stmt
-      s73 = call std::fixed$str(s1) @6
-      call std::writeLine(s73) @7
-      chargedyn release s73
-      release s73 @7
+      s89 = call std::stdout() @6
+      s90 = call std::fixed$str(s1) @7
+      call std::writeLine(s89, s90) @6
+      chargedyn release s90
+      release s90 @6
       charge 1 stmt
-      load s74 k26
-      load s75 k17
-      load s76 k0
-      s77 = call std::fixed$fromUnits(s75, s76) @53
-      load s78 k20
-      s79 = call std::fixed$max(s74, s77, s78) @55
+      load s91 k26
+      load s92 k17
+      load s93 k0
+      s94 = call std::fixed$fromUnits(s92, s93) @53
+      load s95 k20
+      s96 = call std::fixed$max(s91, s94, s95) @55
       chargedyn release s1
       release s1 @55
-      move s1 s79
-      chargedyn release s79
-      release s79 @56
-      chargedyn release s77
-      release s77 @56
-      chargedyn release s74
-      release s74 @56
+      move s1 s96
+      chargedyn release s96
+      release s96 @56
+      chargedyn release s94
+      release s94 @56
+      chargedyn release s91
+      release s91 @56
       charge 1 stmt
-      s80 = call std::fixed$str(s1) @6
-      call std::writeLine(s80) @7
-      chargedyn release s80
-      release s80 @7
+      s97 = call std::stdout() @6
+      s98 = call std::fixed$str(s1) @7
+      call std::writeLine(s97, s98) @6
+      chargedyn release s98
+      release s98 @6
       charge 1 stmt
-      load s81 k27
-      dneg s82 s81
-      s83 = call std::fixed$str(s82) @57
-      call std::writeLine(s83) @59
-      chargedyn release s83
-      release s83 @59
-      chargedyn release s82
-      release s82 @59
-      chargedyn release s81
-      release s81 @59
+      s99 = call std::stdout() @57
+      load s100 k27
+      dneg s101 s100
+      s102 = call std::fixed$str(s101) @58
+      call std::writeLine(s99, s102) @57
+      chargedyn release s102
+      release s102 @57
+      chargedyn release s101
+      release s101 @57
+      chargedyn release s100
+      release s100 @57
       charge 1 stmt
-      load s84 k25
-      s85 = call std::fixed$str(s84) @60
-      call std::writeLine(s85) @61
-      chargedyn release s85
-      release s85 @61
-      chargedyn release s84
-      release s84 @61
+      s103 = call std::stdout() @60
+      load s104 k25
+      s105 = call std::fixed$str(s104) @61
+      call std::writeLine(s103, s105) @60
+      chargedyn release s105
+      release s105 @60
+      chargedyn release s104
+      release s104 @60
       charge 1 stmt
-      load s86 k24
-      s87 = call std::intStr(s86) @62
-      call std::writeLine(s87) @63
-      chargedyn release s87
-      release s87 @63
+      s106 = call std::stdout() @62
+      load s107 k24
+      s108 = call std::intStr(s107) @63
+      call std::writeLine(s106, s108) @62
+      chargedyn release s108
+      release s108 @62
       charge 1 stmt
       charge 2 copy
-      newtext s88 k28 @65
-      load s89 k20
-      load s90 k0
-      s91 = call std::fixed$parse(s88, s89, s90) @64
+      newtext s109 k28 @65
+      load s110 k20
+      load s111 k0
+      s112 = call std::fixed$parse(s109, s110, s111) @64
       chargedyn release s1
       release s1 @64
-      move s1 s91
-      chargedyn release s91
-      release s91 @66
-      chargedyn release s88
-      release s88 @66
+      move s1 s112
+      chargedyn release s112
+      release s112 @66
+      chargedyn release s109
+      release s109 @66
       charge 1 stmt
-      s92 = call std::fixed$str(s1) @6
-      call std::writeLine(s92) @7
-      chargedyn release s92
-      release s92 @7
+      s113 = call std::stdout() @6
+      s114 = call std::fixed$str(s1) @7
+      call std::writeLine(s113, s114) @6
+      chargedyn release s114
+      release s114 @6
       charge 1 stmt
-      load s94 k17
-      s93 = call std::intStr(s94) @68
-      call std::writeLine(s93) @69
-      chargedyn release s93
-      release s93 @69
+      s115 = call std::stdout() @67
+      load s117 k17
+      s116 = call std::intStr(s117) @69
+      call std::writeLine(s115, s116) @67
+      chargedyn release s116
+      release s116 @67
       charge 1 stmt
-      load s96 k0
-      s95 = call std::intStr(s96) @71
-      call std::writeLine(s95) @72
-      chargedyn release s95
-      release s95 @72
+      s118 = call std::stdout() @70
+      load s120 k0
+      s119 = call std::intStr(s120) @72
+      call std::writeLine(s118, s119) @70
+      chargedyn release s119
+      release s119 @70
       charge 1 stmt
-      s98 = call std::fixed$units(s1) @73
-      copy s97 s98
-      load s99 k0
-      le s100 s99 s97
-      brif s100 L1 L2
+      s122 = call std::fixed$units(s1) @73
+      copy s121 s122
+      load s123 k0
+      le s124 s123 s121
+      brif s124 L1 L2
     L1:
-      load s101 k29
-      le s102 s97 s101
-      brif s102 L3 L2
+      load s125 k29
+      le s126 s121 s125
+      brif s126 L3 L2
     L2:
       raise ::Overflow @73
     L3:
-      ret s97
+      ret s121
     L4:
       ret

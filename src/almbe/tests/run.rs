@@ -169,6 +169,10 @@ fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<O
 
     let mut child = Command::new(&binary)
         .args(&m.args)
+        // In the case's own directory, not the suite's. [9.3]'s programs make files, and
+        // a relative path in one would otherwise land in the repository -- and two cases
+        // using the same name would see each other's.
+        .current_dir(work)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

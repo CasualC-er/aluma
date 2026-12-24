@@ -282,7 +282,9 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | teardown charges spend the budget without raising (abi §7) | `tests/conformance/run-unwind-once` | tested |
 | an allocation too large to price raises rather than granting budget or aborting [8.5, 8.4] | `tests/conformance/run-huge-allocation` | tested |
 | `substring` clamps a long `n` instead of raising, as "not an error" says [9.4] | `tests/conformance/std` | partial (the clamp is pinned; the maximum-`int` case is not a corpus case) |
-| `power` is bounded: a base of 0, 1 or -1 is answered in closed form [9.5] | — | todo (fixed in almrt/src/dec.rs; `power(1, maxint)` ran 9.2e18 uncharged iterations and now answers at once, but no case pins it) |
+| `power` is bounded: a base of 0, 1 or -1 is answered in closed form [9.5] | `tests/conformance/run-power` | tested (`power(1, maxint)` ran 9.2e18 uncharged iterations) |
+| a `ref` to an instance's own declared type crosses its signature [4.4, 7.2] | `tests/conformance/run-generic-references` | tested (a signature is interned after the instance's types are made, so it needed a second substitution pass) |
+| one instance under several names, whichever is interned first [4.4] | `tests/conformance/run-generic-references` | tested (the "already known" test recognised only a match that was the last entry) |
 | rounds are numbered and start at 1 [8.3] | `almrt::tests::the_first_round_is_numbered_one` | tested (the counter itself; no program can read the number until Phase 6) |
 | a yield ends the round even with budget to spare, and the refresh still happens [8.3, 8.4] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` | tested |
 | a task in debt is idle for as many rounds as the debt, then runs with what is left [8.4] | `almrt::tests::a_debt_of_one_and_a_half_budgets_costs_two_rounds`, `::a_large_debt_costs_proportionally_many_rounds` | tested ([8.4] worked example; mutation-tested: advancing one round per park fails both) |
@@ -422,7 +424,33 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an uncaught exception prints the [7.5] report to **standard error** and exits 1 | `tests/conformance/run-report` | tested |
 | the report names the procedure, the task, the failing expression and the call chain [7.5] | `tests/conformance/run-report` | tested |
 | the report record is captured at the raise, before any frame is popped (ir §6.3) | `tests/conformance/run-report` | tested |
-| output is buffered and reaches the file at a round boundary [8.3] | — | todo |
+| output is buffered and reaches the file at a round boundary [8.3], [9.3] | `tests/conformance/run-file-task-end` | tested |
+| buffers are written in the order the files were opened, not in table order [9.3] | `file::tests::buffers_are_written_in_the_order_the_files_were_opened` | tested |
+| `open` takes `ModeRead`, `ModeWrite` (truncate or create) or `ModeAppend` [9.3] | `tests/conformance/run-files` | tested |
+| `close` flushes buffered output [9.3] | `tests/conformance/run-files` | tested |
+| `stdin()`, `stdout()`, `stderr()` are this task's handles, and `write(s)` means `write(stdout(), s)` [9.3] | `tests/conformance/run-files` | tested (the bare form is written bare there, and the manifest separates the streams) |
+| a `File` is a handle and a generation, so a closed one stays distinguishable after its slot is reused (abi §11) | `tests/conformance/run-file-closed` | tested |
+| using a file after `close` raises `IOError`; using `nil` raises `NilReference` [9.3] | `tests/conformance/run-file-closed` | tested |
+| `readBytes(f, n)` answers up to `n` bytes, or `nil` at end of file [9.3] | `tests/conformance/run-file-bytes` | tested |
+| `writeBytes(f, a)` writes the elements of a `ref array of byte` [9.3] | `tests/conformance/run-file-bytes` | tested |
+| a `byte` occupies a word in a slot and is accessed as one byte everywhere [7.3], abi §5 | `tests/conformance/run-byte-alias` | tested |
+| a `byte` array element passed as an argument is a true alias of that one byte [7.2] | `tests/conformance/run-byte-alias` | tested |
+| `readBytes(f, n)` does not reserve `n`: "up to `n` bytes" of a short file is a short array [9.3] | `tests/conformance/run-file-bytes` | tested |
+| `close(f)` writes `f`'s buffer and no other file's, since a close is not a round boundary [9.3] | `file::tests::closing_one_file_does_not_flush_another` | tested |
+| `close` of a stream with nothing buffered reports no failed write [9.3] | `file::tests::closing_a_stream_with_an_empty_buffer_is_not_a_failed_write` | tested |
+| text and byte operations on one file may be mixed [9.3] | `tests/conformance/run-file-bytes` | tested |
+| `exists`, `delete`, `rename`, `mkdir` work on paths, and `delete` of an absent path is `FileNotFound` [9.3] | `tests/conformance/run-file-paths` | tested |
+| `mkdir` of a path that exists already is `IOError` [9.3] | `tests/conformance/run-file-paths` | tested |
+| `list(path)` is sorted by code point, without `.` and `..` [9.3] | `tests/conformance/run-file-paths` | tested |
+| `open` of a missing file is `FileNotFound`, not `IOError` [9.3], [7.5] | `file::tests::a_missing_file_is_file_not_found` | tested |
+| a failed write reaches the next operation on that file, or `close`, once [9.3] | `file::tests::a_failed_write_is_owed_to_one_later_operation` | tested |
+| more open files than `--handles` allows raises `IOError`; a closed file does not count [9.3] | `file::tests::more_open_files_than_handles_allows_is_io_error` | tested |
+| a task's files are closed, in the order opened, when the task ends [9.3] | `file::tests::the_task_ending_flushes_and_closes_every_file` | tested |
+| a read with a time limit raises `Timeout` if nothing arrives [9.3] | `file::tests::readiness_tells_a_silent_source_from_one_with_a_byte_waiting` | partial (the raise rests on the readiness test; no corpus source stays open and silent) |
+| a negative time limit raises `NegativeSize` [9.3] | `tests/conformance/run-file-timeout` | tested |
+| a byte that crosses the boundary costs one step (A-014, [9.3]) | `file::tests::every_byte_written_costs_a_step` | tested |
+| the object table is bounded by `--memory`, not by `--handles` [8.4], [8.9] | `tests::the_object_table_is_bounded_by_memory_and_not_by_handles` | tested |
+| a deferred call to a `std` procedure the runtime supplies is declared, not just named (abi §12) | `tests/docs/guide/032-9-3-deferred-calls` | tested |
 | `write`, `writeLine`, `writeErr`, `writeErrLine` [9.2] | `tests/docs/guide/021-1-two-small-programs` | partial |
 | a `proc start` exits 0; an `int start` exits with its value [9.1] | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 | a `return` outside 0 to 255 in `start` raises `Overflow` at the `return` [9.1] | — | todo |

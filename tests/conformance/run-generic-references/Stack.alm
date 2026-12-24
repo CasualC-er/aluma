@@ -1,0 +1,24 @@
+generic type T;
+
+type Cell is record value: T; link: ref Cell; end;
+type Stack is record top: ref Cell; depth: int; end;
+
+# A `ref` to one of the instance's *own* declared types, as a parameter. `ref Cell` is not
+# a declared type and no declared type of the module reaches it from outside, so it is
+# interned when this signature is built -- which happens after the instance's types are
+# made. Its parameter stayed `ref Stack` where the caller's variable was `ref Stack$0`,
+# and [7.2]'s "its type must match exactly" refused the call.
+proc push(s: ref Stack, v: T)
+  var cell: ref Cell;
+begin
+  cell := new(Cell);
+  cell.value := v;
+  cell.link := s.top;
+  s.top := cell;
+  s.depth := s.depth + 1;
+end;
+
+proc depth(s: ref Stack): int
+begin
+  return s.depth;
+end;

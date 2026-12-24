@@ -1,0 +1,54 @@
+# The path operations of [9.3], which "work on paths, not on open files".
+
+proc start(): int
+  var names: ref array of String;
+  var i: int;
+begin
+  mkdir("alm-conformance-dir");
+  if exists("alm-conformance-dir") then
+    writeLine("made");
+  end;
+
+  # Three names out of order, to show the sort is by code point and not the disk's.
+  close(open("alm-conformance-dir/zebra", ModeWrite));
+  close(open("alm-conformance-dir/apple", ModeWrite));
+  close(open("alm-conformance-dir/Mango", ModeWrite));
+
+  names := list("alm-conformance-dir");
+  i := 0;
+  while i < len(names) do
+    writeLine(names[i]);
+    i := i + 1;
+  end;
+
+  rename("alm-conformance-dir/apple", "alm-conformance-dir/pear");
+  if exists("alm-conformance-dir/pear") then
+    writeLine("renamed");
+  end;
+  if not exists("alm-conformance-dir/apple") then
+    writeLine("and the old name is gone");
+  end;
+
+  # "`FileNotFound` if absent" [9.3].
+  try
+    delete("alm-conformance-dir/nothing-here");
+  catch FileNotFound do
+    writeLine("FileNotFound");
+  end;
+
+  # "`IOError` if it exists already" [9.3].
+  try
+    mkdir("alm-conformance-dir");
+  catch IOError do
+    writeLine("IOError");
+  end;
+
+  delete("alm-conformance-dir/pear");
+  delete("alm-conformance-dir/Mango");
+  delete("alm-conformance-dir/zebra");
+  delete("alm-conformance-dir");
+  if not exists("alm-conformance-dir") then
+    writeLine("cleaned up");
+  end;
+  return 0;
+end;
