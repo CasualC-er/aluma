@@ -112,7 +112,6 @@ impl Emitter<'_> {
             (abi::sym::LEAVE, "void @alm_leave(ptr)"),
             (abi::sym::CHARGE, "i32 @alm_charge(i64)"),
             (abi::sym::CHARGE_QUIET, "void @alm_charge_quiet(i64)"),
-            (abi::sym::YIELD, "void @alm_yield()"),
             (abi::sym::NEW, "ptr @alm_new(ptr, i64)"),
             (abi::sym::RELEASE, "i64 @alm_release(ptr, ptr)"),
             (

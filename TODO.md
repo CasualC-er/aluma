@@ -213,15 +213,29 @@ is what makes "alongside" checkable.
 
 ## Phase 6 — Concurrency (`almrt`) → **M3**
 
-- [ ] Task representation: thread, stack, heap, inbox, budget, state (D9)
-- [ ] Round barrier; tasks run in any order with identical outcome [8.3]
-- [ ] Round boundary, the ten steps, in order [8.3]
+- [x] Task representation: thread, stack, heap, budget, state (D9) — one `TaskState` per
+      task in a registry, reached by a thread-local pointer (ADR-017). The inbox is the
+      messages slice's, and is the one field of this list not yet here.
+- [x] Round barrier [8.3] — a condvar gate whose party is read fresh each round, not
+      `std::sync::Barrier`, because steps 3 and 4 change it. Tested over parties of 1..=8
+      and over a party that changes between rounds.
+- [ ] Tasks run in any order with the same outcome [8.3] — the gate makes it possible; the
+      randomized-interleaving property test is what would show it, and needs `spawn` and
+      two tasks that can observe each other. Not claimed until then.
+- [x] Round boundary, the ten steps, in order [8.3] — all ten exist and are walked in
+      order; 2–9 are empty stubs naming the slice that fills them. The order is pinned by
+      a test that transcribes [8.3]'s numbering by hand rather than reading `Step::ALL`.
 - [ ] Task numbering at the boundary, by creator number then creation order [8.1]
 - [ ] `--tasks` and `--total-memory`, checked at that same boundary and in that same order; a task over either limit is numbered and then fails with `OutOfMemory`, observed by its parent at `sync`/`await`/`awaitChange` (ADR-015) [8.1, 8.9]
 - [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task survives (ADR-015)
-- [ ] Step budget: refresh, cap, negative balances, idle repayment [8.4]
-- [ ] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4]
-- [ ] `sync()`, and the budget stop that is not an interruption point
+- [x] Step budget: refresh, cap, negative balances, idle repayment [8.4] — refreshed at
+      step 10 for every task in the registry. A debt is repaid a round at a time by
+      parking again, not by arithmetic on the round counter.
+- [x] `sync()`, and the budget stop that is not an interruption point — `sync` is wired
+      and parks through the repay loop, so a debt still costs its rounds. It being an
+      *interruption* point is the ending slice's: nothing can be closing yet.
+- [x] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4] — the reset is what
+      `tests/conformance/run-sync` turns into an observation.
 - [ ] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a `tap` cannot be in a message type), so each object is copied once; replies/views/shared refs by identity [8.2, 7.6]
 - [ ] `send` to `mailbox` and to `task of R`; `DeadTask` rules; messages discarded when a task ends [8.2]
 - [ ] Queue memory charging; a message that does not fit is discarded and fails its sender with `OutOfMemory` [8.2]

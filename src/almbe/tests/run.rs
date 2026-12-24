@@ -413,3 +413,39 @@ fn the_two_optimisation_levels_give_the_same_answer() {
     );
     assert!(compared > 0, "nothing was compared at all");
 }
+
+/// Every entry point §7 declares is a symbol the runtime actually defines.
+///
+/// `almbe` emits a `declare` for all of them into every module, and LLVM is content with a
+/// declaration nobody calls — so a name in `abi::sym::ALL` that the runtime never defines
+/// sits there assembling cleanly until the day something emits a call to it, and then it is
+/// a link error in whatever program first used that feature. `alm_yield` was such a name:
+/// declared in §7's table, never defined, left behind when the budget park moved into
+/// `alm_charge` (abi §7). The archive is the only honest witness, so the test reads it.
+#[test]
+fn every_entry_point_the_abi_declares_is_defined_by_the_runtime() {
+    let archive = runtime_archive();
+    let out = Command::new("nm")
+        .arg("--defined-only")
+        .arg(&archive)
+        .output()
+        .expect("nm runs");
+    assert!(out.status.success(), "nm failed on {}", archive.display());
+    let defined = String::from_utf8_lossy(&out.stdout);
+    let missing: Vec<&str> = alm_core::abi::sym::ALL
+        .iter()
+        .copied()
+        // Word boundaries matter: `alm_release` is a prefix of `alm_release_inline`, and a
+        // plain `contains` would call the first one defined because the second is.
+        .filter(|name| {
+            !defined
+                .lines()
+                .any(|line| line.split_whitespace().next_back() == Some(name))
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "declared in abi §7 but not defined in {}: {missing:?}",
+        archive.display()
+    );
+}

@@ -21,6 +21,7 @@ use alm_core::abi;
 mod dec;
 pub mod file;
 mod report;
+mod sched;
 mod stdlib;
 mod text;
 
@@ -248,6 +249,36 @@ fn registry() -> &'static mut Vec<Box<TaskState>> {
     unsafe { &mut *TASKS.0.get() }
 }
 
+/// Every task's state, for the ten steps of a boundary (ADR-017, rule 2).
+///
+/// Only callable while the boundary phase is running, which is the rule itself: between
+/// boundaries a task reaches its own entry and nothing else, and at a boundary every task
+/// is parked and one thread reaches all of them.
+pub(crate) fn registry_at_boundary() -> impl Iterator<Item = &'static mut TaskState> {
+    debug_assert!(
+        sched::crossing(),
+        "every task's state reached outside the boundary phase (ADR-017 rule 2)"
+    );
+    registry().iter_mut().map(|s| &mut **s)
+}
+
+impl TaskState {
+    /// This task's block, for the boundary phase. See `registry_at_boundary`.
+    /// This task's open files, for step 1 of the boundary. Same discipline as
+    /// [`Self::block_at_boundary`]: only the thread running the ten steps may call it.
+    pub(crate) fn files_at_boundary(&mut self) -> &mut [file::Entry] {
+        debug_assert!(
+            sched::crossing(),
+            "a task's files are reached from another thread only at a boundary (ADR-017)"
+        );
+        &mut self.files
+    }
+
+    pub(crate) fn block_at_boundary(&mut self) -> &mut Task {
+        &mut self.block
+    }
+}
+
 thread_local! {
     /// This thread's own entry, as a raw pointer (ADR-017). Null until the thread is
     /// given one, which `main` does for the initial task and `spawn` will do for the
@@ -316,31 +347,6 @@ pub(crate) fn release_for_tests() {
         }
         CURRENT.with(|c| c.set(std::ptr::null_mut()));
     }
-}
-
-/// The round number [8.3]: "Execution proceeds in numbered rounds, starting at 1."
-///
-/// Program-wide and not a field of the task block, because a round is a property of the
-/// *program*: [8.3] numbers the rounds once and every task shares them. Phase 6 adds
-/// tasks to the same counter rather than one counter per task.
-///
-/// Not an ABI symbol. Nothing in a compiled program reads it yet — `sleepRounds` [9.6]
-/// and the replay log [8.7], which [8.3] says "records that round number with every
-/// event", are Phase 6's, and an entry point with no caller is one the preamble would
-/// have to declare and `abi::sym::ALL` to list.
-struct Rounds(UnsafeCell<i64>);
-// Sound by the same single-thread invariant as `Cell`.
-unsafe impl Sync for Rounds {}
-
-/// [8.3]: "Execution proceeds in numbered rounds, **starting at 1**." Named so that the
-/// number is pinned by a test rather than by a literal nobody reads.
-const FIRST_ROUND: i64 = 1;
-
-static ROUND: Rounds = Rounds(UnsafeCell::new(FIRST_ROUND));
-
-/// The round now running. Starts at 1 and only ever increases.
-pub(crate) fn round() -> i64 {
-    unsafe { *ROUND.0.get() }
 }
 
 /// This task's block (abi §2).
@@ -557,54 +563,35 @@ pub extern "C" fn alm_charge_quiet(steps: i64) {
     t.steps = t.steps.saturating_sub(steps.max(0));
 }
 
-/// `() -> void` — park until a round refreshes the budget [8.4].
+/// Stop for the rest of the round, and resume in the next [8.3].
 ///
-/// Generated code no longer calls this: a charge parks itself, since parking is not
-/// something the caller can see. It stays an entry point because `sync()` and the
-/// blocking calls of [8.3] are explicit yields in the program text, and they are Phase
-/// 6's to emit.
-#[unsafe(no_mangle)]
-pub extern "C" fn alm_yield() {
-    park();
+/// [8.3]: "`sync()` stops the caller for the rest of the round. It stays runnable and
+/// resumes in the next round." The same call serves a spent budget [8.4] and a block on an
+/// outside event, which differ only in the reason they give.
+///
+/// **Loops until the task can run.** A task whose balance is still at or below zero after
+/// the refresh is idle repaying a debt — [8.4]: "the next round's refresh gives -0.5 `N`
+/// and the task stays idle; the round after that it runs with 0.5 `N`" — so it parks
+/// again. The round advances once per boundary and the task sits out as many as its debt
+/// costs, rather than the boundary jumping the counter by the debt: with more than one
+/// task, other tasks run in those rounds, and a counter that skipped them would give every
+/// task a different idea of which round it is in.
+pub(crate) fn park() {
+    park_as(sched::Parked::Yielded);
 }
 
-/// Advance the round and refresh the budget [8.4].
-///
-/// With one task and no scheduler there is nobody to park for, so the round simply
-/// advances — but it may have to advance more than once. [8.4]: "At the start of every
-/// round each live task's budget is increased by `N`, capped at `N` ... with a full
-/// budget `N`, an operation costing 2.5 `N` leaves -1.5 `N`; the next round's refresh
-/// gives -0.5 `N` and the task stays idle; the round after that it runs with 0.5 `N`."
-///
-/// So the refresh **adds** `N` and caps, and a still-negative balance means another
-/// round. Assigning `N` outright would hand a task that overspent by ten budgets a full
-/// one at the next boundary, and the debt [8.4] says "is kept without a bound" would
-/// never be paid.
-pub(crate) fn park() {
-    let t = task();
-    // `--steps` is at least 1 [8.9], but a runtime that divides by what an option says
-    // is a runtime that hangs if the option ever changes, so the floor is taken here.
-    let n = option("steps").max(1);
-    // A round boundary is where buffered output reaches the file [8.3], [9.3].
-    file::flush();
-    // How many boundaries this park crosses, computed rather than looped: the cap cannot
-    // bind while the balance is negative, so after `k` refreshes it is `steps + k * n`,
-    // and the task is idle until that is positive.
-    //
-    // At least one, always. A balance that is already positive means a *voluntary* yield
-    // -- `sync()` [8.3], or a read blocking below -- and [8.3] says it "stops the caller
-    // for the rest of the round. It stays runnable and resumes in the next round". The
-    // round still ends, so the refresh still happens: [8.4] increases every live task's
-    // budget "at the start of every round", not only a spent one's.
-    let crossed = if t.steps <= 0 {
-        t.steps.saturating_neg() / n + 1
-    } else {
-        1
-    };
-    t.steps = t.steps.saturating_add(crossed.saturating_mul(n)).min(n);
-    // Derived from the debt rather than counted by the loop, so the round number is a
-    // function of the program and not of how often the runtime happens to look.
-    unsafe { *ROUND.0.get() = round().saturating_add(crossed) };
+/// `park`, saying why.
+pub(crate) fn park_as(why: sched::Parked) {
+    let mut why = why;
+    loop {
+        sched::park(why);
+        // The refresh happened at step 10. A balance still at or below zero means the
+        // debt is not paid and this task does not run in the round that just began.
+        if task().steps > 0 {
+            return;
+        }
+        why = sched::Parked::Repaying;
+    }
 }
 
 /// `(ptr type, i64 n) -> ptr` — allocate, counting it into the live size [8.5.1].
@@ -1389,9 +1376,12 @@ mod tests {
     /// `FIRST_ROUND` is what pins the "starting at 1" itself.
     #[test]
     fn the_first_round_is_numbered_one() {
-        assert_eq!(FIRST_ROUND, 1, "[8.3]: rounds start at 1");
+        assert_eq!(sched::FIRST_ROUND, 1, "[8.3]: rounds start at 1");
         let _held = alone();
-        assert!(round() >= FIRST_ROUND, "the round never goes backwards");
+        assert!(
+            sched::round() >= sched::FIRST_ROUND,
+            "the round never goes backwards"
+        );
     }
 
     /// `sync()` "stops the caller for the rest of the round. It stays runnable and
@@ -1403,9 +1393,9 @@ mod tests {
         let n = option("steps").max(1);
         let t = task();
         t.steps = n / 2;
-        let before = round();
+        let before = sched::round();
         park();
-        assert_eq!(round(), before + 1, "one boundary crossed");
+        assert_eq!(sched::round(), before + 1, "one boundary crossed");
         assert_eq!(t.steps, n, "the refresh adds `N` and caps at `N` [8.4]");
     }
 
@@ -1422,10 +1412,10 @@ mod tests {
         let n = option("steps").max(1);
         let t = task();
         t.steps = n - 5 * n / 2;
-        let before = round();
+        let before = sched::round();
         park();
         assert_eq!(
-            round(),
+            sched::round(),
             before + 2,
             "the task is idle through one whole round"
         );
@@ -1440,10 +1430,10 @@ mod tests {
         let n = option("steps").max(1);
         let t = task();
         t.steps = -10 * n;
-        let before = round();
+        let before = sched::round();
         park();
         assert_eq!(
-            round(),
+            sched::round(),
             before + 11,
             "ten budgets of debt, then one to run in"
         );

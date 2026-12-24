@@ -166,11 +166,35 @@ fn owed(index: usize) -> Option<i32> {
 /// file, or ... `close`".
 pub(crate) fn flush() {
     ensure_standard();
-    let table = files();
+    flush_table(files());
+}
+
+/// Step 1 of the boundary [8.3]: "Buffered output is written in task-number order."
+///
+/// Reaches every task's buffers through the registry rather than through `files()`,
+/// because `files()` asks for *this thread's* task and the thread running the steps is
+/// whichever one arrived at the gate last. Which thread that is depends on timing, and
+/// ADR-017 rule 2 is what makes reading all of them sound: every task is parked.
+///
+/// The order is the task's number and not the registry's index. They agree today, since
+/// numbers are handed out in creation order, but step 1 names the number and a task that
+/// ends will one day leave a hole in the registry.
+pub(crate) fn flush_at_boundary() {
+    let mut tasks: Vec<(i64, &'static mut crate::TaskState)> = crate::registry_at_boundary()
+        .map(|state| (state.block_at_boundary().number, state))
+        .collect();
+    tasks.sort_by_key(|(number, _)| *number);
+    for (_, state) in tasks {
+        flush_table(state.files_at_boundary());
+    }
+}
+
+/// Write out one table's buffers, in the order its files were opened [9.3].
+fn flush_table(table: &mut [Entry]) {
     let mut order: Vec<usize> = (0..table.len()).collect();
     order.sort_by_key(|i| table[*i].order);
     for index in order {
-        flush_one(index);
+        flush_one_in(table, index);
     }
 }
 
@@ -182,7 +206,11 @@ pub(crate) fn flush() {
 /// everything would put `f1`'s bytes on the disk early, where another process reading
 /// that file -- or the program failing right after -- can tell the difference.
 fn flush_one(index: usize) {
-    let table = files();
+    flush_one_in(files(), index);
+}
+
+/// The flush itself, against a table the caller names.
+fn flush_one_in(table: &mut [Entry], index: usize) {
     // Nothing buffered is nothing to report. The test is here and not in `flush`'s loop
     // because `close` comes through too: `close(stdin())` with an empty buffer would
     // otherwise take the `Stdin` arm below, be recorded as a failed write, and raise
@@ -302,7 +330,7 @@ pub unsafe extern "C" fn open(out: *mut i64, path: *const *const u8, mode: *cons
     // round in which its result is available" [9.3]. The boundary is crossed before the
     // file is touched, for the reason `readLine` crosses it first -- a prompt written in
     // this round reaches the terminal before the program waits on the disk.
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     ensure_standard();
     let table = files();
     // [9.3]: "The number of open files and sockets of a task is limited by `--handles`,
@@ -450,7 +478,7 @@ fn read_from(index: usize, take: Take, deadline: Deadline) -> Result<Vec<u8>, i3
     // round in which its result is available", so the boundary is crossed before the
     // bytes are asked for -- which also puts a prompt written in this round on the
     // terminal before the program waits on the answer.
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     // The limit is applied before the read and not around it, because the read itself is
     // what would have to be interrupted and [8.4] says an operation cannot be: "if it
     // costs more than the budget left, it completes". `Timeout` is therefore raised for a
@@ -795,7 +823,7 @@ pub unsafe extern "C" fn write_bytes(_out: *mut u8, f: *const i64, a: *const *co
 /// `path` is a place holding a `ref array of char`.
 unsafe fn path_arg(path: *const *const u8) -> Result<std::path::PathBuf, i32> {
     let name = unsafe { text::text_or_raise(path.read()) }?;
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     Ok(std::path::PathBuf::from(name))
 }
 
@@ -878,7 +906,7 @@ pub unsafe extern "C" fn rename(
         Ok(t) => t,
         Err(status) => return status,
     };
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     // `fs::rename` replaces an existing file, which is what [9.3] asks for.
     done(std::fs::rename(source, target))
 }

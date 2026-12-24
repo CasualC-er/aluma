@@ -1,0 +1,33 @@
+# name: `sync` ends the round, so the next round refreshes the budget
+# source: documentation/language_reference.md:8.3
+mode = run
+main = Sync.alm
+# The budget is `run-strict-steps`'s, and so is the loop: there, six iterations exhaust it
+# and the seventh raises `OutOfSteps`. The one difference is the `sync()` in the body, and
+# twenty iterations complete -- which is only possible if the call really ends the round
+# and step 10 really refreshes the balance. A `sync` that returned without crossing the
+# boundary would stop at six like the other case.
+options = --strict-steps --steps 60
+exit = 0
+
+[stdout]
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10
+11
+12
+13
+14
+15
+16
+17
+18
+19
+20

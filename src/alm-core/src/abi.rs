@@ -187,8 +187,6 @@ pub mod sym {
     /// the frame is being dismantled, and a second exception over the one in flight
     /// replaces it.
     pub const CHARGE_QUIET: &str = "alm_charge_quiet";
-    /// `() -> void` — park until a round refreshes the budget [8.4].
-    pub const YIELD: &str = "alm_yield";
     /// `(ptr type, i64 n) -> ptr` — allocate; `n` is a length, 0 for a record.
     pub const NEW: &str = "alm_new";
     /// `(ptr place, ptr type) -> i64` — release a graph, returning the objects freed,
@@ -246,13 +244,12 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 22] = [
         TASK,
         ENTER,
         LEAVE,
         CHARGE,
         CHARGE_QUIET,
-        YIELD,
         NEW,
         RELEASE,
         RELEASE_INLINE,

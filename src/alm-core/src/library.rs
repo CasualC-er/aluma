@@ -58,6 +58,9 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     // reaches a program only through the C runtime's `argv`, which no Alúma code can
     // name.
     p("args", 0, true),
+    // [8.3] The round boundary. `sync` is here and not in `lib/std/` for the reason
+    // `args` is: nothing an Alúma program can write reaches the barrier.
+    p("sync", 0, false),
     // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
     // table, so none of them is one of [9]'s polymorphic built-ins.
     p("band", 2, true),

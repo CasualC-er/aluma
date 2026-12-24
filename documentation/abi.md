@@ -278,7 +278,6 @@ the amendment exists to preserve.
 | `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
 | `alm_charge` | `(i64 steps) -> i32` | subtract and test; a **status** [8.4] |
 | `alm_charge_quiet` | `(i64 steps) -> void` | subtract only: never raises, never parks |
-| `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
 | `alm_new` | `(ptr type, i64 n) -> ptr` | allocate, payload zeroed; `n` is the length, 0 for a record |
 | `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
 | `alm_release_inline` | `(ptr place, ptr type) -> i64` | release the references **inside** storage the caller already holds; the storage itself is not freed |
@@ -324,6 +323,13 @@ raised under `--strict-steps` and returned `void`, so the exception was recorded
 control carried on as though nothing had happened. A `--strict-steps` program with a
 budget of sixty steps ran for two minutes. Either the charge carries the status or the
 option does nothing.
+
+`alm_yield` itself is gone. It was kept past that fix on the grounds that `sync()` and
+[8.3]'s blocking calls would need it, and they do not: `sync` is a library procedure [9]
+and so follows §12's convention like any other — `alm.std.sync`, with a status out — which
+is the whole point of that convention. An entry point and a library procedure for the same
+act would be two ways to park, and generated code would have to know which name belongs to
+which, exactly the second calling convention §12 exists to avoid.
 
 Either way the balance goes negative and stays negative: "an operation cannot be
 interrupted: if it costs more than the budget left, it completes and the balance goes

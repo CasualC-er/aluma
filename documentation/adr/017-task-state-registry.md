@@ -80,13 +80,22 @@ not move (above).
 Debug builds assert rule 1 by recording, in each `TaskState`, the thread that owns it, and
 checking it on every access that is not inside the boundary phase.
 
+The flag those assertions read — "the boundary phase is running" — must not live under the
+lock the boundary holds. The ten steps run with the gate locked, and a step that reaches
+every `TaskState` is exactly a step that trips the assertion, so a flag stored in the gate
+would have the assertion re-lock a `Mutex` its own thread already holds. That is a
+deadlock, and a deadlock only debug builds reach is worse than no assertion at all. The
+flag is therefore an atomic beside the gate rather than a field of it.
+
 ## Consequences
 
 - `task()` becomes a lookup through the thread-local pointer rather than a cast of a
   `static`. It stays the single accessor, so the change is contained.
 - The heap, the file table and the report record move into `TaskState` and their modules
   reach them through it. Their `unsafe impl Sync` blocks go away with the `static`s.
-- `ROUND` stays program-wide and becomes writable only inside the boundary phase.
+- The round counter stays program-wide and moves into the gate, where step 10 is the only
+  writer. Nothing outside the boundary can advance it, which is what lets every task agree
+  on which round it is in.
 - The sequential case — one task, which is every program before this phase — is the
   registry with one entry. The whole existing corpus must pass unchanged across the move,
   which is the evidence that the refactor is behaviour-preserving.

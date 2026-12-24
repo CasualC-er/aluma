@@ -488,6 +488,18 @@ fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
                 names: vec![],
             },
         ),
+        // [8.3]: "`sync()` stops the caller for the rest of the round. It stays runnable
+        // and resumes in the next round."
+        (
+            "sync",
+            Sig {
+                params: vec![],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec![],
+            },
+        ),
         one("intStr", int, "n", Some(string)),
         one("charStr", ch, "c", Some(string)),
         one("strInt", string, "s", Some(int)),
