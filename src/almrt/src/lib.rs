@@ -164,23 +164,159 @@ fn option(field: &str) -> i64 {
 
 // -- The task ------------------------------------------------------------------
 
-/// One task, which is all of Phase 4: the scheduler is Phase 6.
-struct Cell(UnsafeCell<Task>);
-// Sound for as long as there is one thread, which the sequential runtime guarantees.
-// Phase 6 replaces this with a per-thread task and the guarantee becomes the scheduler's.
-unsafe impl Sync for Cell {}
+/// Everything one task owns (ADR-017).
+///
+/// [8.1] gives every task "its own heap and call stack", [9.3] gives it its own files,
+/// and ir §6.3 gives it the report record of the exception in flight. Each of those was a
+/// `static` while there was one thread; here they are fields of one structure, one per
+/// task, owned by the registry below.
+///
+/// **Not** owned by the thread. The ten steps of a boundary [8.3] are a single-threaded
+/// phase that reads and writes the state of tasks other than the one running them — it
+/// writes their buffered output in task-number order, discards the queues of tasks that
+/// ended, appends messages to *receivers'* queues and handles the failures of tasks that
+/// have ended — and a task that has ended has no thread left to ask. ADR-017 has the
+/// whole argument.
+pub struct TaskState {
+    /// The block of abi §2, which compiled code reads and writes by offset through the
+    /// pointer `alm_task` hands it.
+    block: Task,
+    /// The object table and its free list (abi §11): this task's heap.
+    objects: Vec<Entry>,
+    free: Vec<usize>,
+    /// The file table of abi §12.3, and the counter that orders it.
+    files: Vec<file::Entry>,
+    opened: u64,
+    /// The report record captured at the raise (ir §6.3).
+    report: Option<report::Record>,
+    /// Which thread may touch this between boundaries (ADR-017, rule 1), checked in debug
+    /// builds. `None` before the task's thread starts and after it ends, when only the
+    /// boundary phase reaches it.
+    #[cfg(debug_assertions)]
+    owner: Option<std::thread::ThreadId>,
+}
 
-static TASK: Cell = Cell(UnsafeCell::new(Task {
-    steps: 0,
-    frames: std::ptr::null_mut(),
-    live: 0,
-    limit: 0,
-    depth: 0,
-    number: 1,
-    flags: 0,
-    inflight: -1,
-    pad: 0,
-}));
+impl TaskState {
+    /// A fresh task, numbered `number`, with nothing allocated and no files open.
+    fn new(number: i64) -> Box<Self> {
+        Box::new(Self {
+            block: Task {
+                steps: 0,
+                frames: std::ptr::null_mut(),
+                live: 0,
+                limit: 0,
+                depth: 0,
+                number,
+                flags: 0,
+                inflight: -1,
+                pad: 0,
+            },
+            objects: Vec::new(),
+            free: Vec::new(),
+            files: Vec::new(),
+            opened: 0,
+            report: None,
+            #[cfg(debug_assertions)]
+            owner: None,
+        })
+    }
+}
+
+/// Every task's state, in task-number order from index 0 (the initial task, number 1).
+///
+/// `Box<TaskState>` and not `TaskState`: the registry grows when tasks are numbered, and
+/// a `Vec<TaskState>` would move every element to do it, while abi §2 lets compiled code
+/// keep the pointer `alm_task` gave it. ADR-017, rule 3.
+///
+/// The `Sync` is the access discipline of ADR-017 and not an absence of sharing: between
+/// boundaries a task reaches only its own entry, and at a boundary every task is parked
+/// and one thread reaches all of them. Rule 3 is what makes the two safe together — the
+/// vector grows only while everything is parked.
+// `vec_box` says the `Box` is unnecessary because a `Vec` is already on the heap. It is
+// necessary for the opposite reason: a `Vec<TaskState>` keeps its elements *in* that one
+// allocation and moves every one of them when it grows, and abi §2 lets compiled code keep
+// the task-block pointer `alm_task` gave it. The indirection is what makes the address
+// stable while the registry grows (ADR-017, rule 3).
+#[allow(clippy::vec_box)]
+struct Registry(UnsafeCell<Vec<Box<TaskState>>>);
+unsafe impl Sync for Registry {}
+static TASKS: Registry = Registry(UnsafeCell::new(Vec::new()));
+
+#[allow(clippy::mut_from_ref)]
+#[allow(clippy::vec_box)] // See `Registry`.
+fn registry() -> &'static mut Vec<Box<TaskState>> {
+    unsafe { &mut *TASKS.0.get() }
+}
+
+thread_local! {
+    /// This thread's own entry, as a raw pointer (ADR-017). Null until the thread is
+    /// given one, which `main` does for the initial task and `spawn` will do for the
+    /// rest.
+    static CURRENT: std::cell::Cell<*mut TaskState> =
+        const { std::cell::Cell::new(std::ptr::null_mut()) };
+}
+
+/// This thread's task state.
+///
+/// Creates the initial task's entry on first use. That is for the runtime's own tests,
+/// which have no `main` to set one up and which must still be able to allocate and write
+/// -- and for a program, where `main` goes through here before anything else runs, so the
+/// entry exists before any compiled code can ask for it.
+pub(crate) fn state() -> &'static mut TaskState {
+    let mut current = CURRENT.with(std::cell::Cell::get);
+    if current.is_null() {
+        let table = registry();
+        if table.is_empty() {
+            // [8.1]: "The program starts with one task, the initial task, number 1".
+            table.push(TaskState::new(1));
+        }
+        current = std::ptr::from_mut(table[0].as_mut());
+        // Claimed, not assigned: an entry that another live thread owns is ADR-017
+        // rule 1 broken, and overwriting the owner here would be the assertion below
+        // quietly agreeing with whatever happened. `rebind` is how a thread that is
+        // *meant* to take over an entry says so.
+        #[cfg(debug_assertions)]
+        {
+            let owner = unsafe { (*current).owner };
+            assert!(
+                owner.is_none(),
+                "two threads for one task: entry 0 is owned by {owner:?} and was reached \
+                 from {:?} (ADR-017 rule 1)",
+                std::thread::current().id()
+            );
+            unsafe { (*current).owner = Some(std::thread::current().id()) };
+        }
+        CURRENT.with(|c| c.set(current));
+    }
+    // Sound by ADR-017 rule 1: this pointer is this thread's own entry, the entry is
+    // boxed so it never moves, and no other thread touches it outside a boundary.
+    let state = unsafe { &mut *current };
+    #[cfg(debug_assertions)]
+    debug_assert_eq!(
+        state.owner,
+        Some(std::thread::current().id()),
+        "a task's state reached from a thread that does not own it (ADR-017 rule 1)"
+    );
+    state
+}
+
+/// Hand this thread's entry back, so another thread may claim it.
+///
+/// For the runtime's own tests, which run one at a time under a mutex but on whatever
+/// thread the harness picks: serially sharing the initial task's entry is legitimate,
+/// and without a way to say so the claim in `state` could only be made true by never
+/// checking it.
+#[cfg(test)]
+pub(crate) fn release_for_tests() {
+    let current = CURRENT.with(std::cell::Cell::get);
+    if !current.is_null() {
+        #[cfg(debug_assertions)]
+        unsafe {
+            (*current).owner = None;
+        }
+        CURRENT.with(|c| c.set(std::ptr::null_mut()));
+    }
+}
 
 /// The round number [8.3]: "Execution proceeds in numbered rounds, starting at 1."
 ///
@@ -207,10 +343,12 @@ pub(crate) fn round() -> i64 {
     unsafe { *ROUND.0.get() }
 }
 
-/// The task block. Sound by the single-thread invariant above.
-#[allow(clippy::mut_from_ref)]
+/// This task's block (abi §2).
+///
+/// The single accessor, which is what keeps ADR-017's change contained: moving the state
+/// from a `static` into the registry changed this function and nothing that calls it.
 pub(crate) fn task() -> &'static mut Task {
-    unsafe { &mut *TASK.0.get() }
+    &mut state().block
 }
 
 // -- The heap ------------------------------------------------------------------
@@ -229,10 +367,6 @@ struct Entry {
     align: usize,
 }
 
-struct Objects(UnsafeCell<Vec<Entry>>);
-unsafe impl Sync for Objects {}
-static OBJECTS: Objects = Objects(UnsafeCell::new(Vec::new()));
-
 /// Handles of released objects, newest first (abi §11's `free`).
 ///
 /// Reuse is not an optimisation here: without it a loop that allocates and releases
@@ -247,18 +381,12 @@ static OBJECTS: Objects = Objects(UnsafeCell::new(Vec::new()));
 /// handles to it meant a program holding 1025 small objects was refused with
 /// `OutOfMemory` while its memory limit had room to spare, and would have let a `new`
 /// consume the budget a later `open` needed.
-struct Free(UnsafeCell<Vec<usize>>);
-unsafe impl Sync for Free {}
-static FREE: Free = Free(UnsafeCell::new(Vec::new()));
-
-#[allow(clippy::mut_from_ref)]
 fn free_handles() -> &'static mut Vec<usize> {
-    unsafe { &mut *FREE.0.get() }
+    &mut state().free
 }
 
-#[allow(clippy::mut_from_ref)]
 fn objects() -> &'static mut Vec<Entry> {
-    unsafe { &mut *OBJECTS.0.get() }
+    &mut state().objects
 }
 
 /// The prefix every heap object carries: `{ i64 length, i64 handle }` (`abi.md` §11).
@@ -819,16 +947,59 @@ mod tests {
     use super::*;
 
     /// The runtime's state — the task block, the object table, the free list — is one
-    /// global set, because a program has one of each. Rust's harness runs tests in
-    /// parallel, so each of these takes the lock first; without it they allocate into
+    /// set per task, and a test exercises the initial task's. Rust's harness runs tests
+    /// in parallel, so each of these takes the lock first; without it they allocate into
     /// each other's tables and the failure is a segfault in whichever got there second.
     static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A guard that holds the runtime for one test and hands the initial task's entry
+    /// back when the test ends.
+    pub(crate) struct Alone(Option<std::sync::MutexGuard<'static, ()>>);
+
+    impl Drop for Alone {
+        fn drop(&mut self) {
+            // Released while the lock is still held, so the next test finds the entry
+            // unowned and `state` can assert that nobody else holds it (ADR-017 rule 1).
+            crate::release_for_tests();
+            drop(self.0.take());
+        }
+    }
 
     /// Hold the runtime for the duration of one test, poisoning and all: a test that
     /// panicked has already reported, and blocking the rest behind it would turn one
     /// failure into five.
-    pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
-        ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+    pub(crate) fn alone() -> Alone {
+        Alone(Some(
+            ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner()),
+        ))
+    }
+
+    /// Two threads for one task is caught, not tolerated (ADR-017 rule 1).
+    ///
+    /// The discipline that makes the registry's `Sync` sound is stated in a document and
+    /// asserted in debug builds, because Rust cannot express "exclusive access to element
+    /// *i* while another thread holds element *j*". An assertion that cannot fail is a
+    /// document with extra steps, so this checks that it fails: the entry is claimed
+    /// here, and a second thread asking for it panics rather than sharing it.
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_second_thread_cannot_claim_a_task_another_thread_owns() {
+        let _held = alone();
+        // Claim it for this thread.
+        let mine = std::ptr::from_mut(state());
+        // The pointer does not cross the thread boundary -- it cannot, and that it cannot
+        // is the type system agreeing with rule 1. What crosses is whether the call
+        // returned at all.
+        let theirs = std::thread::spawn(|| {
+            crate::state();
+        });
+        let outcome = theirs.join();
+        assert!(
+            outcome.is_err(),
+            "a second thread was handed the entry this one owns"
+        );
+        // And this thread still has it, unchanged.
+        assert_eq!(std::ptr::from_mut(state()), mine);
     }
 
     /// A descriptor or member table in a `static`, which needs `Sync` it cannot derive:

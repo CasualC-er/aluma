@@ -5,7 +5,6 @@
 //! is therefore taken at the raise, before any frame is popped, and travels with the
 //! in-flight exception.
 
-use std::cell::UnsafeCell;
 use std::io::Write;
 
 use crate::{Desc, Frame, task};
@@ -17,19 +16,19 @@ struct Entry {
 }
 
 #[derive(Default)]
-struct Record {
+pub(crate) struct Record {
     exception: i32,
     task: i64,
     chain: Vec<Entry>,
 }
 
-struct Held(UnsafeCell<Option<Record>>);
-unsafe impl Sync for Held {}
-static RECORD: Held = Held(UnsafeCell::new(None));
-
-#[allow(clippy::mut_from_ref)]
+/// The record this task captured at its raise (ADR-017).
+///
+/// Per task and not program-wide: two tasks can each have an exception in flight, and
+/// [8.6] writes "the uncaught-exception report (7.5), with `failed` in place of
+/// `uncaught`" for every one of them.
 fn held() -> &'static mut Option<Record> {
-    unsafe { &mut *RECORD.0.get() }
+    &mut crate::state().report
 }
 
 /// A C string from the artifact's own data, which is always NUL-terminated and UTF-8:

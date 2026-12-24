@@ -15,7 +15,6 @@
 //! limit are enforced against it as written, and it moves into the task block with the
 //! scheduler in Phase 6.
 
-use std::cell::UnsafeCell;
 use std::io::{BufRead, Write};
 
 use alm_core::abi;
@@ -39,7 +38,7 @@ enum Backing {
 }
 
 /// One file of the task's table.
-struct Entry {
+pub(crate) struct Entry {
     /// Which occupant of this slot. Starts at 1, so that 0 is never a live file and the
     /// zero word is `nil`.
     generation: i64,
@@ -56,24 +55,14 @@ struct Entry {
     order: u64,
 }
 
-struct Table(UnsafeCell<Vec<Entry>>);
-unsafe impl Sync for Table {}
-static FILES: Table = Table(UnsafeCell::new(Vec::new()));
-
-struct Counter(UnsafeCell<u64>);
-unsafe impl Sync for Counter {}
-static OPENED: Counter = Counter(UnsafeCell::new(0));
-
-#[allow(clippy::mut_from_ref)]
+/// This task's file table (ADR-017). [9.3]: "A `File` belongs to one task."
 fn files() -> &'static mut Vec<Entry> {
-    // Sound by the single-thread invariant of the sequential runtime, as the object
-    // table is.
-    unsafe { &mut *FILES.0.get() }
+    &mut crate::state().files
 }
 
-#[allow(clippy::mut_from_ref)]
+/// The counter that gives each open its order, which is the order [9.3] closes them in.
 fn opened() -> &'static mut u64 {
-    unsafe { &mut *OPENED.0.get() }
+    &mut crate::state().opened
 }
 
 /// Index 0, 1 and 2 of the table, in the order [9.3] names them.
@@ -968,7 +957,7 @@ use crate::stdlib;
 mod tests {
     use super::*;
 
-    fn ready() -> std::sync::MutexGuard<'static, ()> {
+    fn ready() -> crate::tests::Alone {
         let held = crate::tests::alone();
         crate::task().limit = 1 << 20;
         crate::task().steps = 1 << 20;

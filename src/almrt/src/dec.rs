@@ -673,7 +673,7 @@ mod tests {
     ///
     /// A test binary never runs `alm_task`, so the limit starts at zero and every
     /// allocation is refused — which looks exactly like a bug in the thing being tested.
-    fn ready() -> std::sync::MutexGuard<'static, ()> {
+    fn ready() -> crate::tests::Alone {
         let held = crate::tests::alone();
         crate::task().limit = 1 << 20;
         held

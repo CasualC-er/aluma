@@ -151,7 +151,7 @@ writer!("alm.std.writeErrLine", write_err_line, true, true);
 mod tests {
     use super::*;
 
-    fn ready() -> std::sync::MutexGuard<'static, ()> {
+    fn ready() -> crate::tests::Alone {
         let held = crate::tests::alone();
         crate::task().limit = 1 << 20;
         crate::task().inflight = -1;

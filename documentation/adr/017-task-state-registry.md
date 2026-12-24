@@ -1,0 +1,92 @@
+# ADR-017: One `TaskState` per task, owned by the runtime, reached by a thread-local pointer
+
+Status: accepted. Plan reference: D9 (ADR-009).
+
+## Context
+
+ADR-009 settled the scheduler: one OS thread per task, with a barrier at the round
+boundary, because [8.7.1] guarantees "no memory that can change is reachable from two
+tasks" and so program data needs no locks. It also set a constraint for this phase:
+"design `almrt`'s task representation so that the swap [to green threads] is contained in
+one module."
+
+Phases 2 to 5 built the runtime around the *absence* of that scheduler. Every piece of
+per-task state is a `static` with `unsafe impl Sync` and a comment saying it is sound "by
+the single-thread invariant of the sequential runtime":
+
+| `static` | What it is | Whose |
+|---|---|---|
+| `TASK` | the task block of abi §2, which compiled code reads and writes | per task |
+| `OBJECTS`, `FREE` | the object table and its free list (abi §11) | per task — [8.1] gives each task its own heap |
+| `FILES`, `OPENED` | the file table of abi §12.3 | per task — [9.3]: "A `File` belongs to one task" |
+| `RECORD` | the report record captured at a raise (ir §6.3) | per task |
+| `ROUND` | the round number [8.3] | program-wide |
+
+With more than one thread each of the first four is a data race, and `ROUND` becomes
+state that only the boundary may write.
+
+Two shapes were available.
+
+**A. `thread_local!`.** Each thread holds its own copy. Simple, and `alm_task()` can
+return the address of a `#[thread_local]` static.
+
+**B. The runtime owns one `TaskState` per task; each thread holds a pointer to its own.**
+
+## Decision
+
+Shape B. One heap-allocated `TaskState` per task, owned by a program-wide registry. A
+thread reaches its own through a thread-local pointer, set once when the thread starts.
+
+## Reasons
+
+- **The boundary reads every task's state.** [8.3]'s ten steps are a single-threaded phase
+  that writes buffered output "in task-number order" (step 1), discards the queues of
+  tasks that ended (step 3), numbers new tasks (step 4), appends messages to *receivers'*
+  queues (step 5), checks the memory growth of steps 3, 5 and 6 against each task's limit
+  (step 6), and handles the failures of tasks that ended (step 8). Not one of those is a
+  task acting on itself. Under shape A every one of them needs a thread to be alive and
+  cooperating to reach its own TLS, which is exactly what a task that has *ended* is not.
+- **A task's state outlives its thread.** [8.1]: "Its heap is released at the end of the
+  round in which it ends", and [8.6] makes the failure of an ended task the parent's
+  pending failure, handled at step 8 of a boundary the thread is no longer at. TLS is
+  destroyed at thread exit, which is the wrong moment.
+- **ADR-009's containment.** With the state in a registry and the thread holding only a
+  pointer, what a green-thread swap replaces is where the thread comes from, not what a
+  task *is*. Under shape A the representation is the thread.
+- **The task block must have a stable address.** abi §2 hands compiled code a pointer from
+  `alm_task()` and that code then reads and writes fields by offset, possibly caching the
+  pointer across calls. A `Box<TaskState>` gives a fixed address for the task's whole
+  life; a `thread_local!` with a lazy initializer and a destructor does not promise one
+  past TLS teardown.
+
+## The access discipline
+
+Rust cannot express "exclusive access to element *i* while another thread holds element
+*j*" without `unsafe`, so the rule is stated here and asserted in debug builds rather than
+proved by a type:
+
+1. **Between boundaries**, a task touches only its own `TaskState`, reached through the
+   thread-local pointer. This is [8.7.1] restated: nothing else is reachable.
+2. **At a boundary**, every task is parked at the barrier and one thread runs the ten
+   steps. That thread may touch every `TaskState`, and no other thread touches any.
+3. The registry itself — the vector of states — is only grown at step 4 of a boundary,
+   when every task is parked. So a `TaskState`'s address never moves while a task could
+   be reading it, which is what makes rule 1 sound alongside a growing registry.
+
+Rule 3 is why the registry holds `Box<TaskState>` and not `TaskState`: pushing to a
+`Vec<TaskState>` reallocates and moves every element, and the task block's address must
+not move (above).
+
+Debug builds assert rule 1 by recording, in each `TaskState`, the thread that owns it, and
+checking it on every access that is not inside the boundary phase.
+
+## Consequences
+
+- `task()` becomes a lookup through the thread-local pointer rather than a cast of a
+  `static`. It stays the single accessor, so the change is contained.
+- The heap, the file table and the report record move into `TaskState` and their modules
+  reach them through it. Their `unsafe impl Sync` blocks go away with the `static`s.
+- `ROUND` stays program-wide and becomes writable only inside the boundary phase.
+- The sequential case — one task, which is every program before this phase — is the
+  registry with one entry. The whole existing corpus must pass unchanged across the move,
+  which is the evidence that the refactor is behaviour-preserving.
