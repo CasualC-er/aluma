@@ -1,0 +1,21 @@
+# name: a task created while the program is at `--total-memory` is refused
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Mem.alm
+# [8.1]: "the sum of their live sizes [is limited] by `--total-memory`. Both are checked at
+# the boundary that numbers the round's new tasks, in that same order", and a task over
+# either limit "is numbered and then fails at once with `OutOfMemory`".
+#
+# The initial task holds one record, so with `--total-memory 2` the program is already at
+# the cap when the boundary comes to number the child. A new task's own contribution is
+# nothing -- [8.1] gives it "its own heap", and a fresh heap is empty -- so what this
+# refuses is a task created while there is no room, and the handler is what observes it.
+#
+# The other half of ADR-015, failing a *running* task "in descending number order" once its
+# own growth takes the sum over, is the ending slice's: stopping a task that is running is
+# cancel.
+options = --total-memory 2
+exit = 0
+
+[stdout]
+refused: the program is already at --total-memory

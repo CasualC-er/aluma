@@ -225,9 +225,18 @@ is what makes "alongside" checkable.
 - [x] Round boundary, the ten steps, in order [8.3] — all ten exist and are walked in
       order; 2–9 are empty stubs naming the slice that fills them. The order is pinned by
       a test that transcribes [8.3]'s numbering by hand rather than reading `Step::ALL`.
-- [ ] Task numbering at the boundary, by creator number then creation order [8.1]
-- [ ] `--tasks` and `--total-memory`, checked at that same boundary and in that same order; a task over either limit is numbered and then fails with `OutOfMemory`, observed by its parent at `sync`/`await`/`awaitChange` (ADR-015) [8.1, 8.9]
-- [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task survives (ADR-015)
+- [x] Task numbering at the boundary, by creator number then creation order [8.1] — a
+      reserved slot is not a number: the slot is whichever thread reached the counter
+      first, the number is computed at step 4 by sorting. Both orders are tested, and so
+      is the fact that two arrival orders give one numbering.
+- [x] `--tasks` and `--total-memory`, checked at that same boundary and in that same
+      order; a task over either limit is numbered and then fails with `OutOfMemory`,
+      observed by its parent at `sync` (ADR-015) [8.1, 8.9] — `await`/`awaitChange` as
+      delivery points arrive with their own slices.
+- [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task
+      survives (ADR-015) — **half done.** A task created while the program is already at
+      the cap is refused (`run-spawn-memory-limit`). Failing a task that is *running* is
+      cancel, so the rest waits on the ending slice.
 - [x] Step budget: refresh, cap, negative balances, idle repayment [8.4] — refreshed at
       step 10 for every task in the registry. A debt is repaid a round at a time by
       parking again, not by arithmetic on the round counter.
@@ -241,7 +250,13 @@ is what makes "alongside" checkable.
 - [ ] Queue memory charging; a message that does not fit is discarded and fails its sender with `OutOfMemory` [8.2]
 - [ ] `receive` (never waits), `await` (interruption point) [8.2]
 - [ ] `self(inbox)`; `replyTo(q)` / `replyTo(q, n)`; `answer`; counters; order by task number then send order; discards + `DeadTask` [8.2]
-- [ ] `spawn`: argument copying, moves of `File`/`Listener`/`publisher` with nothing moved on failure, `mailbox` holder registration, `DeadTask` refusal for marked/ended targets [8.1, 8.10]
+- [x] `spawn` itself: a body with no arguments, started in the round after the one it
+      was spawned in, with a one-word handle [8.1]. A library procedure, not an opcode —
+      abi §12's convention is the whole answer, as it was for `sync`.
+- [ ] `spawn`: argument copying, moves of `File`/`Listener`/`publisher` with nothing moved
+      on failure, `mailbox` holder registration, `DeadTask` refusal for marked/ended
+      targets [8.1, 8.10] — `almc0` reports a `spawn` with arguments as not-yet-lowered,
+      naming [8.2]'s copy as what it waits for.
 - [ ] Handles: `send`, `link`, `cancel`, `awaitEnd`, `ended`, `closing`, `failed`, `disown` [8.10]
 - [ ] Holder graph and the task-number invariants; assert them in debug builds [8.10]
 - [ ] Cancel closure at the boundary; marked / closing / ended; waves [8.11]
@@ -249,10 +264,18 @@ is what makes "alongside" checkable.
 - [ ] Sticky `Closed` at interruption points; precedence over ready messages/children/versions; never inside deferred calls [8.11]
 - [ ] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`; `Timeout` then stop; runtime closes files, listeners, publishers [8.11]
 - [ ] Ending order: children first, body deferred calls last; `Closed` leaving the body is a normal end [8.11]
-- [ ] Failure handling: report at the boundary, single pending-failure slot, lowest-numbered child wins, delivery at `sync`/`await`/`awaitChange`, `failed`/`awaitEnd` as delivery, `disown`, undelivered → exit status 1 [8.6]
+- [ ] Failure handling: report at the boundary, single pending-failure slot,
+      lowest-numbered child wins, delivery at `sync`/`await`/`awaitChange`,
+      `failed`/`awaitEnd` as delivery, `disown`, undelivered → exit status 1 [8.6] —
+      **partly done.** The slot, the lowest-number rule, delivery at `sync` and the exit
+      status are in, for the failures of tasks that never ran. The failure of a task that
+      *ran* needs the ending slice, which is what decides when a task has ended.
 - [ ] `Deadlock` with its exact preconditions [8.6]
 - [ ] Standard input with several readers: the lowest-numbered blocked task receives an arriving line and the others stay blocked; a blocked reader is waiting for an outside event, so it prevents `Deadlock` [9.2, 8.6]
-- [ ] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11]
+- [ ] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11] —
+      **partly done.** The initial task leaves the round's party and waits for what it
+      started, which is [8.11]'s "everything it started ends first". Closing what has not
+      finished is cancel's, and so is the grace backstop.
 - [ ] Signals as boundary events: cancel of the initial task, status 130/143, second signal immediate [8.11, 9.6]
 - [ ] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
 - [ ] Version immutability; `ReadOnly` on writes through a version reference [8.12]

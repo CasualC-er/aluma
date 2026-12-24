@@ -1,0 +1,22 @@
+# name: a spawned task runs, and its failure is the program's exit status
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Boom.alm
+# The child writes a line and then raises. Three things are pinned here at once: the child
+# really runs (its line is on stdout), its uncaught exception is reported where it happened
+# and names the task it happened in [7.5], and the parent carries on -- a child's failure is
+# not the parent's exception, it is a failure the parent could have observed.
+#
+# "A failure that is never delivered makes the program's exit status 1" [8.6]: the parent
+# calls `sync`, but the failure of a task that *ran* is the ending slice's to deliver, so
+# nothing observes this one yet. When that slice lands, this case changes shape -- the
+# `sync` becomes the delivery point and the exit status becomes 0 with the exception caught.
+exit = 1
+
+[stdout]
+before
+parent done
+
+[stderr]
+uncaught Overflow in Boom::worker (task 2)
+  evaluating: raise Overflow

@@ -1,0 +1,15 @@
+proc worker()
+begin
+  writeLine("before");
+  raise Overflow;
+end;
+
+proc start(): int
+var h: task;
+begin
+  h := spawn(worker);
+  sync();
+  sync();
+  writeLine("parent done");
+  return 0;
+end;

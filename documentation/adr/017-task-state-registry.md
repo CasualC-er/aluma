@@ -69,13 +69,21 @@ proved by a type:
    thread-local pointer. This is [8.7.1] restated: nothing else is reachable.
 2. **At a boundary**, every task is parked at the barrier and one thread runs the ten
    steps. That thread may touch every `TaskState`, and no other thread touches any.
-3. The registry itself — the vector of states — is only grown at step 4 of a boundary,
-   when every task is parked. So a `TaskState`'s address never moves while a task could
-   be reading it, which is what makes rule 1 sound alongside a growing registry.
+3. The registry itself — the vector of slots — is only grown at step 4 of a boundary,
+   when every task is parked. A thread that is running never touches the vector, so no
+   push can race a read of it.
 
-Rule 3 is why the registry holds `Box<TaskState>` and not `TaskState`: pushing to a
-`Vec<TaskState>` reallocates and moves every element, and the task block's address must
-not move (above).
+The `Box<TaskState>` is for a second reason, and the two were once conflated here: pushing
+to a `Vec<TaskState>` reallocates and *moves every element*, and abi §2 lets compiled code
+keep the task-block pointer `alm_task` gave it. The indirection keeps that address stable
+no matter when the vector grows; rule 3 is about the vector itself, not about addresses.
+
+Rule 3 is also why a `spawn` cannot put its task in the registry. It **reserves a slot** —
+an atomic counter — and step 4 is what fills it. The handle a `spawn` returns therefore
+names the slot and not the task's number: the slot is whichever thread reached the counter
+first, while [8.1] orders numbers "by the creator's number and then by creation order",
+computed at the boundary by sorting. Nothing may read one for the other, which is why step
+1 of [8.3] sorts by number.
 
 Debug builds assert rule 1 by recording, in each `TaskState`, the thread that owns it, and
 checking it on every access that is not inside the boundary phase.
@@ -99,3 +107,13 @@ flag is therefore an atomic beside the gate rather than a field of it.
 - The sequential case — one task, which is every program before this phase — is the
   registry with one entry. The whole existing corpus must pass unchanged across the move,
   which is the evidence that the refactor is behaviour-preserving.
+- A slot outlives the state in it, and carries a generation, so that a handle to a task
+  that has ended still answers (abi §12.4). A task's heap goes at the end of the round in
+  which it ends [8.1]; `ended(h)` and `failed(h)` must not [8.10].
+- A thread started during the ten steps would be a task running inside the single-threaded
+  phase, which is rule 2 broken. Step 4 therefore records the threads to start and whoever
+  crossed starts them after releasing the gate — which is also where [8.1] puts them: "The
+  new task starts in the round after the one in which it was spawned."
+- A task whose body has returned must leave the party before it stops arriving at the gate,
+  or every other task waits for it for ever. Lowering the count can satisfy the gate on its
+  own, so ending a round has two callers, not one.

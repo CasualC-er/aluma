@@ -1,0 +1,11 @@
+proc worker()
+begin
+  writeLine("worker");
+end;
+
+proc start(): int
+var h: task;
+begin
+  h := spawn(worker);
+  return 0;
+end;

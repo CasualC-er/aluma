@@ -658,6 +658,35 @@ them at the call site and `almc0` recognises them there, the way it recognises a
 mode [9.5] — so the numbering is private between the compiler and the runtime and belongs
 here, where one copy of it can exist.
 
+### 12.4 Tasks [8.1]
+
+`spawn` and `sync` are library procedures like any other in this section: `alm.std.spawn`
+takes the body's address and answers a handle through `%out`, `alm.std.sync` takes nothing
+and answers nothing. Neither is an entry point of §7. That is not a small distinction —
+`alm_yield` used to be one, and the reason it is gone is exactly this: a second way to park
+would mean generated code had to know which name belonged to which act, and §12's whole
+purpose is that it does not.
+
+A **task body** is "a procedure" [8.1], and procedures are second-class [7.2], so the body
+reaches `spawn` the way any procedure argument does — `ProcOf` puts its address in a slot,
+and the call passes a pointer to that slot. The runtime reads the address out of it. There
+is no new convention and no new instruction; the `spawn` row of [8.4] is charged against
+the call itself, which `almc0` recognises by name and the verifier checks there.
+
+A **handle** is one word, `(slot << 32) | generation`, the split §11 gives a tap and §12.3
+gives a `File`, and `nil` is zero. The generation counts from 1, so no live task's handle
+is ever the `nil` word. It must survive the task it names: [8.10] makes `ended(h)` and
+`failed(h)` answerable about a child that has ended, while [8.1] releases a task's heap "at
+the end of the round in which it ends" — so the answer cannot be kept in the task's state,
+and a bare slot index would have a reused slot answer for whatever used to be in it.
+
+The slot is reserved when `spawn` is called and filled at step 4 of the next boundary,
+where [8.1] assigns the number. **The slot is not the number.** Reservation order is
+whichever thread reached the counter first; the number is "ordered by the creator's number
+and then by creation order", computed at the boundary by sorting. Nothing may read one for
+the other — step 1 of [8.3] writes output "in task-number order" and so sorts by number,
+not by slot.
+
 ## 13. Type descriptors
 
 `almrt` allocates and releases objects it did not compile, so `almbe` emits a **type

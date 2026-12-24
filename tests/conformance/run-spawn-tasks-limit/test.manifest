@@ -1,0 +1,17 @@
+# name: a task over `--tasks` is numbered and then fails with OutOfMemory
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Limit.alm
+# [8.1]: "A task that would exceed either limit is numbered and then fails at once with
+# `OutOfMemory`, which its parent observes at `sync`, `await` or `awaitChange` like any
+# other failure of a child (8.6)." With `--tasks 1` the initial task is the whole allowance,
+# so the spawn is refused -- and refused as a *delivered failure*, which is why the handler
+# runs and the program still exits 0.
+#
+# ADR-015 is what put this limit in [8.9] at all: without it "real memory is bounded by the
+# sum of the task limits" was a bound over an unbounded index set.
+options = --tasks 1
+exit = 0
+
+[stdout]
+refused

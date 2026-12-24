@@ -2217,10 +2217,76 @@ impl Body<'_, '_, '_> {
             "fixedStr",
             "strFixed",
         ];
+        // `spawn` is checked by the compiler like the numeric ones -- its result type
+        // depends on whether the body has an inbox [8.1], which no signature states -- and
+        // its first argument is a procedure *name*, so it cannot go through the ordinary
+        // argument path either.
+        if name == "spawn" {
+            return Some(self.spawn(call));
+        }
         if !NUMERIC.contains(&name) {
             return None;
         }
         Some(self.numeric(call, name, want))
+    }
+
+    /// `spawn(body, args...)` [8.1].
+    ///
+    /// The body is an address, as a procedure argument is [7.2], and the handle comes back
+    /// through `%out` like any other result (abi §5, §12). Nothing here decides the task's
+    /// number: [8.1] assigns numbers "at the boundary at the end of the round in which
+    /// tasks are created", so what the call does is ask for a task, and the runtime's step
+    /// 4 is what makes one.
+    fn spawn(&mut self, call: &Call) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        if call.args.len() != 1 {
+            // Arguments are copied "as a message is copied (8.2)" [8.1], and that copy is
+            // the next slice's. A body that takes none is a whole task, so the gap is worth
+            // naming precisely rather than refusing every `spawn`.
+            self.low.not_yet(
+                call.span,
+                "a `spawn` with arguments, whose copy is [8.2]'s and arrives with messages",
+            );
+            return None;
+        }
+        let ExprKind::Designator(d) = &call.args[0].kind else {
+            // The checker has already reported this; lowering only has to not invent one.
+            self.low
+                .gave_up(call.args[0].span, "a task body that is not a name");
+            return None;
+        };
+        let module = d
+            .base
+            .module
+            .as_ref()
+            .map_or_else(|| self.emitted_self(), |m| self.emitted_module(&m.text));
+        let Some(sig) = self.low.facts.sigs.get(&module, &d.base.name.text).cloned() else {
+            self.low
+                .gave_up(call.args[0].span, "a task body with no signature");
+            return None;
+        };
+        if !sig.params.is_empty() {
+            self.low.not_yet(
+                call.span,
+                "a task body with parameters: an inbox is [8.2]'s and arguments are copied \
+                 the way a message is",
+            );
+            return None;
+        }
+        let body = self.procedure_argument(&call.args[0], &[], None, false)?;
+        let task = self.low.ir_types.intern(ir::IrType::Task);
+        let out = self.temp(task);
+        // [8.4] prices `spawn` as "1 + the copy price of the copied arguments", and there
+        // are no arguments yet, so the whole charge is the fixed part.
+        self.charge_fixed(steps::Event::Spawn, steps::cost::SPAWN_BASE);
+        self.push(ir::Instr::Call {
+            dst: Some(out),
+            module: alm_core::library::MODULE.to_owned(),
+            name: "spawn".to_owned(),
+            args: vec![body],
+            site,
+        });
+        Some(out)
     }
 
     fn numeric(&mut self, call: &Call, name: &str, want: Option<ir::TypeId>) -> Option<ir::Place> {

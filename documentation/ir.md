@@ -393,9 +393,22 @@ unwinder counts it (ADR-006).
 
 ### 3.9 Tasks, links, replies and views *(Phase 6)*
 
-Reserved: `spawn`, `send`, `receive`, `sync`, `await`, `awaitend`, `cancel`, `disown`,
-`ended`, `failed`, `closing`, `link`, `replyto`, `answer`, `publish`, `newview`,
-`latest`, `version`, `awaitchange`, `round`.
+Reserved: `send`, `receive`, `await`, `awaitend`, `cancel`, `disown`, `ended`, `failed`,
+`closing`, `link`, `replyto`, `answer`, `publish`, `newview`, `latest`, `version`,
+`awaitchange`, `round`.
+
+**`spawn` and `sync` are not among them, and no opcode will be added for them.** Both are
+library procedures [9], so abi §12 already gives them the ordinary calling convention and a
+second instruction would have nothing to do. `spawn`'s body argument is a `procof` and its
+handle comes back through `%out`; `sync` takes and answers nothing. The `spawn` row of [8.4]
+is therefore charged against the `call` itself, which is the one place the verifier can
+check it: `charged_event` recognises `call std::spawn` by name, since abi §12 leaves
+nothing else to tell it apart from any other call.
+
+The rest of this list is reserved because each really does need an instruction -- `send`
+copies a graph, `publish` snapshots one, `receive` and `await` branch on whether a message
+was there -- and a charge for one of those rows is rejected until its instruction exists,
+so that a charge nobody can pay for cannot reach an artifact.
 
 ### 3.10 Input and output *(Phase 5)*
 

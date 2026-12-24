@@ -190,6 +190,18 @@ pub struct TaskState {
     opened: u64,
     /// The report record captured at the raise (ir §6.3).
     report: Option<report::Record>,
+    /// The one failure of a child waiting to be delivered to this task [8.6].
+    ///
+    /// One slot and not a queue: [8.6] gives a task a "single pending-failure slot", and
+    /// "if more than one child has failed, the one with the lowest number is kept". A
+    /// second failure is therefore not lost by accident -- it is dropped by the rule.
+    failure: Option<Failure>,
+    /// How many tasks this one has created, which is [8.1]'s "creation order".
+    ///
+    /// Per creator and not program-wide: [8.1] orders new tasks "by the creator's number
+    /// and then by creation order", and a global counter would record the order the
+    /// threads reached it in, which is exactly the thing that ordering exists to remove.
+    spawned: u64,
     /// Which thread may touch this between boundaries (ADR-017, rule 1), checked in debug
     /// builds. `None` before the task's thread starts and after it ends, when only the
     /// boundary phase reaches it.
@@ -197,7 +209,29 @@ pub struct TaskState {
     owner: Option<std::thread::ThreadId>,
 }
 
+/// A child's failure, waiting for its parent to observe it [8.6].
+#[derive(Clone, Copy)]
+pub(crate) struct Failure {
+    /// The child's number, which is what decides between two of them.
+    pub(crate) number: i64,
+    /// The exception, as an index into the artifact's exception table (ir §6).
+    pub(crate) exception: i64,
+}
+
 impl TaskState {
+    /// Record a child's failure, keeping the lowest-numbered one [8.6].
+    pub(crate) fn fail_child(&mut self, number: i64, exception: i64) {
+        match self.failure {
+            Some(held) if held.number <= number => {}
+            _ => self.failure = Some(Failure { number, exception }),
+        }
+    }
+
+    /// Take the pending failure, if there is one. Observing it is delivery [8.6].
+    pub(crate) fn take_failure(&mut self) -> Option<Failure> {
+        self.failure.take()
+    }
+
     /// A fresh task, numbered `number`, with nothing allocated and no files open.
     fn new(number: i64) -> Box<Self> {
         Box::new(Self {
@@ -217,6 +251,8 @@ impl TaskState {
             files: Vec::new(),
             opened: 0,
             report: None,
+            failure: None,
+            spawned: 0,
             #[cfg(debug_assertions)]
             owner: None,
         })
@@ -233,20 +269,96 @@ impl TaskState {
 /// boundaries a task reaches only its own entry, and at a boundary every task is parked
 /// and one thread reaches all of them. Rule 3 is what makes the two safe together — the
 /// vector grows only while everything is parked.
-// `vec_box` says the `Box` is unnecessary because a `Vec` is already on the heap. It is
-// necessary for the opposite reason: a `Vec<TaskState>` keeps its elements *in* that one
-// allocation and moves every one of them when it grows, and abi §2 lets compiled code keep
-// the task-block pointer `alm_task` gave it. The indirection is what makes the address
-// stable while the registry grows (ADR-017, rule 3).
-#[allow(clippy::vec_box)]
-struct Registry(UnsafeCell<Vec<Box<TaskState>>>);
+/// One slot of the registry: a task's state while it has one, and the generation that
+/// tells a handle to it apart from a handle to whatever takes the slot next.
+///
+/// The generation outlives the state for the reason a file's does (abi §12.3): [8.10]
+/// makes `ended(h)` and `failed(h)` answerable about a child that has ended, and a task
+/// that has ended has had its heap released ([8.1]: "Its heap is released at the end of
+/// the round in which it ends"). So the answer cannot live in the state, and a bare index
+/// would have a reused slot answer for the task that used to be in it.
+pub(crate) struct Slot {
+    generation: i64,
+    // `vec_box` says the `Box` is unnecessary because a `Vec` is already on the heap. It
+    // is necessary for the opposite reason: a `Vec<TaskState>` keeps its elements *in*
+    // that one allocation and moves every one of them when it grows, and abi §2 lets
+    // compiled code keep the task-block pointer `alm_task` gave it. The indirection is
+    // what makes the address stable while the registry grows (ADR-017, rule 3).
+    state: Option<Box<TaskState>>,
+}
+
+struct Registry(UnsafeCell<Vec<Slot>>);
 unsafe impl Sync for Registry {}
 static TASKS: Registry = Registry(UnsafeCell::new(Vec::new()));
 
 #[allow(clippy::mut_from_ref)]
-#[allow(clippy::vec_box)] // See `Registry`.
-fn registry() -> &'static mut Vec<Box<TaskState>> {
+fn registry() -> &'static mut Vec<Slot> {
     unsafe { &mut *TASKS.0.get() }
+}
+
+/// The registry, for the ten steps of a boundary — slots and all, which is what step 4
+/// needs: it is the step that fills reserved slots in, and a reservation is a slot with
+/// no state in it yet.
+pub(crate) fn slots_at_boundary() -> &'static mut Vec<Slot> {
+    debug_assert!(
+        sched::crossing(),
+        "the registry is reached outside the boundary phase (ADR-017 rule 2)"
+    );
+    registry()
+}
+
+/// A failure that no task can observe [8.6].
+///
+/// "A failure that is never delivered makes the program's exit status 1." Program-wide and
+/// not per task, because the task it would have been delivered to is the thing that is
+/// gone.
+static UNDELIVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn note_undelivered_failure() {
+    UNDELIVERED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Read only by `main`, which is not compiled into the test binary.
+#[cfg_attr(test, allow(dead_code))]
+fn had_undelivered_failure() -> bool {
+    UNDELIVERED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+impl Slot {
+    /// The state in this slot, if the slot holds one.
+    pub(crate) fn state_mut(&mut self) -> Option<&mut TaskState> {
+        self.state.as_deref_mut()
+    }
+
+    /// Take the state out, leaving the slot empty and its generation where it was.
+    ///
+    /// What happens to a task that is over a limit [8.1] and, later, to one whose heap is
+    /// released when it ends. The generation stays so that a handle to it still answers.
+    pub(crate) fn empty(&mut self) {
+        self.state = None;
+    }
+
+    /// An empty slot: reserved by a `spawn`, not yet filled by step 4.
+    pub(crate) fn reserved() -> Self {
+        Self {
+            generation: 0,
+            state: None,
+        }
+    }
+
+    /// Put a numbered task in this slot and give it the next generation.
+    ///
+    /// The generation counts from 1 so that a handle word is never zero, which is what
+    /// lets `nil` be the zero value [8.10] without a separate tag.
+    pub(crate) fn fill(&mut self, state: Box<TaskState>) -> i64 {
+        self.generation += 1;
+        self.state = Some(state);
+        self.generation
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.state.is_none()
+    }
 }
 
 /// Every task's state, for the ten steps of a boundary (ADR-017, rule 2).
@@ -259,7 +371,9 @@ pub(crate) fn registry_at_boundary() -> impl Iterator<Item = &'static mut TaskSt
         sched::crossing(),
         "every task's state reached outside the boundary phase (ADR-017 rule 2)"
     );
-    registry().iter_mut().map(|s| &mut **s)
+    registry()
+        .iter_mut()
+        .filter_map(|slot| slot.state.as_deref_mut())
 }
 
 impl TaskState {
@@ -277,6 +391,74 @@ impl TaskState {
     pub(crate) fn block_at_boundary(&mut self) -> &mut Task {
         &mut self.block
     }
+
+    /// This task's number, for the boundary phase. See `registry_at_boundary`.
+    pub(crate) fn number_at_boundary(&mut self) -> i64 {
+        self.block.number
+    }
+}
+
+/// Bind this thread to the task in `slot`, which step 4 has already numbered and filled.
+///
+/// The claim is the same one `state` makes and for the same reason (ADR-017 rule 1): a
+/// thread takes an entry that no live thread holds, and says so rather than assuming it.
+pub(crate) fn bind_thread_to(slot: usize) {
+    // Sound by ADR-017 rule 3: the vector is grown only at step 4, every task is parked
+    // while that happens, and this thread was created after that step finished.
+    let table = registry();
+    let state = table[slot]
+        .state
+        .as_mut()
+        .expect("step 4 filled this slot before starting its thread")
+        .as_mut();
+    let current = std::ptr::from_mut(state);
+    #[cfg(debug_assertions)]
+    {
+        let owner = unsafe { (*current).owner };
+        assert!(
+            owner.is_none(),
+            "two threads for one task: slot {slot} is owned by {owner:?} and was reached \
+             from {:?} (ADR-017 rule 1)",
+            std::thread::current().id()
+        );
+        unsafe { (*current).owner = Some(std::thread::current().id()) };
+    }
+    let block = unsafe { &mut (*current).block };
+    block.steps = option("steps");
+    block.limit = option("memory");
+    if option("strict_steps") != 0 {
+        block.flags |= abi::task::FLAG_STRICT_STEPS as i64;
+    }
+    CURRENT.with(|c| c.set(current));
+}
+
+/// A task's body has returned [8.1]: "A task **finishes** when its body returns or an
+/// exception leaves it."
+///
+/// Its files are closed here, for the reason the initial task's are closed in `main`:
+/// [9.3] closes a task's files "when the task ends", and this task is the only one that
+/// may touch them. Ending proper -- waiting for what it started, running its outermost
+/// deferred calls -- is [8.11] and the ending slice's.
+pub(crate) fn finish_task(status: i32) {
+    if status != abi::status::OK {
+        // Written where it happened, which is what [8.6] asks for a failure nobody has
+        // asked to observe yet. Delivery to the parent is the failure slice's.
+        report::write();
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+        note_undelivered_failure();
+    }
+}
+
+/// Close this task's files, once a boundary has written what they held.
+///
+/// [9.3]: "A task's files are closed, in the order opened, when the task ends." Closing
+/// flushes, and a flush from this thread would put the bytes on the terminal in whatever
+/// order the threads finished -- which is exactly what [8.3] step 1 exists to prevent:
+/// "Buffered output is written in task-number order." So the task parks first, the
+/// boundary writes every task's buffer in order, and this then closes files that have
+/// nothing left in them.
+pub(crate) fn close_task_files() {
+    file::close_all();
 }
 
 thread_local! {
@@ -299,9 +481,17 @@ pub(crate) fn state() -> &'static mut TaskState {
         let table = registry();
         if table.is_empty() {
             // [8.1]: "The program starts with one task, the initial task, number 1".
-            table.push(TaskState::new(1));
+            let mut slot = Slot::reserved();
+            slot.fill(TaskState::new(1));
+            table.push(slot);
         }
-        current = std::ptr::from_mut(table[0].as_mut());
+        current = std::ptr::from_mut(
+            table[0]
+                .state
+                .as_mut()
+                .expect("the initial task's slot is filled above")
+                .as_mut(),
+        );
         // Claimed, not assigned: an entry that another live thread owns is ADR-017
         // rule 1 broken, and overwriting the owner here would be the assertion below
         // quietly agreeing with whatever happened. `rebind` is how a thread that is
@@ -886,6 +1076,15 @@ pub(crate) fn raise(which: alm_core::Predefined) {
     unsafe { alm_raise(which.index() as i32, std::ptr::null(), std::ptr::null()) };
 }
 
+/// Raise an exception the runtime is carrying as a table index rather than as a name.
+///
+/// A child's failure is recorded as the index it was raised with (ir §6) and delivered to
+/// the parent later [8.6], so the name is long gone by then; the index is what crossed.
+pub(crate) fn raise_indexed(exception: i64) {
+    // Sound: as `raise`, and the index came from a raise in this same program.
+    unsafe { alm_raise(exception as i32, std::ptr::null(), std::ptr::null()) };
+}
+
 // -- main ----------------------------------------------------------------------
 
 /// The program's entry point. `almrt` owns it (abi §10).
@@ -915,12 +1114,30 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
 
     let mut code: i64 = 0;
     let status = alm_start(&mut code);
+    // [8.11]: "A task ends in a fixed order: everything it started ends first." The
+    // initial task is a task, so it waits here for the tasks it spawned -- and leaves the
+    // round's party on the way in, or the boundary would wait for a task whose body has
+    // already returned. Cancelling them instead of waiting is the ending slice's.
+    sched::wait_until_no_tasks();
+    // A failure still sitting in this task's slot is one nothing ever observed. [8.6]
+    // delivers a child's failure "at `sync`, `await` or `awaitChange`", and a program that
+    // reaches its end without calling any of them has not observed it -- so it is
+    // undelivered, by the same rule as one whose parent was already gone.
+    if state().take_failure().is_some() {
+        note_undelivered_failure();
+    }
     // "A task's files are closed, in the order opened, when the task ends" [9.3] -- and
     // the program is a task. Closing flushes, so this is also the last boundary.
     file::close_all();
     if status != abi::status::OK {
         report::write();
         let _ = std::io::stderr().flush();
+        return 1;
+    }
+    // [8.6]: "A failure that is never delivered makes the program's exit status 1." The
+    // program's own result is otherwise whatever `start` returned, so a child that failed
+    // with nobody watching is not silent.
+    if had_undelivered_failure() {
         return 1;
     }
     // [9.1]: "A `proc` form exits with status 0, and an `int` form exits with the value

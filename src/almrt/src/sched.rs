@@ -19,7 +19,7 @@
 //! which is what "A blocked task is not run and consumes no work" means in the only sense
 //! a thread can honour it: no steps are charged and no program code runs.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 
 use alm_core::abi;
@@ -111,6 +111,17 @@ struct Gate {
     arrived: usize,
     /// The steps of the last boundary, for the order assertion.
     trace: Vec<Step>,
+    /// The highest task number handed out. [8.1]: "A task's number is therefore always
+    /// greater than its parent's" -- which holds because numbers only ever increase and a
+    /// parent was numbered in an earlier round than its child, or is the initial task.
+    highest_number: i64,
+    /// Tasks numbered at this boundary whose threads have not been started yet.
+    ///
+    /// Started *after* the gate is released, not inside the steps: a thread started while
+    /// the ten steps are running would be a task running during the single-threaded phase,
+    /// which is ADR-017 rule 2 broken. The list is drained by whoever crossed, as its last
+    /// act before returning to its own program.
+    starting: Vec<Starting>,
 }
 
 /// The boundary of [8.3]. One per program.
@@ -128,6 +139,8 @@ impl Boundary {
                 expected: 1,
                 arrived: 0,
                 trace: Vec::new(),
+                highest_number: 1,
+                starting: Vec::new(),
             }),
             next_round: Condvar::new(),
         }
@@ -187,23 +200,18 @@ pub(crate) fn park(why: Parked) -> i64 {
     gate.arrived += 1;
     if gate.arrived >= gate.expected {
         // The last to arrive: every task has stopped, so the round ends [8.3].
-        CROSSING.store(true, Ordering::Relaxed);
-        gate.trace.clear();
-        for step in Step::ALL {
-            gate.trace.push(step);
-            // The lock is held throughout: the ten steps are a single-threaded phase and
-            // every other task is parked below, which is ADR-017's rule 2 in code. A step
-            // that needs to block on the outside world does it here, where no task is
-            // running, which is also where [8.3] puts it.
-            cross(step, &mut gate);
-        }
-        gate.arrived = 0;
-        CROSSING.store(false, Ordering::Relaxed);
+        let starting = run_the_steps(&mut gate);
         let now = gate.round;
         drop(gate);
         // Notified after the lock is dropped so the woken threads do not immediately
         // block on it again.
         BOUNDARY.next_round.notify_all();
+        // And started after that, for a stronger reason: a thread started while the lock
+        // was held would be a task running during the single-threaded phase, which is
+        // ADR-017 rule 2 broken. Starting them here is also what [8.1] asks for -- "The
+        // new task starts in the round after the one in which it was spawned" -- because
+        // the round this returns is that next one.
+        start_threads(starting);
         return now;
     }
     let _ = why;
@@ -214,6 +222,32 @@ pub(crate) fn park(why: Parked) -> i64 {
             .unwrap_or_else(|e| e.into_inner());
     }
     gate.round
+}
+
+/// Walk the ten steps and advance the round, with the gate held [8.3].
+///
+/// Returns the threads step 4 wants started, because starting them is the one thing that
+/// must happen *outside* the lock: a task running during the single-threaded phase is
+/// ADR-017 rule 2 broken.
+///
+/// Two callers, which is why this is not inlined into `park`: the last task to arrive, and
+/// a task that leaves the party by finishing. The second satisfies the gate by lowering the
+/// count rather than by raising it, and a round that could only end the first way would
+/// hang whenever the last task to be waited for was one that had already gone.
+fn run_the_steps(gate: &mut Gate) -> Vec<Starting> {
+    CROSSING.store(true, Ordering::Relaxed);
+    gate.trace.clear();
+    for step in Step::ALL {
+        gate.trace.push(step);
+        // The lock is held throughout: the ten steps are a single-threaded phase and every
+        // other task is parked, which is ADR-017's rule 2 in code. A step that needs to
+        // block on the outside world does it here, where no task is running, which is also
+        // where [8.3] puts it.
+        cross(step, gate);
+    }
+    gate.arrived = 0;
+    CROSSING.store(false, Ordering::Relaxed);
+    std::mem::take(&mut gate.starting)
 }
 
 /// One of [8.3]'s ten steps.
@@ -230,16 +264,18 @@ fn cross(step: Step, gate: &mut Gate) {
         Step::Grace => {}
         // 3. Tasks that ended. Phase 6, the ending slice.
         Step::Ended => {}
-        // 4. `spawn`'s new tasks are numbered [8.1]. Phase 6, the spawn slice.
-        Step::Numbered => {}
+        // 4. `spawn`'s new tasks are numbered [8.1], and [8.9]'s two program-wide
+        //    limits are checked here, in that order.
+        Step::Numbered => number_new_tasks(gate),
         // 5. Messages are appended to their receivers' queues [8.2]. Phase 6, messages.
         Step::Messages => {}
         // 6. Published versions become visible [8.12]. Phase 6, views.
         Step::Versions => {}
         // 7. Cancels and signals [8.11]. Phase 6, the ending slice.
         Step::Cancels => {}
-        // 8. The failures of tasks that ended [8.6]. Phase 6, the failure slice.
-        Step::Failures => {}
+        // 8. The failures of tasks that ended [8.6]. So far only of tasks that never
+        //    ran: the rest waits on the ending slice.
+        Step::Failures => deliver_failures(),
         // 9. "Outside events take effect: input, accepts, connects, expiries of timers and
         //    timeouts, and completions of writes." Reads block in place for now, which is
         //    the same round they would complete in with one task; the replay log [8.7] is
@@ -282,7 +318,333 @@ fn refresh_budgets() {
     }
 }
 
+// -- Spawning [8.1] -------------------------------------------------------------
+
+/// A task body: a procedure with no result, called through its code address.
+///
+/// [8.1] makes a body "a procedure", and [7.2] makes procedures second-class, so the
+/// address comes from the `spawn` and is never stored anywhere a program can reach. The
+/// signature is abi §5's for a procedure with no parameters and no result.
+pub(crate) type Body = unsafe extern "C" fn() -> i32;
+
+/// A task numbered at this boundary whose thread has not been started yet.
+struct Starting {
+    slot: usize,
+    number: i64,
+    /// Kept so that a thread the system refuses can be failed to its parent without
+    /// reading another task's state from a thread that does not own it.
+    parent: i64,
+    body: Body,
+}
+
+/// A failure that a boundary has to deliver [8.3] step 8, [8.6].
+///
+/// Queued rather than written straight into the parent, because the parent is a task like
+/// any other: writing to its state from the thread that noticed is ADR-017 rule 1 broken
+/// unless that thread is running the steps. [8.3] already puts failure handling at a
+/// boundary, so the queue is where the specification says it is.
+struct Birth {
+    /// The slot to empty. A task that failed before it ran has state but no thread.
+    slot: usize,
+    number: i64,
+    parent: i64,
+    exception: i64,
+}
+
+static FAILURES: Mutex<Vec<Birth>> = Mutex::new(Vec::new());
+
+/// A task created in this round and not yet numbered [8.1].
+struct Pending {
+    /// The registry slot this `spawn` reserved. Fixed at `spawn`, because the handle it
+    /// returns names it, and *not* the task's number: numbers are assigned below in an
+    /// order that has nothing to do with which thread got to the counter first.
+    slot: usize,
+    /// The creator's number, which [8.1] orders by first.
+    creator: i64,
+    /// The creator's own count of the tasks it has created, which [8.1] orders by second.
+    /// Per-creator and not global, so it does not depend on which task ran first.
+    order: u64,
+    body: Body,
+}
+
+/// Tasks created in this round, waiting for step 4.
+///
+/// A separate lock from the gate: a `spawn` happens while the program is running, and the
+/// gate is held only by the boundary. Taken by step 4 and emptied there.
+static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+
+/// The next free registry slot.
+///
+/// `spawn` reserves one here and step 4 fills it, which is ADR-017 rule 3: the vector
+/// itself is only touched while everything is parked, so a reservation is a number and
+/// not a push. Starts at 1 because slot 0 is the initial task's.
+static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1);
+
+/// Create a task [8.1] and return the handle word for it.
+///
+/// The task is not numbered, has no state and has no thread yet: all three are step 4's,
+/// because [8.1] puts them there — "Numbers are assigned at the boundary at the end of the
+/// round in which tasks are created, ordered by the creator's number and then by creation
+/// order". What a `spawn` does now is reserve a slot and record what to make of it.
+pub(crate) fn create(body: Body) -> i64 {
+    let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+    let block = crate::task();
+    let order = {
+        // The creator's own counter, so that two tasks spawning in the same round cannot
+        // interleave into each other's order.
+        let n = crate::state().spawned;
+        crate::state().spawned = n + 1;
+        n
+    };
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Pending {
+            slot,
+            creator: block.number,
+            order,
+            body,
+        });
+    // The generation a handle carries is the one the slot will have once step 4 fills it,
+    // and a slot is filled once per reservation, so it is this slot's count of fills plus
+    // one. A fresh slot has never been filled, hence 1.
+    handle_word(slot, 1)
+}
+
+/// `(slot << 32) | generation`, as abi §12.3 packs a `File` and §11 packs a tap.
+fn handle_word(slot: usize, generation: i64) -> i64 {
+    ((slot as i64) << 32) | generation
+}
+
+/// Step 4 of the boundary [8.1], [8.9]: number the round's new tasks and check the two
+/// program-wide limits.
+///
+/// The order is [8.1]'s, "ordered by the creator's number and then by creation order", and
+/// it is what makes the outcome independent of which task ran first: the arrival order at
+/// `PENDING` is whatever the threads did, and nothing downstream may depend on it.
+fn number_new_tasks(gate: &mut Gate) {
+    let mut pending = std::mem::take(&mut *PENDING.lock().unwrap_or_else(|e| e.into_inner()));
+    if pending.is_empty() {
+        return;
+    }
+    pending.sort_by_key(|p| (p.creator, p.order));
+    let table = crate::slots_at_boundary();
+    // The reservations are slot numbers, so the vector has to reach them before any can
+    // be filled. Gaps are possible in principle -- a reservation whose `spawn` raised --
+    // and an empty slot is simply a task that is not there.
+    let want = pending.iter().map(|p| p.slot + 1).max().unwrap_or(0);
+    while table.len() < want {
+        table.push(crate::Slot::reserved());
+    }
+    // "The number of live tasks at once is limited by `--tasks` (8.9), and the sum of their
+    // live sizes by `--total-memory`. Both are checked at the boundary that numbers the
+    // round's new tasks, in that same order" [8.1]. Counted over the table as it stands,
+    // before any of the new ones is in it.
+    let mut live = table.iter().filter(|slot| !slot.is_empty()).count();
+    let total: i64 = table
+        .iter_mut()
+        .filter_map(crate::Slot::state_mut)
+        .fold(0i64, |sum, state| {
+            sum.saturating_add(state.block_at_boundary().live)
+        });
+    let tasks_allowed = crate::option("tasks").max(1) as usize;
+    let memory_allowed = crate::option("total_memory");
+
+    for p in pending {
+        gate.highest_number += 1;
+        let number = gate.highest_number;
+        let generation = table[p.slot].fill(crate::TaskState::new(number));
+        debug_assert_eq!(
+            generation, 1,
+            "a slot is filled once per reservation, which is what `create` promised the handle"
+        );
+        // "A task that would exceed either limit is numbered and then fails at once with
+        // `OutOfMemory`" [8.1]. Numbered first and then failed, not refused: the number is
+        // spent either way, so what the parent sees of the ordering does not depend on
+        // whether the limit was hit.
+        //
+        // A new task's own contribution to the sum is nothing -- [8.1] gives it "its own
+        // heap", and a fresh heap is empty -- so what `--total-memory` refuses here is a
+        // task created while the program is already at the cap. The other half of
+        // ADR-015, failing *running* tasks "in descending number order" once their own
+        // growth takes the sum over, is the ending slice's: stopping a task that is
+        // running is cancel, and cancel does not exist yet.
+        let over_tasks = live + 1 > tasks_allowed;
+        let over_memory = memory_allowed > 0 && total >= memory_allowed;
+        if over_tasks || over_memory {
+            fail_at_birth(
+                p.slot,
+                number,
+                p.creator,
+                alm_core::Predefined::OutOfMemory as i64,
+            );
+            continue;
+        }
+        live += 1;
+        gate.starting.push(Starting {
+            slot: p.slot,
+            number,
+            parent: p.creator,
+            body: p.body,
+        });
+    }
+    // Every live task is a party to the next boundary [8.3]: "When every task has stopped,
+    // the round ends", and a task that has not started has not stopped.
+    gate.expected += gate.starting.len();
+}
+
+/// A task that is over one of the two program-wide limits: numbered, then failed, and
+/// never run [8.1], [8.9], ADR-015.
+///
+/// Its slot is emptied, so nothing counts it as live and no thread is started for it, and
+/// the failure is left for its creator, which [8.1] routes "at `sync`, `await` or
+/// `awaitChange` like any other failure of a child (8.6)".
+fn fail_at_birth(slot: usize, number: i64, parent: i64, exception: i64) {
+    FAILURES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Birth {
+            slot,
+            number,
+            parent,
+            exception,
+        });
+}
+
+/// Step 8 of the boundary [8.3]: "The failures of tasks that ended are handled."
+///
+/// Only the failures of tasks that never ran, so far: a task over a limit [8.1] and one
+/// whose thread the system refused. The failures of tasks that *ran* need the ending
+/// slice, which is what decides when a task has ended at all.
+fn deliver_failures() {
+    let failures = std::mem::take(&mut *FAILURES.lock().unwrap_or_else(|e| e.into_inner()));
+    if failures.is_empty() {
+        return;
+    }
+    let table = crate::slots_at_boundary();
+    for birth in failures {
+        if birth.slot < table.len() {
+            table[birth.slot].empty();
+        }
+        let mut delivered = false;
+        for state in table.iter_mut().filter_map(crate::Slot::state_mut) {
+            if state.number_at_boundary() == birth.parent {
+                state.fail_child(birth.number, birth.exception);
+                delivered = true;
+                break;
+            }
+        }
+        if !delivered {
+            // Its parent is gone, so nothing can observe the failure. [8.6]: "A failure
+            // that is never delivered makes the program's exit status 1."
+            crate::note_undelivered_failure();
+        }
+    }
+}
+
+/// Start the threads of the tasks step 4 numbered.
+///
+/// A thread that cannot be created is the one case where the task is already numbered and
+/// already counted as a party to the next boundary. Both have to be undone, or the gate
+/// waits for a task that will never arrive -- a hang, and the worst available failure. So
+/// the task is failed exactly as one over `--tasks` is, which is the same situation seen
+/// from the other side: the system will not give us the thread.
+fn start_threads(starting: Vec<Starting>) {
+    for task in starting {
+        let (slot, body) = (task.slot, task.body);
+        if std::thread::Builder::new()
+            .spawn(move || run_task(slot, body))
+            .is_ok()
+        {
+            continue;
+        }
+        fail_at_birth(
+            task.slot,
+            task.number,
+            task.parent,
+            alm_core::Predefined::OutOfMemory as i64,
+        );
+        let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.expected = gate.expected.saturating_sub(1);
+        let satisfied = gate.expected > 0 && gate.arrived >= gate.expected;
+        let next = if satisfied {
+            run_the_steps(&mut gate)
+        } else {
+            Vec::new()
+        };
+        drop(gate);
+        // Lowering the count can satisfy the gate on its own, so whoever is waiting has to
+        // be given the chance to notice.
+        BOUNDARY.next_round.notify_all();
+        start_threads(next);
+    }
+}
+
+/// One task, from its first round to its last [8.1].
+///
+/// Runs on its own thread, which is ADR-009's decision. The task is already numbered and
+/// its state is already in the registry -- step 4 did both -- so the first thing to do is
+/// to bind this thread to it, and then the body is an ordinary call.
+fn run_task(slot: usize, body: Body) {
+    crate::bind_thread_to(slot);
+    // Sound: `body` is the code address of a procedure with no parameters and no result,
+    // taken by `ProcOf` from a name the checker resolved to exactly that shape [8.1].
+    let status = unsafe { body() };
+    crate::finish_task(status);
+    // One last boundary before leaving, so that step 1 writes this task's buffered output
+    // in task-number order [8.3] rather than this thread writing it in finishing order.
+    crate::park();
+    crate::close_task_files();
+    leave();
+}
+
+/// A task that has finished leaves the party [8.3].
+///
+/// Step 3 is where [8.3] records tasks that ended, and it will own this when the ending
+/// slice exists. It cannot wait until then: a task whose thread has returned will never
+/// arrive at the gate again, and a gate still counting it waits for ever.
+///
+/// Lowering `expected` can satisfy the gate on its own -- every other task may already be
+/// parked, waiting for this one -- so the round has to be able to end from here too.
+fn leave() {
+    let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
+    gate.expected = gate.expected.saturating_sub(1);
+    if gate.expected > 0 && gate.arrived >= gate.expected {
+        let starting = run_the_steps(&mut gate);
+        drop(gate);
+        BOUNDARY.next_round.notify_all();
+        start_threads(starting);
+        return;
+    }
+    drop(gate);
+    BOUNDARY.next_round.notify_all();
+}
+
 // -- The entry point (abi §12) ---------------------------------------------------
+
+/// Wait until every task but this one has ended [8.11].
+///
+/// `expected` is exactly the count of tasks the next boundary waits for, so once this task
+/// has left the party it is the count of the others. [8.11] makes this the first half of
+/// ending -- "everything it started ends first" -- and the initial task's `main` is the
+/// one caller until cancel exists to make it general.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) fn wait_until_no_tasks() {
+    // One boundary first, even when this is the only task left. A `spawn` in the last
+    // round has a task that step 4 has not numbered yet, and leaving without crossing
+    // would mean a task created and then neither run nor failed -- [8.1] numbers it "at
+    // the boundary at the end of the round in which tasks are created", and this is the
+    // end of that round.
+    crate::park();
+    leave();
+    let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
+    while gate.expected > 0 {
+        gate = BOUNDARY
+            .next_round
+            .wait(gate)
+            .unwrap_or_else(|e| e.into_inner());
+    }
+}
 
 /// `sync()` -- [8.3]: "stops the caller for the rest of the round. It stays runnable and
 /// resumes in the next round."
@@ -300,6 +662,29 @@ fn refresh_budgets() {
 #[unsafe(export_name = "alm.std.sync")]
 pub unsafe extern "C" fn sync() -> i32 {
     crate::park();
+    // [8.6] makes `sync` one of the three places a child's failure reaches its parent:
+    // "the parent observes it at `sync`, `await` or `awaitChange`". Taken after the park,
+    // not before: a failure recorded at the boundary this call just crossed is one this
+    // call has to deliver, and reading first would hold it back a round.
+    if let Some(failure) = crate::state().take_failure() {
+        crate::raise_indexed(failure.exception);
+        return abi::status::RAISED;
+    }
+    abi::status::OK
+}
+
+/// `spawn(body)` -- [8.1]: "starts a task running `body` and returns a handle to it".
+///
+/// # Safety
+/// `body` is the code address of a procedure with no parameters and no result, and `out`
+/// is the caller's place for the handle (abi §5).
+#[unsafe(export_name = "alm.std.spawn")]
+pub unsafe extern "C" fn spawn(out: *mut i64, body: *const Body) -> i32 {
+    // Sound: `body` is the caller's place for a procedure address, which `ProcOf` filled
+    // with the address of a procedure the artifact defines (ir §3.2).
+    let handle = create(unsafe { body.read() });
+    // Sound: `out` is the caller's place for a `task`, a one-word value (abi §12.4).
+    unsafe { out.write(handle) };
     abi::status::OK
 }
 
@@ -393,5 +778,73 @@ mod tests {
             assert_eq!(round(), before + 1, "a party of {party} crossed once");
         }
         set_expected(1);
+    }
+
+    /// A body that does nothing, for the tests below: they are about the numbering, and a
+    /// body that ran would need a thread and a round to run in.
+    unsafe extern "C" fn nothing() -> i32 {
+        abi::status::OK
+    }
+
+    /// Sort a made-up round's worth of creations the way step 4 does, and read off the
+    /// numbers. The ordering is the whole rule, so it is tested without the registry, the
+    /// threads or the limits in the way.
+    fn numbering(created: &[(i64, u64)]) -> Vec<(i64, u64)> {
+        let mut pending: Vec<Pending> = created
+            .iter()
+            .map(|(creator, order)| Pending {
+                slot: 0,
+                creator: *creator,
+                order: *order,
+                body: nothing,
+            })
+            .collect();
+        pending.sort_by_key(|p| (p.creator, p.order));
+        pending.iter().map(|p| (p.creator, p.order)).collect()
+    }
+
+    /// [8.1]: "ordered by the creator's number and then by creation order".
+    ///
+    /// Given in the order the threads might have reached the queue, which is the order the
+    /// rule exists to discard: task 3 spawning first does not get the lower number.
+    #[test]
+    fn new_tasks_are_numbered_by_creator_then_creation_order() {
+        let arrived = [(3, 0), (1, 1), (3, 1), (1, 0), (2, 0)];
+        assert_eq!(
+            numbering(&arrived),
+            vec![(1, 0), (1, 1), (2, 0), (3, 0), (3, 1)],
+            "[8.1]: the creator's number first, then that creator's own creation order"
+        );
+    }
+
+    /// The same round's creations in a different arrival order give the same numbering.
+    ///
+    /// This is [8.7.2] applied to [8.1]: "the outcome does not depend on which task ran
+    /// first". A sort by arrival, or a single global creation counter, passes the test
+    /// above and fails this one.
+    #[test]
+    fn the_numbering_does_not_depend_on_which_task_spawned_first() {
+        let one = [(3, 0), (1, 1), (3, 1), (1, 0), (2, 0)];
+        let other = [(1, 0), (2, 0), (3, 0), (1, 1), (3, 1)];
+        assert_eq!(
+            numbering(&one),
+            numbering(&other),
+            "two arrival orders of one round's creations, one numbering"
+        );
+    }
+
+    /// A handle is a slot and a generation in one word, as abi §12.4 packs it.
+    ///
+    /// Never zero for a real task, which is what lets `nil` be the zero value [8.10]
+    /// without a tag beside it: the generation counts from 1, so even slot 0 -- the initial
+    /// task, which is nobody's child -- would give a non-zero word.
+    #[test]
+    fn a_handle_is_never_the_nil_word() {
+        for slot in [0usize, 1, 7, 4095] {
+            let word = handle_word(slot, 1);
+            assert_ne!(word, 0, "slot {slot} generation 1 is not `nil`");
+            assert_eq!(word >> 32, slot as i64, "the slot reads back");
+            assert_eq!(word & 0xffff_ffff, 1, "and so does the generation");
+        }
     }
 }

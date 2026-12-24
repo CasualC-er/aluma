@@ -1,0 +1,36 @@
+proc leaf1()
+begin
+  writeLine("  leaf1");
+end;
+
+proc leaf2()
+begin
+  writeLine("  leaf2");
+end;
+
+proc mid()
+var h: task;
+begin
+  writeLine(" mid");
+  h := spawn(leaf1);
+  h := spawn(leaf2);
+  sync();
+  sync();
+end;
+
+proc other()
+begin
+  writeLine(" other");
+end;
+
+proc start(): int
+var h: task;
+begin
+  writeLine("root");
+  h := spawn(mid);
+  h := spawn(other);
+  sync();
+  sync();
+  sync();
+  return 0;
+end;

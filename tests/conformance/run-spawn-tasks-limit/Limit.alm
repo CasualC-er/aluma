@@ -1,0 +1,16 @@
+proc worker()
+begin
+  writeLine("worker ran");
+end;
+
+proc start(): int
+var h: task;
+begin
+  h := spawn(worker);
+  try
+    sync();
+  catch OutOfMemory do
+    writeLine("refused");
+  end;
+  return 0;
+end;

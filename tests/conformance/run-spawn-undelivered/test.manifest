@@ -1,0 +1,15 @@
+# name: a child's failure that nothing observes makes the exit status 1
+# source: documentation/language_reference.md:8.6
+mode = run
+main = Undel.alm
+# The same refusal as `run-spawn-tasks-limit`, with no `sync` to observe it. [8.6]: "A
+# failure that is never delivered makes the program's exit status 1." Nothing is printed --
+# the task never ran -- so the status is the whole observation, which is the point: a
+# program cannot lose a child's failure by not looking.
+#
+# It also pins the last boundary. `start` spawns and returns without ever crossing one, so
+# the task it created is still waiting to be numbered; a runtime that let the initial task
+# leave without a final boundary would have created a task that was neither run nor failed,
+# and this would exit 0.
+options = --tasks 1
+exit = 1

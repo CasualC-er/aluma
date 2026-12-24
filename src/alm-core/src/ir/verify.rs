@@ -1256,6 +1256,12 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         // the `callp` that consumes this is where that is charged, exactly as for a
         // `call`. Naming one costs nothing because nothing happens.
         Instr::ProcOf { .. } => None,
+        // A library procedure whose own row [8.4] prices the call rather than the entry.
+        // The name is the instruction here, because abi §12 gives `spawn` the same shape
+        // as any other call and there is nothing else to tell them apart.
+        Instr::Call { module, name, .. } if module == crate::library::MODULE && name == "spawn" => {
+            Some(steps::Event::Spawn)
+        }
 
         // Priced at run time.
         Instr::Dec { op, .. } => Some(match op {
@@ -1360,16 +1366,18 @@ const fn placement(e: steps::Event) -> Placement {
         | steps::Event::Condition
         | steps::Event::ProcedureEntry
         | steps::Event::FrameUnwind => Placement::ByProgramShape,
-        // `spawn`, `publish` and the one-step task operations are realized by the
-        // instructions §3.9 reserves, and none of them exists. Calling these
-        // "by instruction" was worse than wrong: `charged_event` maps `Call` and `CallP`
-        // to `None`, so the placement check could never be satisfied and the first
-        // correctly lowered `spawn` of Phase 6 would have been rejected as a charge
-        // nobody pays for. Phase 6 moves each of these to `ByInstruction` as it adds the
-        // instruction that carries it.
-        steps::Event::Spawn | steps::Event::Publish | steps::Event::TaskOperation => {
-            Placement::Reserved
-        }
+        // `spawn` is realized by the call to the library procedure of that name, not by
+        // an opcode of its own: [9] makes it a library procedure and abi §12 gives every
+        // one of those the ordinary calling convention, so there is nothing for a second
+        // instruction to do. `charged_event` recognises the call by name, which is what
+        // makes this checkable.
+        steps::Event::Spawn => Placement::ByInstruction,
+        // `publish` and the one-step task operations are realized by instructions §3.9
+        // still reserves. Calling these "by instruction" would be worse than wrong:
+        // `charged_event` maps their instruction to `None`, so the placement check could
+        // never be satisfied and the first correct lowering would be rejected as a charge
+        // nobody pays for. Each moves across as its instruction arrives.
+        steps::Event::Publish | steps::Event::TaskOperation => Placement::Reserved,
     }
 }
 
@@ -2006,16 +2014,15 @@ mod tests {
 
     #[test]
     fn a_charge_for_a_reserved_row_is_rejected() {
-        // `spawn`, `publish` and the one-step task operations have no instruction yet
-        // (§3.9), so no artifact can contain their charges. This was the opposite of a
-        // rejection and still wrong: the three were marked "placed by its instruction",
-        // and since `charged_event` maps `Call` to `None` the placement check could never
-        // be satisfied — the first correctly lowered `spawn` would have been rejected.
-        for event in [
-            steps::Event::Spawn,
-            steps::Event::Publish,
-            steps::Event::TaskOperation,
-        ] {
+        // `publish` and the one-step task operations have no instruction yet (§3.9), so no
+        // artifact can contain their charges. This was once the opposite of a rejection and
+        // still wrong: they were marked "placed by its instruction", and since
+        // `charged_event` maps `Call` to `None` the placement check could never be
+        // satisfied — the first correct lowering would have been rejected.
+        //
+        // `spawn` has left this list. It is a library procedure, so the call to it *is* the
+        // instruction that realizes the row, and `charged_event` recognises it by name.
+        for event in [steps::Event::Publish, steps::Event::TaskOperation] {
             let mut p = sum();
             body(&mut p, 2).insert(0, Instr::Charge { steps: 1, event });
             rejects(&p, "reserved for a later phase");
