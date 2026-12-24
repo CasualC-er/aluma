@@ -113,6 +113,9 @@ mod op {
     // need opcodes because they carry the message type, which a call cannot.
     pub const SEND: u8 = 0x60;
     pub const RECEIVE: u8 = 0x61;
+    /// A `spawn` with arguments. One without them is a `CALL` and stays one: this opcode
+    /// is for the per-argument descriptors and the body thunk (ir §3.9).
+    pub const SPAWN: u8 = 0x62;
 }
 
 /// Constant-pool tags, in the order of `ir.md` §2.3.
@@ -629,16 +632,44 @@ impl Writer {
                 self.place(*place);
                 self.site(*site);
             }
+            Instr::Spawn {
+                dst,
+                module,
+                name,
+                inbox,
+                args,
+                site,
+            } => {
+                self.byte(op::SPAWN);
+                self.place(*dst);
+                self.str(module);
+                self.str(name);
+                self.bool(*inbox);
+                self.uint(args.len() as u64);
+                for a in args {
+                    self.place(a.word);
+                    match a.ty {
+                        Some(ty) => {
+                            self.bool(true);
+                            self.type_id(ty);
+                        }
+                        None => self.bool(false),
+                    }
+                }
+                self.site(*site);
+            }
             Instr::Send {
                 target,
                 message,
                 ty,
+                reply,
                 site,
             } => {
                 self.byte(op::SEND);
                 self.place(*target);
                 self.place(*message);
                 self.type_id(*ty);
+                self.bool(*reply);
                 self.site(*site);
             }
             Instr::Receive {
@@ -646,6 +677,7 @@ impl Writer {
                 inbox,
                 into,
                 ty,
+                wait,
                 site,
             } => {
                 self.byte(op::RECEIVE);
@@ -653,6 +685,7 @@ impl Writer {
                 self.place(*inbox);
                 self.place(*into);
                 self.type_id(*ty);
+                self.bool(*wait);
                 self.site(*site);
             }
             Instr::Int {
@@ -1408,10 +1441,36 @@ impl Reader<'_> {
                 place: self.place()?,
                 site: self.site()?,
             },
+            op::SPAWN => {
+                let dst = self.place()?;
+                let module = self.str("a module name")?;
+                let name = self.str("a procedure name")?;
+                let inbox = self.bool("the inbox flag")?;
+                let n = self.len("a spawn argument list")?;
+                let mut args = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let word = self.place()?;
+                    let ty = if self.bool("a copied-argument flag")? {
+                        Some(self.type_id("a spawn argument type")?)
+                    } else {
+                        None
+                    };
+                    args.push(crate::ir::SpawnArg { word, ty });
+                }
+                Instr::Spawn {
+                    dst,
+                    module,
+                    name,
+                    inbox,
+                    args,
+                    site: self.site()?,
+                }
+            }
             op::SEND => Instr::Send {
                 target: self.place()?,
                 message: self.place()?,
                 ty: self.type_id("a message type")?,
+                reply: self.bool("the answer flag")?,
                 site: self.site()?,
             },
             op::RECEIVE => Instr::Receive {
@@ -1419,6 +1478,7 @@ impl Reader<'_> {
                 inbox: self.place()?,
                 into: self.place()?,
                 ty: self.type_id("a message type")?,
+                wait: self.bool("the await flag")?,
                 site: self.site()?,
             },
             op::INT => {

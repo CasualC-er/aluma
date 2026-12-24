@@ -30,7 +30,6 @@ types
   12 inbox 11
   13 ref 11
   14 task
-  15 proc()
 constants
   0 int 0
   1 int 1
@@ -188,26 +187,24 @@ module Deep
   proc Deep::start params=0 result=2 places=10 defers=0
     slot 0 : 14
     slot 1 : 13 owns
-    slot 2 : 15
-    slot 3 : 2
-    slot 4 : 14
-    slot 5 : 13 owns
-    slot 6 : 6 owns
+    slot 2 : 14
+    slot 3 : 13 owns
+    slot 4 : 6 owns
+    slot 5 : 2
+    slot 6 : 4 owns
     slot 7 : 2
     slot 8 : 4 owns
     slot 9 : 2
     slot 10 : 4 owns
     slot 11 : 2
-    slot 12 : 4 owns
+    slot 12 : 2
     slot 13 : 2
     slot 14 : 2
     slot 15 : 2
     slot 16 : 2
-    slot 17 : 2
+    slot 17 : 7
     slot 18 : 2
     slot 19 : 7
-    slot 20 : 2
-    slot 21 : 7
     site 0 "spawn(worker)"
     site 1 "new(Msg)"
     site 2 "m := new(Msg)"
@@ -233,89 +230,87 @@ module Deep
     L0:
       charge 1 entry
       charge 1 stmt
-      procof s2 Deep::worker
-      load s3 k1
       charge 1 spawn
-      s4 = call std::spawn(s2, s3) @0
-      copy s0 s4
+      s2 = spawn Deep::worker inbox () @0
+      copy s0 s2
       charge 1 stmt
       charge 2 copy
-      new s5 11 @1
+      new s3 11 @1
       chargedyn release s1
       release s1 @1
-      move s1 s5
-      chargedyn release s5
-      release s5 @2
+      move s1 s3
+      chargedyn release s3
+      release s3 @2
       charge 1 stmt
       p0 = field s1 0 ref @3
       charge 2 copy
-      newtext s6 k11 @4
+      newtext s4 k11 @4
       chargedyn release p0
       release p0 @4
-      move p0 s6
-      chargedyn release s6
-      release s6 @5
+      move p0 s4
+      chargedyn release s4
+      release s4 @5
       charge 1 stmt
       p1 = field s1 2 ref @6
-      load s7 k12
-      copy p1 s7
+      load s5 k12
+      copy p1 s5
       charge 1 stmt
       p2 = field s1 1 ref @8
-      load s9 k13
-      s8 = call Deep::leaf(s9) @9
+      load s7 k13
+      s6 = call Deep::leaf(s7) @9
       chargedyn release p2
       release p2 @9
-      move p2 s8
-      chargedyn release s8
-      release s8 @10
+      move p2 s6
+      chargedyn release s6
+      release s6 @10
       charge 1 stmt
       p3 = field s1 1 ref @11
       p4 = field p3 1 ref @11
-      load s11 k1
-      s10 = call Deep::leaf(s11) @12
+      load s9 k1
+      s8 = call Deep::leaf(s9) @12
       chargedyn release p4
       release p4 @12
-      move p4 s10
-      chargedyn release s10
-      release s10 @13
+      move p4 s8
+      chargedyn release s8
+      release s8 @13
       charge 1 stmt
       p5 = field s1 1 ref @14
       p6 = field p5 2 ref @14
-      load s13 k12
-      s12 = call Deep::leaf(s13) @15
+      load s11 k12
+      s10 = call Deep::leaf(s11) @15
       chargedyn release p6
       release p6 @15
-      move p6 s12
-      chargedyn release s12
-      release s12 @16
+      move p6 s10
+      chargedyn release s10
+      release s10 @16
       charge 1 stmt
       send s0, s1 : t13 @17
       charge 1 stmt
       p7 = field s1 1 ref @18
       p8 = field p7 0 ref @18
-      load s14 k14
-      copy p8 s14
+      load s12 k14
+      copy p8 s12
       charge 1 stmt
       p9 = field s1 2 ref @6
+      load s13 k0
+      copy p9 s13
+      charge 1 stmt
+      call std::sync() @21
+      charge 1 stmt
+      call std::sync() @21
+      charge 1 stmt
       load s15 k0
-      copy p9 s15
-      charge 1 stmt
-      call std::sync() @21
-      charge 1 stmt
-      call std::sync() @21
-      charge 1 stmt
-      load s17 k0
-      copy s16 s17
-      load s18 k0
-      le s19 s18 s16
-      brif s19 L1 L2
+      copy s14 s15
+      load s16 k0
+      le s17 s16 s14
+      brif s17 L1 L2
     L1:
-      load s20 k15
-      le s21 s16 s20
-      brif s21 L3 L2
+      load s18 k15
+      le s19 s14 s18
+      brif s19 L3 L2
     L2:
       raise ::Overflow @20
     L3:
-      ret s16
+      ret s14
     L4:
       ret

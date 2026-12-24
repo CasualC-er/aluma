@@ -1,0 +1,42 @@
+type Result is record
+  value: int;
+end;
+
+type Job is record
+  back: reply of Result;
+end;
+
+proc twice(queue: inbox of Job)
+var job: ref Job;
+var out: ref Result;
+begin
+  if await(queue, job) then
+    out := new(Result);
+    out.value := 1;
+    answer(job.back, out);
+    sync();
+    out := new(Result);
+    out.value := 2;
+    try
+      answer(job.back, out);
+      writeLine("the second answer went through");
+    catch DeadTask do
+      writeLine("the reply had one answer");
+    end;
+  end;
+end;
+
+proc start(queue: inbox of Result): int
+var worker: task of Job;
+var job: ref Job;
+var result: ref Result;
+begin
+  worker := spawn(twice);
+  job := new(Job);
+  job.back := replyTo(queue);
+  send(worker, job);
+  if await(queue, result) then
+    writeLine(intStr(result.value));
+  end;
+  return 0;
+end;

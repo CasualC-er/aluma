@@ -26,7 +26,6 @@ types
   8 named Mem::Block 0
   9 ref 8
   10 task
-  11 proc()
 constants
   0 int 0
   1 int 1
@@ -62,17 +61,15 @@ module Mem
     slot 1 : 10
     slot 2 : 9 owns
     slot 3 : 1
-    slot 4 : 11
-    slot 5 : 1
-    slot 6 : 10
-    slot 7 : 7
-    slot 8 : 3 owns
+    slot 4 : 10
+    slot 5 : 7
+    slot 6 : 3 owns
+    slot 7 : 1
+    slot 8 : 1
     slot 9 : 1
-    slot 10 : 1
+    slot 10 : 4
     slot 11 : 1
     slot 12 : 4
-    slot 13 : 1
-    slot 14 : 4
     region 0
       catch ::OutOfMemory -> L2
     site 0 "new(Block)"
@@ -99,11 +96,9 @@ module Mem
       load s3 k1
       copy p0 s3
       charge 1 stmt
-      procof s4 Mem::worker
-      load s5 k0
       charge 1 spawn
-      s6 = call std::spawn(s4, s5) @4
-      copy s1 s6
+      s4 = spawn Mem::worker () @4
+      copy s1 s4
       tryenter 0
       charge 1 stmt
       call std::sync() @5
@@ -111,27 +106,27 @@ module Mem
       br L1
     L2:
       charge 1 stmt
-      s7 = call std::stdout() @6
+      s5 = call std::stdout() @6
       charge 5 copy
-      newtext s8 k10 @7
-      call std::writeLine(s7, s8) @6
-      chargedyn release s8
-      release s8 @6
+      newtext s6 k10 @7
+      call std::writeLine(s5, s6) @6
+      chargedyn release s6
+      release s6 @6
       br L1
     L1:
       charge 1 stmt
-      load s10 k0
-      copy s9 s10
-      load s11 k0
-      le s12 s11 s9
-      brif s12 L3 L4
+      load s8 k0
+      copy s7 s8
+      load s9 k0
+      le s10 s9 s7
+      brif s10 L3 L4
     L3:
-      load s13 k11
-      le s14 s9 s13
-      brif s14 L5 L4
+      load s11 k11
+      le s12 s7 s11
+      brif s12 L5 L4
     L4:
       raise ::Overflow @8
     L5:
-      ret s9
+      ret s7
     L6:
       ret

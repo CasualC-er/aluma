@@ -274,6 +274,7 @@ the amendment exists to preserve.
 | Symbol | Signature | Purpose |
 |---|---|---|
 | `alm_task` | `() -> ptr` | the current task block |
+| `alm_inbox` | `() -> i64` | this task's own inbox word (§12.4); only `alm_start` calls it |
 | `alm_enter` | `(ptr frame) -> i32` | push a frame; `StackOverflow` past `--depth` |
 | `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
 | `alm_charge` | `(i64 steps) -> i32` | subtract and test; a **status** [8.4] |
@@ -660,34 +661,77 @@ here, where one copy of it can exist.
 
 ### 12.4 Tasks [8.1]
 
-`spawn` and `sync` are library procedures like any other in this section: `alm.std.spawn`
-takes the body's address and answers a handle through `%out`, `alm.std.sync` takes nothing
-and answers nothing. Neither is an entry point of §7. That is not a small distinction —
+`sync` is a library procedure like any other in this section: `alm.std.sync` takes nothing
+and answers nothing, and it is not an entry point of §7. That is not a small distinction —
 `alm_yield` used to be one, and the reason it is gone is exactly this: a second way to park
 would mean generated code had to know which name belonged to which act, and §12's whole
 purpose is that it does not.
 
-A **task body** is "a procedure" [8.1], and procedures are second-class [7.2], so the body
-reaches `spawn` the way any procedure argument does — `ProcOf` puts its address in a slot,
-and the call passes a pointer to that slot. The runtime reads the address out of it. There
-is no new convention and no new instruction; the `spawn` row of [8.4] is charged against
-the call itself, which `almc0` recognises by name and the verifier checks there.
+**`spawn` is the exception**, and the only call in this section whose parameters are not all
+pointers:
 
-A body is called through one of **two** signatures, and `spawn` takes a flag saying
-which: `(ptr %out)` for a body with no parameters, and `(ptr %out, ptr inbox)` for one whose
-first parameter is an `inbox of R` [8.1]. `%out` is null either way — "a task finishes, it
-does not return a value to its parent" — and the inbox is the runtime's to supply, because
-an inbox "can be used only by the task that owns it" [8.2], so the one value that could be
-passed is the one the caller must not have. The flag is the compiler's because the body is
-a *name*: its declaration is known at the call and nothing at run time could discover it.
-Calling one shape through the other is not something the C ABI forgives in the direction
-that matters — too many arguments are ignored, too few leave the callee reading a register
-nothing wrote.
+```
+alm.std.spawn(ptr %out, ptr thunk, i64 inbox, i64 argc, ptr args) -> i32
+```
 
-`send` and `receive` take the descriptor of the message type as a trailing argument, which
-is why their parameter counts in `library::IN_RUNTIME` are one more than the source writes.
-`receive` also takes the place it assigns to, and releases what it held [7.6] before
-writing: see ir §3.9 for why that release is the runtime's and not the caller's.
+`%out` is the caller's place for the handle. `inbox` is 1 when the body's first parameter is
+an `inbox of R`, which the runtime binds itself [8.1]. `args` points at `argc` entries of
+
+```
+{ i64 word, ptr ty }
+```
+
+one per parameter in declaration order: `word` is the argument's value, and `ty` is the
+descriptor (§13) of a `ref R` argument whose graph is copied, or null for a word passed
+through. When `inbox` is 1 the first entry is **not read** — the runtime fills word 0 with
+the task's own handle at step 4, which is the first moment that handle exists.
+
+Because the flag and the count are immediates, this call cannot be declared the way §5
+declares an Alúma procedure's. It is realized by an instruction (ir §3.9) and `almbe`
+declares its callee by hand. An `i64` and a `ptr` travel in the same register under System
+V, so a declaration that called them pointers would assemble, link, and pass the wrong
+value.
+
+A **task body** is "a procedure" [8.1], and procedures are second-class [7.2]. It is not
+called directly: the runtime cannot assemble a call whose width it learns at run time, so
+`almbe` writes one **thunk** per body,
+
+```
+alm.task.<mangled body name>(ptr %out, ptr words) -> i32
+```
+
+which loads a pointer to each word of the block and calls the body with them. That is what
+`spawn` is given, and it is what `run_task` calls. §5 hands a callee a pointer to the
+caller's *place* for each parameter, and the word block **is** that place: it is the
+runtime's, it outlives the call, and a body that assigns to a parameter assigns into it.
+
+One thunk per body, named from the body, so two `spawn`s of one body share it and the
+output stays a function of the IR (ADR-008).
+
+Every place is one word (§3) but not every one is *typed* as a word — a reference loads as
+`ptr`, a `byte` as `i8` — so a narrow argument is zero-extended into its entry rather than
+stored at its own width. The body reads eight bytes back at its own type, and on a
+little-endian target a zero-extended word reads correctly as `i8`, `i32` or `i1`.
+
+`send`, `answer`, `receive` and `await` take the descriptor of the message type as a
+trailing argument, which is why their parameter counts in `library::IN_RUNTIME` are one
+more than the source writes. `receive` and `await` also take the place they assign to, and
+release what it held [7.6] before writing: see ir §3.9 for why that release is the
+runtime's and not the caller's. `answer` is `send` through a `reply of R`, and `await` is
+`receive` that waits — each is a second symbol rather than a flag, for the reason `spawn`
+is not: a flag would be an immediate among the pointers.
+
+A **reply** is one word too, `(index << 32) | 1`, naming a cell in a program-wide table.
+Not a per-task one: "every copy refers to the same cell, which counts the answers it has
+left" [8.2], and a copy can be in a task that neither made the reply nor will answer it. The
+generation is always 1 because a cell is never reused — freeing one needs a reason to
+believe no copy survives, which is [8.10]'s holder graph and not anything the table knows.
+
+`self(queue)` and `link(h)` answer the word they are given. An `inbox of R`, a `mailbox of
+R` and a `task of R` are all the same handle word; what differs is what a *program* may do
+with each, which the checker decides and the ABI does not represent. What is left for the
+runtime is the check: `self` asserts that the inbox is this task's, and `link` refuses the
+`nil` word.
 
 A **handle** is one word, `(slot << 32) | generation`, the split §11 gives a tap and §12.3
 gives a `File`, and `nil` is zero. The generation counts from 1, so no live task's handle

@@ -1,0 +1,34 @@
+type Note is record
+  from: int;
+  seq: int;
+end;
+
+proc child(home: mailbox of Note, me: int)
+var n: ref Note;
+begin
+  n := new(Note);
+  n.from := me;
+  n.seq := 1;
+  send(home, n);
+  n := new(Note);
+  n.from := me;
+  n.seq := 2;
+  send(home, n);
+end;
+
+proc start(queue: inbox of Note)
+var a: task;
+var b: task;
+var m: ref Note;
+var k: int;
+begin
+  a := spawn(child, self(queue), 1);
+  b := spawn(child, self(queue), 2);
+  k := 0;
+  while k < 4 do
+    if await(queue, m) then
+      writeLine(concat(concat("from ", intStr(m.from)), concat(" seq ", intStr(m.seq))));
+    end;
+    k := k + 1;
+  end;
+end;

@@ -23,7 +23,6 @@ types
   5 taparray 0
   6 File
   7 task
-  8 proc()
 constants
   0 int 0
   1 int 1
@@ -60,17 +59,15 @@ module Boom
       ret
   proc Boom::start params=0 result=2 places=0 defers=0
     slot 0 : 7
-    slot 1 : 8
-    slot 2 : 2
-    slot 3 : 7
-    slot 4 : 6
-    slot 5 : 1 owns
+    slot 1 : 7
+    slot 2 : 6
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 2
     slot 6 : 2
-    slot 7 : 2
+    slot 7 : 3
     slot 8 : 2
     slot 9 : 3
-    slot 10 : 2
-    slot 11 : 3
     site 0 "spawn(worker)"
     site 1 "sync()"
     site 2 "writeLine(\"parent done\")"
@@ -79,35 +76,33 @@ module Boom
     L0:
       charge 1 entry
       charge 1 stmt
-      procof s1 Boom::worker
-      load s2 k0
       charge 1 spawn
-      s3 = call std::spawn(s1, s2) @0
-      copy s0 s3
+      s1 = spawn Boom::worker () @0
+      copy s0 s1
       charge 1 stmt
       call std::sync() @1
       charge 1 stmt
       call std::sync() @1
       charge 1 stmt
-      s4 = call std::stdout() @2
+      s2 = call std::stdout() @2
       charge 2 copy
-      newtext s5 k10 @3
-      call std::writeLine(s4, s5) @2
-      chargedyn release s5
-      release s5 @2
+      newtext s3 k10 @3
+      call std::writeLine(s2, s3) @2
+      chargedyn release s3
+      release s3 @2
       charge 1 stmt
-      load s7 k0
-      copy s6 s7
-      load s8 k0
-      le s9 s8 s6
-      brif s9 L1 L2
+      load s5 k0
+      copy s4 s5
+      load s6 k0
+      le s7 s6 s4
+      brif s7 L1 L2
     L1:
-      load s10 k11
-      le s11 s6 s10
-      brif s11 L3 L2
+      load s8 k11
+      le s9 s4 s8
+      brif s9 L3 L2
     L2:
       raise ::Overflow @4
     L3:
-      ret s6
+      ret s4
     L4:
       ret

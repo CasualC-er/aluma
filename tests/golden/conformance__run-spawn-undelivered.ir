@@ -23,7 +23,6 @@ types
   5 taparray 0
   6 File
   7 task
-  8 proc()
 constants
   0 int 0
   1 int 1
@@ -55,38 +54,34 @@ module Undel
       ret
   proc Undel::start params=0 result=2 places=0 defers=0
     slot 0 : 7
-    slot 1 : 8
+    slot 1 : 7
     slot 2 : 2
-    slot 3 : 7
+    slot 3 : 2
     slot 4 : 2
-    slot 5 : 2
+    slot 5 : 3
     slot 6 : 2
     slot 7 : 3
-    slot 8 : 2
-    slot 9 : 3
     site 0 "spawn(worker)"
     site 1 "0"
     L0:
       charge 1 entry
       charge 1 stmt
-      procof s1 Undel::worker
-      load s2 k0
       charge 1 spawn
-      s3 = call std::spawn(s1, s2) @0
-      copy s0 s3
+      s1 = spawn Undel::worker () @0
+      copy s0 s1
       charge 1 stmt
-      load s5 k0
-      copy s4 s5
-      load s6 k0
-      le s7 s6 s4
-      brif s7 L1 L2
+      load s3 k0
+      copy s2 s3
+      load s4 k0
+      le s5 s4 s2
+      brif s5 L1 L2
     L1:
-      load s8 k10
-      le s9 s4 s8
-      brif s9 L3 L2
+      load s6 k10
+      le s7 s2 s6
+      brif s7 L3 L2
     L2:
       raise ::Overflow @1
     L3:
-      ret s4
+      ret s2
     L4:
       ret

@@ -2228,15 +2228,65 @@ impl Body<'_, '_, '_> {
         // type names and neither argument's does, so neither can be an ordinary library
         // call the way `spawn` and `sync` are.
         if name == "send" {
-            return Some(self.send(call));
+            return Some(self.send(call, false));
         }
-        if name == "receive" {
-            return Some(self.receive(call));
+        if name == "answer" {
+            return Some(self.send(call, true));
+        }
+        if name == "replyTo" {
+            return Some(self.reply_to(call, want));
+        }
+        if name == "receive" || name == "await" {
+            return Some(self.receive(call, name == "await"));
+        }
+        // `self(queue)` and `link(h)` [8.2], [8.10]. Ordinary library calls, but not on the
+        // ordinary path: both answer a `mailbox of R` whose `R` comes from the argument's
+        // type, and the library table carries arities rather than types.
+        if name == "self" || name == "link" {
+            return Some(self.own_or_link(call, name, want));
         }
         if !NUMERIC.contains(&name) {
             return None;
         }
         Some(self.numeric(call, name, want))
+    }
+
+    /// `self(queue)` and `link(h)` [8.2], [8.10]: the task's own queue, or a child's.
+    ///
+    /// Both answer the word the argument already holds -- a handle and a generation, as
+    /// abi §12.4 packs one -- so the runtime's work is to check it, and the compiler's is
+    /// to give the result the `mailbox of R` type the checker worked out. The type comes
+    /// from the context because that is where it is: a mailbox is written at the parameter
+    /// or variable that receives it, never at this call.
+    fn own_or_link(
+        &mut self,
+        call: &Call,
+        name: &str,
+        want: Option<ir::TypeId>,
+    ) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        if call.args.len() != 1 {
+            self.low
+                .gave_up(call.span, &format!("`{name}` with the wrong arity"));
+            return None;
+        }
+        let arg = self.value(&call.args[0], None)?;
+        let Some(ty) = want else {
+            // Nothing takes a mailbox but a parameter or a variable of that type, so a
+            // call whose result has no wanted type is one whose result goes nowhere.
+            self.low.gave_up(
+                call.span,
+                &format!("`{name}` whose result has no type to be stored at"),
+            );
+            return None;
+        };
+        // [8.4] prices `link` at one step and gives `self` no row: `self` renames a value
+        // the task already holds. The charge sits immediately before the call, which is
+        // where ir §3.8 puts one for an event an instruction realizes.
+        if name == "link" {
+            self.charge(steps::Event::TaskOperation);
+        }
+        self.library_call(name, &[arg], ty, site)
     }
 
     /// Is this parameter an `inbox of R`? [8.1] binds such a first parameter itself.
@@ -2250,13 +2300,16 @@ impl Body<'_, '_, '_> {
         )
     }
 
-    /// `send(mb, m)` [8.2].
+    /// `send(mb, m)` and `answer(r, m)` [8.2].
     ///
-    /// No charge is emitted. [8.4] prices a `send` at "the copy price of the objects
-    /// copied", and that count does not exist until the graph has been walked -- the same
+    /// No charge is emitted. [8.4] prices both at "the copy price of the objects copied",
+    /// and that count does not exist until the graph has been walked -- the same
     /// arrangement a release has, where the runtime charges after the walk (ADR-006). The
     /// statement charge the call sits inside is emitted as for any statement.
-    fn send(&mut self, call: &Call) -> Option<ir::Place> {
+    ///
+    /// `answer` is priced identically and not at a step more: [8.4] lists it beside `new`
+    /// and `send` in the copy-price row, and `replyTo` is the one-step operation.
+    fn send(&mut self, call: &Call, reply: bool) -> Option<ir::Place> {
         let site = self.site(call.span);
         let target = self.value(&call.args[0], None)?;
         let message = self.value(&call.args[1], None)?;
@@ -2265,13 +2318,44 @@ impl Body<'_, '_, '_> {
             target,
             message,
             ty,
+            reply,
             site,
         });
         None
     }
 
+    /// `replyTo(queue)` and `replyTo(queue, n)` [8.2]: an address that takes `n` answers.
+    ///
+    /// The one-argument form is the two-argument form with a 1, supplied here: [8.2] makes
+    /// `replyTo(queue)` "a reply ... that takes one answer", so there is one rule and one
+    /// entry point, and the runtime never has to guess which form was written.
+    fn reply_to(&mut self, call: &Call, want: Option<ir::TypeId>) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        let queue = self.value(&call.args[0], None)?;
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        let count = match call.args.get(1) {
+            Some(n) => self.value(n, Some(int))?,
+            None => {
+                let one = self.temp(int);
+                let constant = self.low.constants.intern(ir::Constant::Int(1));
+                self.push(ir::Instr::Load { dst: one, constant });
+                one
+            }
+        };
+        let Some(ty) = want else {
+            self.low.gave_up(
+                call.span,
+                "a `replyTo` whose result has no type to be stored at",
+            );
+            return None;
+        };
+        // [8.4] prices `replyTo` at one step.
+        self.charge(steps::Event::TaskOperation);
+        self.library_call("replyTo", &[queue, count], ty, site)
+    }
+
     /// `receive(inbox, m)` [8.2].
-    fn receive(&mut self, call: &Call) -> Option<ir::Place> {
+    fn receive(&mut self, call: &Call, wait: bool) -> Option<ir::Place> {
         let site = self.site(call.span);
         let inbox = self.value(&call.args[0], None)?;
         let into = self.value(&call.args[1], None)?;
@@ -2283,6 +2367,7 @@ impl Body<'_, '_, '_> {
             inbox,
             into,
             ty,
+            wait,
             site,
         });
         Some(out)
@@ -2305,7 +2390,10 @@ impl Body<'_, '_, '_> {
         };
         let under = self.low.types.underlying(id);
         let r = match self.low.types.kind(under) {
-            TypeKind::Inbox(r) | TypeKind::Mailbox(r) | TypeKind::Task(Some(r)) => *r,
+            TypeKind::Inbox(r)
+            | TypeKind::Mailbox(r)
+            | TypeKind::Task(Some(r))
+            | TypeKind::Reply(r) => *r,
             _ => {
                 self.low
                     .gave_up(queue.span, "a queue whose message type is not known");
@@ -2325,14 +2413,9 @@ impl Body<'_, '_, '_> {
     /// 4 is what makes one.
     fn spawn(&mut self, call: &Call) -> Option<ir::Place> {
         let site = self.site(call.span);
-        if call.args.len() != 1 {
-            // Arguments are copied "as a message is copied (8.2)" [8.1], and that copy is
-            // the next slice's. A body that takes none is a whole task, so the gap is worth
-            // naming precisely rather than refusing every `spawn`.
-            self.low.not_yet(
-                call.span,
-                "a `spawn` with arguments, whose copy is [8.2]'s and arrives with messages",
-            );
+        if call.args.is_empty() {
+            // The checker has reported this; lowering only has to not read args[0].
+            self.low.gave_up(call.span, "a `spawn` with no body");
             return None;
         }
         let ExprKind::Designator(d) = &call.args[0].kind else {
@@ -2360,40 +2443,98 @@ impl Body<'_, '_, '_> {
             Some(true)
         );
         let bound = usize::from(inbox);
-        if sig.params.len() > bound {
-            self.low.not_yet(
-                call.span,
-                "a `spawn` with arguments, whose copy is [8.2]'s and arrives with messages",
-            );
-            return None;
+        // "The remaining parameters are bound to the arguments" [8.1]. The declared types
+        // are the signature's and not the call's: an argument's own type may be a named
+        // type of the same shape, and what the runtime does with the word is decided by
+        // what the *parameter* is.
+        let declared: Vec<crate::sig::Param> = sig.params.iter().skip(bound).cloned().collect();
+        let mut args: Vec<ir::SpawnArg> = Vec::with_capacity(declared.len());
+        for (i, a) in call.args.iter().skip(1).enumerate() {
+            let want = match declared.get(i) {
+                Some(crate::sig::Param::Value(t)) => t.map(|t| self.low.ty(t)),
+                // "A procedure cannot be a `spawn` argument" is not a rule [8.1] states,
+                // but [7.2] makes procedures second-class and a body is reached by name,
+                // so there is nothing a second task could be given. The checker reports it.
+                _ => {
+                    self.low
+                        .gave_up(a.span, "a `spawn` argument that is not a value");
+                    return None;
+                }
+            };
+            let place = self.value(a, want)?;
+            let ty = want?;
+            args.push(ir::SpawnArg {
+                word: place,
+                ty: self.spawn_argument_kind(ty, a.span)?,
+            });
         }
-        let body = self.procedure_argument(&call.args[0], &[], None, false)?;
-        // The flag the runtime reads to know which signature the body has (abi §12.4). A
-        // constant, because the body is a *name* and its declaration is known here: nothing
-        // at run time could discover it.
-        let int = self.low.ir_types.intern(ir::IrType::Int);
-        let flag = self.temp(int);
-        let constant = self
-            .low
-            .constants
-            .intern(ir::Constant::Int(i64::from(inbox)));
-        self.push(ir::Instr::Load {
-            dst: flag,
-            constant,
-        });
         let task = self.low.ir_types.intern(ir::IrType::Task);
         let out = self.temp(task);
-        // [8.4] prices `spawn` as "1 + the copy price of the copied arguments", and there
-        // are no arguments yet, so the whole charge is the fixed part.
+        // [8.4] prices a `spawn` at "1 plus the copy price of the copied arguments". This
+        // is the 1; the copy price is charged by the runtime, after the walk, for the
+        // reason a `send`'s is (ADR-006).
         self.charge_fixed(steps::Event::Spawn, steps::cost::SPAWN_BASE);
-        self.push(ir::Instr::Call {
-            dst: Some(out),
-            module: alm_core::library::MODULE.to_owned(),
-            name: "spawn".to_owned(),
-            args: vec![body, flag],
+        self.push(ir::Instr::Spawn {
+            dst: out,
+            module,
+            name: d.base.name.text.clone(),
+            inbox,
+            args,
             site,
         });
         Some(out)
+    }
+
+    /// What the runtime does with one `spawn` argument's word (abi §12.4).
+    ///
+    /// `Some(ty)` is "copy the graph through this descriptor" and `None` is "pass the word
+    /// through", which is [8.1]'s own division: "Plain data is copied as a message is
+    /// copied (8.2), and `reply` and `view` values are copied by identity."
+    fn spawn_argument_kind(
+        &mut self,
+        ty: ir::TypeId,
+        span: alm_core::span::Span,
+    ) -> Option<Option<ir::TypeId>> {
+        let under = self.low.ir_types.underlying(ty);
+        match self.low.ir_types.get(under) {
+            // Plain data behind a reference: the graph is copied, and the descriptor of
+            // the *reference* type is what names the object on the other side (abi §13).
+            ir::IrType::Ref(_) | ir::IrType::RefArray(_) => Some(Some(ty)),
+            // One word, and its own identity. A `mailbox` is the case [8.1] singles out --
+            // "a `mailbox` argument names a task and makes the new task a holder of it" --
+            // and the holder half of that is the handle slice's, not this one.
+            ir::IrType::Int
+            | ir::IrType::Bool
+            | ir::IrType::Char
+            | ir::IrType::Byte
+            | ir::IrType::Mailbox(_)
+            | ir::IrType::Reply(_)
+            | ir::IrType::View(_) => Some(None),
+            // "An `inbox` or a `task` cannot be an argument" [8.1]; the checker reports it,
+            // and lowering one would hand another task a queue it must not have.
+            ir::IrType::Inbox(_) | ir::IrType::Task => {
+                self.low
+                    .gave_up(span, "an `inbox` or a `task` as a `spawn` argument");
+                None
+            }
+            other => {
+                let what = match other {
+                    ir::IrType::Fixed { .. } => {
+                        "a `fixed`, whose limbs are heap storage                                                  with no descriptor of their own"
+                    }
+                    ir::IrType::File | ir::IrType::Listener | ir::IrType::Publisher(_) => {
+                        "a `File`, `Listener` or `publisher`, which [8.1] *moves* rather                          than copies"
+                    }
+                    ir::IrType::Tap(_) | ir::IrType::TapArray(_) => {
+                        "a `tap`, which would name an object in another task's heap"
+                    }
+                    _ => "a value of this type",
+                };
+                self.low
+                    .not_yet(span, &format!("{what}, as a `spawn` argument"));
+                None
+            }
+        }
     }
 
     fn numeric(&mut self, call: &Call, name: &str, want: Option<ir::TypeId>) -> Option<ir::Place> {

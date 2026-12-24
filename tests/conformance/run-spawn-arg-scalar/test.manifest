@@ -1,0 +1,16 @@
+# name: a `spawn` binds a scalar argument
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Args.alm
+# "The remaining parameters are bound to the arguments" [8.1]. A scalar needs no copy, so
+# this is the argument path with the copy taken out: the word goes into the block the
+# backend builds, the thunk hands the body a pointer into it, and the body reads its
+# parameter through that pointer like any other (abi §12.4).
+#
+# Two tasks with different arguments, so that a runtime which bound them in arrival order
+# rather than per task would be visible rather than lucky.
+exit = 0
+
+[stdout]
+worker 7
+worker 9

@@ -1261,11 +1261,19 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         // the runtime has walked the graph. Both are charged there, as a release is
         // (ADR-006), so there is no charge in front of either for the verifier to place.
         Instr::Send { .. } | Instr::Receive { .. } => None,
-        // A library procedure whose own row [8.4] prices the call rather than the entry.
-        // The name is the instruction here, because abi §12 gives `spawn` the same shape
-        // as any other call and there is nothing else to tell them apart.
-        Instr::Call { module, name, .. } if module == crate::library::MODULE && name == "spawn" => {
-            Some(steps::Event::Spawn)
+        // [8.4] prices a `spawn` at "1 plus the copy price of the copied arguments". The
+        // charge in front of the instruction is the 1; the copy price is the runtime's,
+        // for the reason `send`'s is.
+        Instr::Spawn { .. } => Some(steps::Event::Spawn),
+        // The one-step task operations [8.4]. All of them are library procedures with the
+        // ordinary convention (abi §12), so the *name* is what identifies them, as it was
+        // for `spawn` before `spawn` grew arguments. Recognised from one list, so a new one
+        // cannot be added to the library and left uncharged.
+        Instr::Call { module, name, .. }
+            if module == crate::library::MODULE
+                && crate::steps::TASK_OPERATIONS.contains(&name.as_str()) =>
+        {
+            Some(steps::Event::TaskOperation)
         }
 
         // Priced at run time.
@@ -1382,13 +1390,17 @@ const fn placement(e: steps::Event) -> Placement {
         // `charged_event` maps their instruction to `None`, so the placement check could
         // never be satisfied and the first correct lowering would be rejected as a charge
         // nobody pays for. Each moves across as its instruction arrives.
-        steps::Event::Publish | steps::Event::TaskOperation => Placement::Reserved,
+        // The one-step task operations are ordinary calls that `charged_event` recognises
+        // by name, so a charge for one must sit in front of its call like any other.
+        steps::Event::TaskOperation => Placement::ByInstruction,
+        steps::Event::Publish => Placement::Reserved,
     }
 }
 
 /// Every place an instruction reads, with a word for the diagnostic.
 fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
     match i {
+        Instr::Spawn { args, .. } => args.iter().map(|a| (a.word, "a spawn argument")).collect(),
         Instr::Field { base, .. } => vec![(*base, "the base")],
         Instr::Elem { base, index, .. } => vec![(*base, "the base"), (*index, "the index")],
         Instr::Shared { .. } | Instr::Load { .. } | Instr::NewText { .. } => Vec::new(),
@@ -1461,7 +1473,8 @@ fn writes(i: &Instr) -> Vec<(Place, &'static str)> {
         | Instr::Not { dst, .. }
         | Instr::New { dst, .. }
         | Instr::NewArray { dst, .. }
-        | Instr::Status { dst } => vec![(*dst, "the target")],
+        | Instr::Status { dst }
+        | Instr::Spawn { dst, .. } => vec![(*dst, "the target")],
         Instr::Call { dst, .. } | Instr::CallP { dst, .. } => {
             dst.iter().map(|d| (*d, "the target")).collect()
         }
@@ -2027,19 +2040,20 @@ mod tests {
 
     #[test]
     fn a_charge_for_a_reserved_row_is_rejected() {
-        // `publish` and the one-step task operations have no instruction yet (§3.9), so no
-        // artifact can contain their charges. This was once the opposite of a rejection and
-        // still wrong: they were marked "placed by its instruction", and since
-        // `charged_event` maps `Call` to `None` the placement check could never be
-        // satisfied — the first correct lowering would have been rejected.
+        // `publish` has no instruction yet (§3.9), so no artifact can contain its charge.
+        // This was once the opposite of a rejection and still wrong: it was marked "placed
+        // by its instruction", and since `charged_event` maps `Call` to `None` the
+        // placement check could never be satisfied — the first correct lowering would have
+        // been rejected.
         //
-        // `spawn` has left this list. It is a library procedure, so the call to it *is* the
-        // instruction that realizes the row, and `charged_event` recognises it by name.
-        for event in [steps::Event::Publish, steps::Event::TaskOperation] {
-            let mut p = sum();
-            body(&mut p, 2).insert(0, Instr::Charge { steps: 1, event });
-            rejects(&p, "reserved for a later phase");
-        }
+        // `spawn` and the one-step task operations have left this list. Each is realized by
+        // a call, and `charged_event` recognises them by name: `spawn` because it is a
+        // library procedure, and the thirteen of [8.4]'s row from `steps::TASK_OPERATIONS`
+        // — one list, so a new one cannot be added to the library and left uncharged.
+        let event = steps::Event::Publish;
+        let mut p = sum();
+        body(&mut p, 2).insert(0, Instr::Charge { steps: 1, event });
+        rejects(&p, "reserved for a later phase");
     }
 
     #[test]

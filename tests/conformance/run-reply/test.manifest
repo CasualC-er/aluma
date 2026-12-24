@@ -1,0 +1,20 @@
+# name: a request and its answer, through a `reply`
+# source: documentation/language_reference.md:8.2
+mode = run
+main = Rep.alm
+# The round trip [8.2] describes: `replyTo(queue)` makes "an address for answers to a
+# request", the address travels *inside* the message as a field of `Job`, and `answer(r, m)`
+# "sends the message `m` to the task that made the reply, as `send` does".
+#
+# A reply inside a message is the case the copy has to get right: [8.2] copies "`reply` and
+# `view` values ... by identity", so the word crosses unchanged while the record around it
+# is copied object by object. A copy that treated the field as plain data would hand the
+# worker a reply to nothing.
+#
+# Two rounds for the request and two for the answer, and neither task spins: this is the
+# guide's `doubler` with its endless loop replaced by one `await`, because the loop can only
+# be left by a cancel [8.11].
+exit = 0
+
+[stdout]
+42

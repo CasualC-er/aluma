@@ -60,14 +60,22 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("args", 0, true),
     // [8.1], [8.3] Tasks and the round boundary. Here and not in `lib/std/` for the
     // reason `args` is: nothing an Alúma program can write reaches the barrier or makes
-    // a thread. `spawn`'s one parameter is the body's address; its arguments are the
-    // messages slice's.
+    // a thread.
     p("sync", 0, false),
-    // Two parameters: the body's address and a flag saying whether its first parameter is
-    // an `inbox of R`, which decides the signature the runtime calls it through [8.1]. The
-    // flag is the compiler's to supply -- it is the only part of the program that has read
-    // the body's declaration.
-    p("spawn", 2, true),
+    // `self(queue)` answers "a `mailbox of R` for the task's own inbox" [8.2] and `link(h)`
+    // one for a child's [8.10]. Both answer the handle word the argument already holds
+    // (abi §12.4), so what they do is check it and charge: [8.4] prices `link` at one step
+    // and gives `self` no row at all, which is right -- it computes nothing.
+    p("self", 1, true),
+    p("link", 1, true),
+    // `replyTo(queue, n)` always arrives with both arguments: [8.2] makes `replyTo(queue)`
+    // the one-answer case, and lowering supplies the 1 rather than the runtime guessing.
+    p("replyTo", 2, true),
+    // `spawn` is **not** here. It is realized by an instruction (ir §3.9) and its callee is
+    // declared by the backend by hand, because its parameters are not all pointers: the
+    // inbox flag and the argument count are immediates, where abi §5 passes every Alúma
+    // parameter as a pointer to a place. A row here would declare it with the wrong
+    // signature and the mismatch would show as a wrong value, not as an error.
     // `send` and `receive` take the message type's descriptor as a trailing argument, so
     // their parameter counts here are one more than the source writes. `supplied` is what
     // `almbe` asks before emitting a call, and these two are emitted from their own
@@ -75,6 +83,12 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     // them (abi §12, §13).
     p("send", 3, false),
     p("receive", 3, true),
+    // `await` is `receive` that waits [8.2]. A second symbol rather than a flag, because a
+    // flag would be an immediate among the pointers abi §5 passes and the declaration
+    // could not then be the ordinary one.
+    p("await", 3, true),
+    // `answer(r, m)` is `send` through a reply [8.2], so it takes the descriptor too.
+    p("answer", 3, false),
     // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
     // table, so none of them is one of [9]'s polymorphic built-ins.
     p("band", 2, true),

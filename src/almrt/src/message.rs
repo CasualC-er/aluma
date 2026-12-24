@@ -249,6 +249,73 @@ unsafe fn inline_length(ty: *const TypeDesc) -> i64 {
 // -- The pending set and the queues ---------------------------------------------
 
 /// A message sent in this round, waiting for [8.3] step 5.
+/// One `reply of R`: where answers go, and how many are left [8.2].
+///
+/// "A reply can be copied, sent in a message and passed to `spawn`, and every copy refers
+/// to the same cell, which counts the answers it has left." So the cell cannot live in
+/// either task: the requester makes it and the answerer uses it up, and a copy of the word
+/// in a third task refers to the same count. A program-wide table is what "the same cell"
+/// means with tasks that share nothing else.
+struct Cell {
+    /// The registry slot of the task whose queue the answers go to. The slot and not the
+    /// number, for the reason a handle holds a slot (abi §12.4).
+    owner: usize,
+    /// Answers still to come. Decremented at the boundary and not at the `answer`, because
+    /// [8.2] settles a round's answers "in the order of the answering tasks' numbers and
+    /// then of sending" -- an order that does not exist until the round is over.
+    left: i64,
+}
+
+/// Every reply the program has made.
+///
+/// Never shrinks in this slice. A cell outlives its answers -- a copy of the word may be
+/// answered through at any later round, and must find the count rather than a reused cell
+/// -- so freeing one needs a reason to believe no copy survives, which is [8.10]'s holder
+/// graph rather than anything here.
+static REPLIES: Mutex<Vec<Cell>> = Mutex::new(Vec::new());
+
+/// `(index << 32) | 1`, as abi §12.4 packs every handle. The generation is 1 because a
+/// cell is never reused.
+fn reply_word(index: usize) -> i64 {
+    ((index as i64 + 1) << 32) | 1
+}
+
+/// The cell a reply word names, or `None` for `nil` or a word from another program.
+fn reply_index(word: i64) -> Option<usize> {
+    let index = (word >> 32) - 1;
+    usize::try_from(index).ok()
+}
+
+/// `replyTo(queue, n)` [8.2]: make a reply that takes `n` answers.
+pub(crate) fn make_reply(owner: usize, left: i64) -> i64 {
+    let mut table = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+    table.push(Cell { owner, left });
+    reply_word(table.len() - 1)
+}
+
+/// Use up one of a reply's answers, at the boundary. False when none were left.
+fn spend_answer(word: i64) -> bool {
+    let mut table = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(index) = reply_index(word) else {
+        return false;
+    };
+    let Some(cell) = table.get_mut(index) else {
+        return false;
+    };
+    if cell.left <= 0 {
+        return false;
+    }
+    cell.left -= 1;
+    true
+}
+
+/// The slot a reply's answers go to, and whether any are left, for `answer` [8.2].
+pub(crate) fn reply_target(word: i64) -> Option<(usize, bool)> {
+    let table = REPLIES.lock().unwrap_or_else(|e| e.into_inner());
+    let cell = table.get(reply_index(word)?)?;
+    Some((cell.owner, cell.left > 0))
+}
+
 struct Pending {
     /// The receiving task's registry slot.
     ///
@@ -263,12 +330,19 @@ struct Pending {
     /// global counter records the order the threads reached it in.
     order: u64,
     copied: Copied,
+    /// The reply cell this answer uses up, for an `answer` [8.2]; `None` for a `send`.
+    reply: Option<i64>,
 }
 
 static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 
 /// Hold a copied graph until the boundary delivers it [8.2].
 pub(crate) fn pend(to: usize, from: i64, order: u64, copied: Copied) {
+    pend_through(to, from, order, copied, None);
+}
+
+/// The same, for an `answer`: the cell whose count this uses up [8.2].
+pub(crate) fn pend_through(to: usize, from: i64, order: u64, copied: Copied, reply: Option<i64>) {
     PENDING
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -277,6 +351,7 @@ pub(crate) fn pend(to: usize, from: i64, order: u64, copied: Copied) {
             from,
             order,
             copied,
+            reply,
         });
 }
 
@@ -294,7 +369,22 @@ pub(crate) fn deliver() {
             from,
             order: _,
             copied,
+            reply,
         } = p;
+        // "If several answers to one reply are given in a round, they are taken in the
+        // order of the answering tasks' numbers and then of sending, until the answers left
+        // are used up; the rest are discarded, and their senders' next return from `sync`
+        // or `await` raises `DeadTask`" [8.2]. The count is spent *here*, in that order,
+        // and not at the `answer`: at the call the order does not exist yet, so two tasks
+        // answering a one-answer reply in one round would be settled by which thread ran
+        // first -- which is the one thing [8.7.2] does not allow to decide anything.
+        if let Some(word) = reply
+            && !spend_answer(word)
+        {
+            copied.discard();
+            crate::owe_exception(from, alm_core::Predefined::DeadTask as i64);
+            continue;
+        }
         if let Some(state) = crate::live_task_at_boundary(to) {
             adopt(state, copied, from);
         } else {
@@ -308,15 +398,17 @@ pub(crate) fn deliver() {
 }
 
 /// Put a copied graph into a receiver's heap and queue, or refuse it [8.5].
-fn adopt(state: &mut crate::TaskState, copied: Copied, from: i64) {
+/// Take a detached copy into a task's own heap, and answer its root [8.2], [8.1].
+///
+/// Shared by a message and a `spawn` argument because [8.1] says they are the same thing:
+/// an argument is "copied as a message is copied (8.2)". What differs is only who is told
+/// when it does not fit -- the sender, for a message; the new task itself, for an argument
+/// it was spawned with -- so the limit is checked here and the telling is the caller's.
+pub(crate) fn adopt_into(state: &mut crate::TaskState, copied: Copied) -> Option<*mut u8> {
     let block = state.block_at_boundary();
-    // "Queued messages count toward the receiving task's memory limit (8.5). When the
-    // messages sent in a round are appended to a queue (8.3) and one does not fit, it is
-    // discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`."
     if block.live.saturating_add(copied.units) > block.limit {
         copied.discard();
-        crate::owe_exception(from, alm_core::Predefined::OutOfMemory as i64);
-        return;
+        return None;
     }
     block.live = block.live.saturating_add(copied.units);
     let root = copied.root;
@@ -327,7 +419,20 @@ fn adopt(state: &mut crate::TaskState, copied: Copied, from: i64) {
         // Sound: `base` is this object's prefix, as `copy_object` allocated it.
         unsafe { o.base.add(8).cast::<i64>().write(handle as i64) };
     }
-    state.queue_at_boundary().push_back(root);
+    Some(root)
+}
+
+fn adopt(state: &mut crate::TaskState, copied: Copied, from: i64) {
+    // "Queued messages count toward the receiving task's memory limit (8.5). When the
+    // messages sent in a round are appended to a queue (8.3) and one does not fit, it is
+    // discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`."
+    // "Queued messages count toward the receiving task's memory limit (8.5). When the
+    // messages sent in a round are appended to a queue (8.3) and one does not fit, it is
+    // discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`."
+    match adopt_into(state, copied) {
+        Some(root) => state.queue_at_boundary().push_back(root),
+        None => crate::owe_exception(from, alm_core::Predefined::OutOfMemory as i64),
+    }
 }
 
 /// A task's queue of receivable messages [8.2].

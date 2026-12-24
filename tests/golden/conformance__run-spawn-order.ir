@@ -23,7 +23,6 @@ types
   5 taparray 0
   6 File
   7 task
-  8 proc()
 constants
   0 int 0
   1 int 1
@@ -76,12 +75,8 @@ module Nest
     slot 0 : 7
     slot 1 : 6
     slot 2 : 1 owns
-    slot 3 : 8
-    slot 4 : 2
-    slot 5 : 7
-    slot 6 : 8
-    slot 7 : 2
-    slot 8 : 7
+    slot 3 : 7
+    slot 4 : 7
     site 0 "writeLine(\" mid\")"
     site 1 "\" mid\""
     site 2 "spawn(leaf1)"
@@ -97,17 +92,13 @@ module Nest
       chargedyn release s2
       release s2 @0
       charge 1 stmt
-      procof s3 Nest::leaf1
-      load s4 k0
       charge 1 spawn
-      s5 = call std::spawn(s3, s4) @2
-      copy s0 s5
+      s3 = spawn Nest::leaf1 () @2
+      copy s0 s3
       charge 1 stmt
-      procof s6 Nest::leaf2
-      load s7 k0
       charge 1 spawn
-      s8 = call std::spawn(s6, s7) @3
-      copy s0 s8
+      s4 = spawn Nest::leaf2 () @3
+      copy s0 s4
       charge 1 stmt
       call std::sync() @4
       charge 1 stmt
@@ -132,18 +123,14 @@ module Nest
     slot 0 : 7
     slot 1 : 6
     slot 2 : 1 owns
-    slot 3 : 8
-    slot 4 : 2
-    slot 5 : 7
-    slot 6 : 8
+    slot 3 : 7
+    slot 4 : 7
+    slot 5 : 2
+    slot 6 : 2
     slot 7 : 2
-    slot 8 : 7
+    slot 8 : 3
     slot 9 : 2
-    slot 10 : 2
-    slot 11 : 2
-    slot 12 : 3
-    slot 13 : 2
-    slot 14 : 3
+    slot 10 : 3
     site 0 "writeLine(\"root\")"
     site 1 "\"root\""
     site 2 "spawn(mid)"
@@ -160,36 +147,32 @@ module Nest
       chargedyn release s2
       release s2 @0
       charge 1 stmt
-      procof s3 Nest::mid
-      load s4 k0
       charge 1 spawn
-      s5 = call std::spawn(s3, s4) @2
-      copy s0 s5
+      s3 = spawn Nest::mid () @2
+      copy s0 s3
       charge 1 stmt
-      procof s6 Nest::other
+      charge 1 spawn
+      s4 = spawn Nest::other () @3
+      copy s0 s4
+      charge 1 stmt
+      call std::sync() @4
+      charge 1 stmt
+      call std::sync() @4
+      charge 1 stmt
+      call std::sync() @4
+      charge 1 stmt
+      load s6 k0
+      copy s5 s6
       load s7 k0
-      charge 1 spawn
-      s8 = call std::spawn(s6, s7) @3
-      copy s0 s8
-      charge 1 stmt
-      call std::sync() @4
-      charge 1 stmt
-      call std::sync() @4
-      charge 1 stmt
-      call std::sync() @4
-      charge 1 stmt
-      load s10 k0
-      copy s9 s10
-      load s11 k0
-      le s12 s11 s9
-      brif s12 L1 L2
+      le s8 s7 s5
+      brif s8 L1 L2
     L1:
-      load s13 k14
-      le s14 s9 s13
-      brif s14 L3 L2
+      load s9 k14
+      le s10 s5 s9
+      brif s10 L3 L2
     L2:
       raise ::Overflow @5
     L3:
-      ret s9
+      ret s5
     L4:
       ret

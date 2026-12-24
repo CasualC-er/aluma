@@ -328,21 +328,36 @@ fn refresh_budgets() {
 /// [8.1] makes a body "a procedure", and [7.2] makes procedures second-class, so the
 /// address comes from the `spawn` and is never stored anywhere a program can reach.
 ///
-/// Two shapes, because abi §5 gives every procedure an `%out` pointer and then one pointer
-/// per parameter, and a body with an `inbox of R` first parameter has one where a body
-/// without has none. Calling the one through the other's signature is not a detail the C
-/// ABI forgives in the direction that matters: too *many* arguments are ignored, too few
-/// leave the callee reading a register nothing wrote.
-pub(crate) type PlainBody = unsafe extern "C" fn(*mut i64) -> i32;
-pub(crate) type InboxBody = unsafe extern "C" fn(*mut i64, *const i64) -> i32;
+/// One shape, and not the body's own: abi §5 gives every procedure an `%out` pointer and
+/// then one pointer per parameter, and a body has as many parameters as its declaration
+/// says. The runtime cannot assemble a call it only learns the width of at run time, so
+/// what it calls is the *thunk* the backend writes for each body (abi §12.4), which takes
+/// the word block and passes a pointer into it per parameter.
+///
+/// It was two shapes before arguments existed, one per parameter count, which is the same
+/// problem solved by enumeration up to one.
+pub(crate) type Body = unsafe extern "C" fn(*mut i64, *const i64) -> i32;
 
-/// Which of the two a task's body is.
+/// One argument of a `spawn`, as abi §12.4 lays it out: the word, and the descriptor of
+/// the graph to copy, or null for a word passed through.
+#[repr(C)]
 #[derive(Clone, Copy)]
-pub(crate) enum Body {
-    /// No inbox: "Otherwise the task has no inbox" [8.1].
-    Plain(PlainBody),
-    /// An `inbox of R` first parameter, which the runtime binds [8.1].
-    WithInbox(InboxBody),
+pub struct SpawnArg {
+    word: i64,
+    ty: *const crate::TypeDesc,
+}
+
+/// What a parameter is bound to once its task exists.
+///
+/// A copy cannot be adopted at the `spawn`: [8.1] copies an argument "as a message is
+/// copied", and a message's objects belong to the *receiving* task's table, which step 4
+/// has not made yet. So the copy travels detached, exactly as a message does.
+pub(crate) enum Argument {
+    /// A scalar, a `reply`, a `view` or a `mailbox`: "`reply` and `view` values are copied
+    /// by identity" [8.1], and a word is its own identity.
+    Word(i64),
+    /// Plain data, "copied as a message is copied (8.2)" [8.1].
+    Graph(crate::message::Copied),
 }
 
 /// A task numbered at this boundary whose thread has not been started yet.
@@ -353,6 +368,9 @@ struct Starting {
     /// reading another task's state from a thread that does not own it.
     parent: i64,
     body: Body,
+    /// The bound parameters, in declaration order, ready for the thunk (abi §12.4). Built
+    /// at step 4, because the inbox word and the adopted roots are both the child's.
+    words: Vec<i64>,
 }
 
 /// A failure that a boundary has to deliver [8.3] step 8, [8.6].
@@ -383,6 +401,10 @@ struct Pending {
     /// Per-creator and not global, so it does not depend on which task ran first.
     order: u64,
     body: Body,
+    /// True when word 0 of the block is the task's own inbox, which only step 4 knows the
+    /// handle of [8.1].
+    inbox: bool,
+    args: Vec<Argument>,
 }
 
 /// Tasks created in this round, waiting for step 4.
@@ -409,7 +431,7 @@ pub(crate) fn reserved_slots() -> usize {
 /// because [8.1] puts them there — "Numbers are assigned at the boundary at the end of the
 /// round in which tasks are created, ordered by the creator's number and then by creation
 /// order". What a `spawn` does now is reserve a slot and record what to make of it.
-pub(crate) fn create(body: Body) -> i64 {
+pub(crate) fn create(body: Body, inbox: bool, args: Vec<Argument>) -> i64 {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let block = crate::task();
     let order = {
@@ -427,6 +449,8 @@ pub(crate) fn create(body: Body) -> i64 {
             creator: block.number,
             order,
             body,
+            inbox,
+            args,
         });
     // The generation a handle carries is the one the slot will have once step 4 fills it,
     // and a slot is filled once per reservation, so it is this slot's count of fills plus
@@ -504,11 +528,52 @@ fn number_new_tasks(gate: &mut Gate) {
             continue;
         }
         live += 1;
+        // The parameters, in declaration order. Only here can they be built: word 0 is the
+        // child's own inbox handle, which the `fill` above has just decided, and a copied
+        // argument's objects belong to the child's table, which did not exist at the
+        // `spawn`. A copy that does not fit the child's limit fails the *child*, not its
+        // creator: [8.5] charges a message to the task that receives it, and [8.1] copies
+        // an argument "as a message is copied".
+        let mut words = Vec::with_capacity(p.args.len() + usize::from(p.inbox));
+        if p.inbox {
+            words.push(handle_word(p.slot, generation));
+        }
+        let mut refused = false;
+        for a in p.args {
+            match a {
+                Argument::Word(w) => words.push(w),
+                Argument::Graph(copied) => {
+                    let state = crate::live_task_at_boundary(p.slot)
+                        .expect("the slot was filled immediately above");
+                    match crate::message::adopt_into(state, copied) {
+                        Some(root) => words.push(root as i64),
+                        None => {
+                            refused = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        if refused {
+            // The task is numbered and exists; it simply cannot be given what it was
+            // spawned with. [8.1] fails such a task "at once with `OutOfMemory`", which is
+            // the same treatment as one over a program-wide limit.
+            fail_at_birth(
+                p.slot,
+                number,
+                p.creator,
+                alm_core::Predefined::OutOfMemory as i64,
+            );
+            live -= 1;
+            continue;
+        }
         gate.starting.push(Starting {
             slot: p.slot,
             number,
             parent: p.creator,
             body: p.body,
+            words,
         });
     }
     // Every live task is a party to the next boundary [8.3]: "When every task has stopped,
@@ -574,17 +639,23 @@ fn deliver_failures() {
 /// from the other side: the system will not give us the thread.
 fn start_threads(starting: Vec<Starting>) {
     for task in starting {
-        let (slot, body) = (task.slot, task.body);
+        let Starting {
+            slot,
+            number,
+            parent,
+            body,
+            words,
+        } = task;
         if std::thread::Builder::new()
-            .spawn(move || run_task(slot, body))
+            .spawn(move || run_task(slot, body, words))
             .is_ok()
         {
             continue;
         }
         fail_at_birth(
-            task.slot,
-            task.number,
-            task.parent,
+            slot,
+            number,
+            parent,
             alm_core::Predefined::OutOfMemory as i64,
         );
         let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
@@ -608,7 +679,7 @@ fn start_threads(starting: Vec<Starting>) {
 /// Runs on its own thread, which is ADR-009's decision. The task is already numbered and
 /// its state is already in the registry -- step 4 did both -- so the first thing to do is
 /// to bind this thread to it, and then the body is an ordinary call.
-fn run_task(slot: usize, body: Body) {
+fn run_task(slot: usize, body: Body, words: Vec<i64>) {
     crate::bind_thread_to(slot);
     // Sound: `body` is the code address of a procedure of exactly this shape, taken by
     // `ProcOf` from a name the checker resolved [8.1], and the shape was chosen at the
@@ -618,13 +689,12 @@ fn run_task(slot: usize, body: Body) {
     // does not return a value to its parent", and the checker rejects a body that declares
     // one. Null and not a scratch word, for the reason abi §5 gives: a scratch word would
     // let a `ret` that should not exist go unnoticed.
-    let status = match body {
-        Body::Plain(f) => unsafe { f(std::ptr::null_mut()) },
-        Body::WithInbox(f) => {
-            let inbox = crate::own_inbox();
-            unsafe { f(std::ptr::null_mut(), &inbox) }
-        }
-    };
+    //
+    // The words outlive the call because they are this frame's: abi §5 hands a callee a
+    // pointer to the caller's *place* for each parameter, so a body that assigns to one
+    // assigns into this vector, and a vector dropped at the call would be a parameter
+    // whose storage the task outlives.
+    let status = unsafe { body(std::ptr::null_mut(), words.as_ptr()) };
     crate::finish_task(status);
     crate::mark_finished();
     // One last boundary before leaving, so that step 1 writes this task's buffered output
@@ -708,6 +778,16 @@ pub unsafe extern "C" fn sync() -> i32 {
     // delivers a child's failure at the same place, and neither says which wins when both
     // are waiting. The task's own is taken first because it is the task's own mistake; the
     // child's failure stays pending and reaches the next delivery point.
+    deliver_to_self()
+}
+
+/// What a return from `sync` or `await` has to raise before it answers [8.2], [8.6].
+///
+/// Factored out because [8.6] names three delivery points and they must agree about the
+/// order: a version of this inside `sync` alone would have let `await` deliver a child's
+/// failure and the task's own owed exception in the other order, which is a difference in
+/// *which* exception a program sees, not in when.
+fn deliver_to_self() -> i32 {
     if let Some(exception) = crate::state().take_owed() {
         crate::raise_indexed(exception);
         return abi::status::RAISED;
@@ -826,26 +906,273 @@ pub unsafe extern "C" fn receive(
     abi::status::OK
 }
 
-/// `spawn(body)` -- [8.1]: "starts a task running `body` and returns a handle to it".
+/// `await(inbox, m)` -- [8.2]: "does the same, but if no message is receivable it blocks
+/// the task until the first round in which one is".
+///
+/// A loop around `receive`, parking once per round. Parking and *then* looking is what
+/// makes it "the first round in which one is": a message sent in this round becomes
+/// receivable at step 5 of the boundary this park crosses [8.3], so a look before the park
+/// would answer with the queue as it stood a round ago -- and `await` would differ from
+/// `receive` only in spelling.
+///
+/// Three things end the wait: a message, this task's own owed exception, and a child's
+/// failure. [8.6] makes `await` one of the three places a failure "is raised in the
+/// parent", so a parent waiting for a message it will never get because its child failed
+/// hears about the failure rather than waiting for ever.
+///
+/// What is **not** here is the fourth: `Closed`, which [8.11] makes `await` an interruption
+/// point for, and `Deadlock`, which [8.6] raises when "every task is blocked and no
+/// outside event is pending". Until those exist, an `await` that nothing can satisfy waits
+/// through empty rounds for ever. The gate advances -- a parked task is a task that has
+/// stopped -- so this is a program that does not finish rather than one that hangs on a
+/// lock, which is the better of the two failures to have while the slices arrive.
 ///
 /// # Safety
-/// `body` is the code address of a procedure with no parameters and no result, and `out`
-/// is the caller's place for the handle (abi §5).
-#[unsafe(export_name = "alm.std.spawn")]
-pub unsafe extern "C" fn spawn(out: *mut i64, body: *const *const (), inbox: *const i64) -> i32 {
-    // Sound: both are places of the caller's. `body` holds the address of a procedure the
-    // artifact defines, which `ProcOf` put there (ir §3.2); `inbox` holds the flag the
-    // compiler wrote from the body's own signature, which is the only place that knows
-    // whether the first parameter is an `inbox of R` [8.1].
-    let address = unsafe { body.read() };
-    let shape = if unsafe { inbox.read() } != 0 {
-        // Sound: a code address of the artifact, and the flag says which signature it was
-        // declared with.
-        Body::WithInbox(unsafe { std::mem::transmute::<*const (), InboxBody>(address) })
-    } else {
-        Body::Plain(unsafe { std::mem::transmute::<*const (), PlainBody>(address) })
+/// As `receive`: all four are places of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.await")]
+pub unsafe extern "C" fn await_message(
+    out: *mut i64,
+    inbox: *const i64,
+    m: *mut *mut u8,
+    ty: *const crate::TypeDesc,
+) -> i32 {
+    loop {
+        // Sound: the caller's places, exactly as `receive` requires them.
+        let status = unsafe { receive(out, inbox, m, ty) };
+        if status != abi::status::OK {
+            return status;
+        }
+        // Sound: `out` is the caller's place for the `bool` result, which `receive` wrote.
+        if unsafe { out.read() } != 0 {
+            return abi::status::OK;
+        }
+        crate::park();
+        let status = deliver_to_self();
+        if status != abi::status::OK {
+            return status;
+        }
+    }
+}
+
+/// `replyTo(queue, n)` -- [8.2]: "returns a reply to the task's own inbox `queue` that
+/// takes up to `n`".
+///
+/// # Safety
+/// All three are places of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.replyTo")]
+pub unsafe extern "C" fn reply_to(out: *mut i64, queue: *const i64, n: *const i64) -> i32 {
+    // Sound: places of the caller's.
+    let named = unsafe { queue.read() };
+    let count = unsafe { n.read() };
+    if named != crate::own_inbox() {
+        // An `inbox` "can be used only by the task that owns it" [8.2], and the checker
+        // stops a program from naming another task's, so this is the runtime's own check.
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    if count < 1 {
+        // "`n` less than 1 raises `NegativeSize`" [8.2]. Zero as well as negative: a reply
+        // that takes no answers is an address nothing can be sent to.
+        crate::raise(alm_core::Predefined::NegativeSize);
+        return abi::status::RAISED;
+    }
+    let Some(slot) = crate::slot_of_handle(named) else {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
     };
-    let handle = create(shape);
+    let word = crate::message::make_reply(slot, count);
+    // Sound: the caller's place for a one-word value.
+    unsafe { out.write(word) };
+    abi::status::OK
+}
+
+/// `answer(r, m)` -- [8.2]: "sends the message `m` to the task that made the reply, as
+/// `send` does, and uses up one of the answers".
+///
+/// The same copy and the same queue as a `send`, and one extra refusal: "Once none are
+/// left, an `answer` through any copy raises `DeadTask`, and so does an `answer` to a task
+/// that has ended." The count is read here and *spent* at the boundary, which is not the
+/// same check twice -- this one refuses an `answer` to a reply earlier rounds used up,
+/// where the boundary settles the answers of one round against each other in an order that
+/// does not exist until the round is over.
+///
+/// # Safety
+/// `reply` is a place holding a `reply of R`, `root` a place holding a `ref R`, and `ty`
+/// the descriptor of `R` (abi §13).
+#[unsafe(export_name = "alm.std.answer")]
+pub unsafe extern "C" fn answer(
+    reply: *const i64,
+    root: *const *mut u8,
+    ty: *const crate::TypeDesc,
+) -> i32 {
+    // Sound: both are places of the caller's, as abi §5 lays one out.
+    let word = unsafe { reply.read() };
+    let payload = unsafe { root.read() };
+    if word == 0 {
+        // [8.2]: "The zero value is `nil`, and `answer` through it raises `NilReference`."
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    let Some((to, left)) = crate::message::reply_target(word) else {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    };
+    if !left {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    }
+    // "and so does an `answer` to a task that has ended". The requester, not the reply:
+    // a cell outlives its task, and what is gone is the queue the answer would go to.
+    if crate::task_has_ended(to) {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    }
+    // Sound: `payload` is a live object of this task's, or null, and a message type's graph
+    // is a tree [8.2].
+    let Some(copied) = (unsafe { crate::message::copy(payload, ty) }) else {
+        crate::raise(alm_core::Predefined::OutOfMemory);
+        return abi::status::RAISED;
+    };
+    // [8.4] prices `answer` beside `new` and `send`, at "the copy price of the objects
+    // created or copied", charged after the walk for the reason a `send`'s is.
+    let status = crate::alm_charge(copied.price());
+    if status != abi::status::OK {
+        crate::message::discard(copied);
+        return status;
+    }
+    let state = crate::state();
+    let order = state.sent;
+    state.sent += 1;
+    let from = state.block.number;
+    crate::message::pend_through(to, from, order, copied, Some(word));
+    abi::status::OK
+}
+
+/// `self(queue)` -- [8.2]: "returns a `mailbox of R` for the task's own inbox".
+///
+/// The answer is the argument. An `inbox of R` already holds this task's handle word, and
+/// a `mailbox of R` is a handle word too (abi §12.4): the two differ in what a *program*
+/// may do with them, which is the checker's business, and not in what they name. What is
+/// left for the runtime is the check -- an inbox "can be used only by the task that owns
+/// it", and a word that is not this task's is a compiler bug worth hearing about.
+///
+/// # Safety
+/// Both are places of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.self")]
+pub unsafe extern "C" fn own_mailbox(out: *mut i64, queue: *const i64) -> i32 {
+    // Sound: a place of the caller's, holding its own `inbox of R`.
+    let word = unsafe { queue.read() };
+    debug_assert_eq!(
+        word,
+        crate::own_inbox(),
+        "`self` on an inbox that is not this task's, which [8.2] makes unwritable"
+    );
+    // Sound: the caller's place for a one-word value.
+    unsafe { out.write(word) };
+    abi::status::OK
+}
+
+/// `link(h)` -- [8.10]: "return a `mailbox of R` for the child's inbox, to be passed to
+/// `spawn`".
+///
+/// Also the argument, for the reason `self` is. It is a separate entry point because the
+/// two differ in everything around the word: [8.4] prices this one at a step, the argument
+/// is a handle a program can hold after its task has ended, and the holder graph the
+/// handle slice will record is recorded at the `spawn` this feeds rather than here.
+///
+/// A handle to a task that has *ended* still answers a link. [8.10] gives `link` no
+/// `DeadTask`, and [8.1] puts the refusal at the `spawn` instead -- "`spawn` raises
+/// `DeadTask` if a mailbox argument names a task that is marked or has ended, judged by
+/// the state at the start of the round" -- which is the only place that can judge it
+/// against a round.
+///
+/// # Safety
+/// Both are places of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.link")]
+pub unsafe extern "C" fn link(out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: a place of the caller's, holding a `task of R`.
+    let word = unsafe { handle.read() };
+    if word == 0 {
+        // [8.10]: "The zero value is `nil`, and using it raises `NilReference`."
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    // Sound: the caller's place for a one-word value.
+    unsafe { out.write(word) };
+    abi::status::OK
+}
+
+/// `spawn(body, args...)` -- [8.1]: "starts a task running `body` and returns a handle to
+/// it", and binds its parameters.
+///
+/// One entry point for both forms. A `spawn` with no arguments was an ordinary library
+/// call until the arguments arrived, and keeping two would mean two conventions for one
+/// call: this one's flag and count are immediates, where abi §5 passes every Alúma
+/// parameter as a pointer to a place, so they cannot share a declaration.
+///
+/// The copies happen here, at the call, because [8.2] copies "the objects reachable from
+/// `m` at the moment of the call": a copy deferred to the boundary would see whatever the
+/// creator did to the graph in the rest of the round. They are adopted at step 4, where
+/// the task whose heap they belong to exists.
+///
+/// # Safety
+/// `body` is the code address of the task thunk (abi §12.4), `out` the caller's place for
+/// the handle, and `args` points at `argc` entries of which the first `inbox` are not read.
+#[unsafe(export_name = "alm.std.spawn")]
+pub unsafe extern "C" fn spawn(
+    out: *mut i64,
+    body: *const (),
+    inbox: i64,
+    argc: i64,
+    args: *const SpawnArg,
+) -> i32 {
+    // Sound: the address of a thunk the artifact defines, which has this shape by
+    // construction (abi §12.4).
+    let shape = unsafe { std::mem::transmute::<*const (), Body>(body) };
+    let flag = inbox != 0;
+    // Word 0 is the task's own inbox when it has one, and nothing here knows its handle:
+    // step 4 fills it. The remaining entries are the arguments, in declaration order.
+    let first = usize::from(flag);
+    let count = usize::try_from(argc).unwrap_or(0);
+    let mut values = Vec::with_capacity(count.saturating_sub(first));
+    let mut price = 0i64;
+    for k in first..count {
+        // Sound: `args` points at `argc` entries, which the backend both sized and filled.
+        let a = unsafe { args.add(k).read() };
+        if a.ty.is_null() {
+            values.push(Argument::Word(a.word));
+            continue;
+        }
+        // Sound: a non-null descriptor marks a `ref R` argument, whose word is a live
+        // object of this task's or null, and whose graph is a tree [8.2].
+        let payload = a.word as *mut u8;
+        let Some(copied) = (unsafe { crate::message::copy(payload, a.ty) }) else {
+            for v in values {
+                if let Argument::Graph(c) = v {
+                    crate::message::discard(c);
+                }
+            }
+            crate::raise(alm_core::Predefined::OutOfMemory);
+            return abi::status::RAISED;
+        };
+        price = price.saturating_add(copied.price());
+        values.push(Argument::Graph(copied));
+    }
+    // [8.4] prices a `spawn` at "1 plus the copy price of the copied arguments". The 1 is
+    // charged at the call site, where the count is known; this is the other half, charged
+    // after the walk for the reason a `send`'s is.
+    if price > 0 {
+        let status = crate::alm_charge(price);
+        if status != abi::status::OK {
+            for v in values {
+                if let Argument::Graph(c) = v {
+                    crate::message::discard(c);
+                }
+            }
+            return status;
+        }
+    }
+    let handle = create(shape, flag, values);
     // Sound: `out` is the caller's place for a `task`, a one-word value (abi §12.4).
     unsafe { out.write(handle) };
     abi::status::OK
@@ -945,7 +1272,7 @@ mod tests {
 
     /// A body that does nothing, for the tests below: they are about the numbering, and a
     /// body that ran would need a thread and a round to run in.
-    unsafe extern "C" fn nothing(_out: *mut i64) -> i32 {
+    unsafe extern "C" fn nothing(_out: *mut i64, _words: *const i64) -> i32 {
         abi::status::OK
     }
 
@@ -959,7 +1286,9 @@ mod tests {
                 slot: 0,
                 creator: *creator,
                 order: *order,
-                body: Body::Plain(nothing),
+                body: nothing,
+                inbox: false,
+                args: Vec::new(),
             })
             .collect();
         pending.sort_by_key(|p| (p.creator, p.order));

@@ -261,16 +261,47 @@ is what makes "alongside" checkable.
       per-task limits had to move into `TaskState::new`, since step 5 charges a task created
       by step 4 of the same boundary, before any thread of its own has run.
 - [x] `receive` — never waits, answers `nil` on an empty queue, and the received root
-      becomes the receiver's to own [8.2]. `await` is the interruption point and waits on the
-      failure-delivery slice.
-- [ ] `self(inbox)`; `replyTo(q)` / `replyTo(q, n)`; `answer`; counters; order by task number then send order; discards + `DeadTask` [8.2]
-- [x] `spawn` itself: a body with no arguments, started in the round after the one it
-      was spawned in, with a one-word handle [8.1]. A library procedure, not an opcode —
-      abi §12's convention is the whole answer, as it was for `sync`.
-- [ ] `spawn`: argument copying, moves of `File`/`Listener`/`publisher` with nothing moved
-      on failure, `mailbox` holder registration, `DeadTask` refusal for marked/ended
-      targets [8.1, 8.10] — `almc0` reports a `spawn` with arguments as not-yet-lowered,
-      naming [8.2]'s copy as what it waits for.
+      becomes the receiver's to own [8.2].
+- [x] `await` blocks "until the first round in which one is" [8.2]: a loop around `receive`
+      that parks once per round, and parks *before* it looks, because a message sent this
+      round becomes receivable at step 5 of the boundary the park crosses. A child's failure
+      and an owed exception also end the wait, which is [8.6]'s second delivery point. Not
+      done: `Closed` at this interruption point [8.11] and `Deadlock` [8.6], so an `await`
+      that nothing can satisfy waits through empty rounds. The two doc examples that loop on
+      `await` for ever are marked `pending` in their manifests for exactly that, and the
+      harness fails if one of them starts passing.
+- [x] `self(queue)` [8.2] and `link(h)` [8.10] — both answer the handle word the argument
+      already holds, since an `inbox`, a `mailbox` and a `task` are one word and differ only
+      in what a program may do with them. [8.4] prices `link` at a step and gives `self` no
+      row, which is right: `self` renames a value the task already has.
+- [x] `replyTo(queue)` / `replyTo(queue, n)`, `answer(r, m)`, and the counter [8.2]. The
+      cell is **program-wide**, not per task: "every copy refers to the same cell", and a
+      copy can sit in a task that neither made it nor will answer it. The count is spent at
+      the boundary and not at the call, because [8.2] settles a round's answers "in the order
+      of the answering tasks' numbers and then of sending" — an order that does not exist
+      until the round is over, so spending it at the call would let the thread that ran
+      first decide which answer survives. Across rounds the call itself raises `DeadTask`.
+- [x] A `reply` travels inside a message and is copied by identity [8.2].
+- [ ] Two *tasks* answering one reply in the same round — the ordering and the surplus
+      discard are implemented and unit-tested, but no corpus case has it: a reply has to
+      reach a second task first, which needs it to cross in a message to one that can answer.
+- [x] `spawn` itself: a body started in the round after the one it was spawned in, with a
+      one-word handle [8.1]. It *was* an ordinary library call, on the grounds that abi
+      §12's convention was the whole answer, as it is for `sync`. The arguments took that
+      away: they need a descriptor each and a thunk per body, so `spawn` is now an
+      instruction and ir §3.9 says why the earlier reasoning stopped holding.
+- [x] `spawn` arguments [8.1]: plain data copied at the call, by the same walk a message
+      uses, and adopted into the child's table at step 4 — the first moment the heap they
+      belong to exists. A `mailbox`, a `reply` and a `view` pass as words, "copied by
+      identity". The copy is at the *call* because [8.2] copies the graph "at the moment of
+      the call": a copy deferred to the boundary would see the rest of the creator's round.
+- [x] The `inbox` form of `start` [9.1] — the initial task has no `spawn` to have been bound
+      at, so `alm_start` asks the runtime for its own inbox word (`alm_inbox`, abi §7).
+- [ ] `spawn`: moves of `File`/`Listener`/`publisher` with nothing moved on failure,
+      `mailbox` holder registration, `DeadTask` refusal for marked or ended targets
+      [8.1, 8.10]. Lowering reports each of the three resource types as not-yet-lowered,
+      naming the move as what it waits for; a `mailbox` argument passes as a word today, so
+      what is missing there is the *recording*, not the passing.
 - [ ] Handles: `send`, `link`, `cancel`, `awaitEnd`, `ended`, `closing`, `failed`, `disown` [8.10]
 - [ ] Holder graph and the task-number invariants; assert them in debug builds [8.10]
 - [ ] Cancel closure at the boundary; marked / closing / ended; waves [8.11]

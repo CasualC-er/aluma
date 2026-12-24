@@ -327,7 +327,7 @@ pub fn check(
 /// name, `divide(a, b, 2);` as a statement compiled in silence, against [7.2].
 fn builtin_has_result(name: &str) -> Option<bool> {
     // Every arm of `Checker::call` that yields a type other than `Typed::Unknown`.
-    const WITH_RESULT: [&str; 17] = [
+    const WITH_RESULT: [&str; 20] = [
         "divide",
         "rescale",
         "strFixed",
@@ -343,6 +343,9 @@ fn builtin_has_result(name: &str) -> Option<bool> {
         "max",
         "power",
         "spawn",
+        "self",
+        "link",
+        "replyTo",
         "len",
         "fixedStr",
     ];
@@ -1947,6 +1950,15 @@ impl Checker<'_, '_> {
             // `spawn(body, args...)` [8.1]. Its rules are about what may cross into
             // another task, so they are checked here and not by a signature.
             "spawn" => self.spawn(call),
+            // `self(queue)` and `link(h)` [8.1], [8.2], [8.10]. Both answer a `mailbox of
+            // R`, and which `R` is a property of the argument's type: no signature can
+            // relate the two, for the reason `send`'s cannot.
+            "self" => self.own_mailbox(call, &args),
+            "link" => self.link(call, &args),
+            // `replyTo(queue)` and `answer(r, m)` [8.2]. Both relate a `reply of R` to a
+            // queue or a message, which is the same thing no signature can state.
+            "replyTo" => self.reply_to(call, &args),
+            "answer" => self.answer(call, &args),
             // `send`, `receive` and `await` [8.2]. All three relate the message type to
             // the queue's, which no signature can state: the `R` of `task of R` has to
             // match the `R` of the message, and only the call site knows both.
@@ -2099,6 +2111,156 @@ impl Checker<'_, '_> {
             self.spawn_argument(*want_id, got, arg, i + 1, sig.span);
         }
         self.task_of(inbox)
+    }
+
+    /// `self(queue)` [8.2]: "returns a `mailbox of R` for the task's own inbox".
+    ///
+    /// The argument is the task's own `inbox of R` -- which is also the only `inbox` a
+    /// program can name, since one "can be used only by the task that owns it" [8.2].
+    fn own_mailbox(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1], "`self(queue)`, the task's own inbox") {
+            return Typed::Unknown;
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let TypeKind::Inbox(r) = self.types.kind(self.types.underlying(got)) else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`self(queue)` takes the task's own `inbox of R`, and this is {} [8.2]",
+                    self.types.describe(got)
+                ),
+            );
+            return Typed::Unknown;
+        };
+        self.mailbox_of(*r, call.span)
+    }
+
+    /// `link(h)` [8.10]: "return a `mailbox of R` for the child's inbox, to be passed to
+    /// `spawn`; only for a `task of R`".
+    ///
+    /// A `task` without an `R` is the case the table's last clause is for: the body had no
+    /// inbox, so there is no queue to hand anyone.
+    fn link(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1], "`link(h)`, a handle to a task with an inbox") {
+            return Typed::Unknown;
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let r = match self.types.kind(self.types.underlying(got)) {
+            TypeKind::Task(Some(r)) => *r,
+            TypeKind::Task(None) => {
+                self.diags.error(
+                    call.args[0].span,
+                    "`link(h)` is only for a `task of R`: this task's body has no inbox,                      so there is no queue to give a link to [8.10]"
+                        .to_owned(),
+                );
+                return Typed::Unknown;
+            }
+            _ => {
+                self.diags.error(
+                    call.args[0].span,
+                    format!(
+                        "`link(h)` takes a task handle, and this is {} [8.10]",
+                        self.types.describe(got)
+                    ),
+                );
+                return Typed::Unknown;
+            }
+        };
+        self.mailbox_of(r, call.span)
+    }
+
+    /// The type `mailbox of R`, if the program writes it anywhere.
+    ///
+    /// Found and not interned: the checker reads the type table. A program that never
+    /// writes `mailbox of R` has nowhere to put this value either -- the only things that
+    /// take one are a parameter and a variable, both of which would have written it -- so
+    /// a miss is a program that could not have used the result.
+    fn mailbox_of(&mut self, r: TypeId, span: Span) -> Typed {
+        match self.types.find(&TypeKind::Mailbox(r)) {
+            Some(id) => Typed::Known(id),
+            None => {
+                self.diags.error(
+                    span,
+                    format!(
+                        "this answers a `mailbox of {}`, and the program declares no such                          type: a link has to be given to a parameter or a variable of that                          type [8.2]",
+                        self.types.describe(r)
+                    ),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    /// `replyTo(queue)` and `replyTo(queue, n)` [8.2]: an address for answers.
+    ///
+    /// The queue is the task's own `inbox of R`, as `self`'s is: an answer is a message,
+    /// and it arrives in the queue the reply was made from.
+    fn reply_to(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1, 2], "`replyTo(queue)` or `replyTo(queue, n)`") {
+            return Typed::Unknown;
+        }
+        if call.args.len() == 2 {
+            // "with `n` of 1 or more"; a non-constant `n` is checked at run time, where
+            // "`n` less than 1 raises `NegativeSize`".
+            self.number_arg(call, args, 1, "replyTo");
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let TypeKind::Inbox(r) = self.types.kind(self.types.underlying(got)) else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`replyTo` takes the task's own `inbox of R`, and this is {} [8.2]",
+                    self.types.describe(got)
+                ),
+            );
+            return Typed::Unknown;
+        };
+        let r = *r;
+        match self.types.find(&TypeKind::Reply(r)) {
+            Some(id) => Typed::Known(id),
+            None => {
+                self.diags.error(
+                    call.span,
+                    format!(
+                        "this answers a `reply of {}`, and the program declares no such \
+                         type: a reply has to be given to a parameter, a variable or a \
+                         record field of that type [8.2]",
+                        self.types.describe(r)
+                    ),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    /// `answer(r, m)` [8.2]: "sends the message `m` to the task that made the reply, as
+    /// `send` does, and uses up one of the answers".
+    fn answer(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[2], "`answer(r, m)`, a reply and a message") {
+            return Typed::Unknown;
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let TypeKind::Reply(r) = self.types.kind(self.types.underlying(got)) else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`answer(r, m)` takes a `reply of R`, and this is {} [8.2]",
+                    self.types.describe(got)
+                ),
+            );
+            return Typed::Unknown;
+        };
+        let want = *r;
+        self.message_arg(call, args, 1, want);
+        Typed::Unknown
     }
 
     /// `send(mb, m)` [8.2]: "takes a `mailbox of R` or a `task of R`".

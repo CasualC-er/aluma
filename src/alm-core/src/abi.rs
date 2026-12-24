@@ -230,6 +230,12 @@ pub mod sym {
     /// `(ptr a) -> i64` — the scale of a stored decimal.
     pub const DEC_SCALE: &str = "alm_dec_scale";
 
+    /// `() -> i64` — this task's own inbox word (§12.4).
+    ///
+    /// Only the `alm_start` wrapper calls it, to bind the initial task's queue for the
+    /// `inbox` form of `start` [9.1]. A spawned task's inbox is bound by the runtime at
+    /// step 4 and arrives in its word block, so nothing else needs to ask.
+    pub const INBOX: &str = "alm_inbox";
     /// `(ptr code) -> i32` — the program's `start`, in one signature whatever form
     /// [9.1] gave it (`abi.md` §10). **Emitted by `almbe`, called by `almrt`**: the one
     /// symbol that goes the other way, which is why it is not in `ALL`.
@@ -244,8 +250,9 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 22] = [
+    pub const ALL: [&str; 23] = [
         TASK,
+        INBOX,
         ENTER,
         LEAVE,
         CHARGE,

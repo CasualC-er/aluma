@@ -1,0 +1,22 @@
+# name: messages from two tasks arrive in sender-number then send order
+# source: documentation/language_reference.md:8.3
+mode = run
+main = Two.alm
+# [8.3] step 5: "messages and answers are appended to their queues, ordered by the sender's
+# task number and then by send order". Two children send two messages each into their
+# parent's queue in the same round, so both halves of that order are load-bearing at once.
+#
+# The parent reaches them with `self(queue)` [8.2] passed as a `spawn` argument, which is
+# the only way a link travels [8.10] -- and the `inbox` form of `start` [9.1] is what gives
+# the initial task a queue to link to.
+#
+# Reversing step 5's sort prints task 2's pair first, which is what this case is for: the
+# arrival order at the pending list is whatever the threads did, and nothing downstream may
+# depend on it.
+exit = 0
+
+[stdout]
+from 1 seq 1
+from 1 seq 2
+from 2 seq 1
+from 2 seq 2

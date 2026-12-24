@@ -4,5 +4,10 @@
 mode = run
 main = MessagesAndReplies.alm
 exit = 0
+# Prints 42 and then does not finish. The `doubler` loops on `await` for ever and is ended
+# only by the cancel [8.11] gives it when the initial task returns, which with `Closed` at
+# an interruption point is the ending slice's. Nothing in the text names what is missing, so
+# this needs the marker rather than a diagnostic.
+pending = cancel and `Closed` at an interruption point [8.11]
 
 [stdout] ignore

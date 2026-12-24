@@ -123,6 +123,16 @@ pub struct Manifest {
     /// Per-line expectations gathered from the sources' `#!error` and `#!warning`
     /// annotations.
     pub expected: Vec<Expected>,
+    /// From `pending = <why>`: this case compiles but does not yet *run* correctly, for a
+    /// reason the value names.
+    ///
+    /// For the one shape the other markers cannot express. A case that does not compile is
+    /// pending already -- the compiler says so, in the diagnostic -- but a program whose
+    /// missing feature is one the source never names is not: the store-and-client example
+    /// [8.2] waits for cancel, which nothing in its text mentions, and it would simply
+    /// hang. The harness still runs it and fails if it now passes, so a marker left behind
+    /// after its slice arrives is caught rather than inherited.
+    pub pending: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -275,6 +285,7 @@ impl Manifest {
                 "options" => "options",
                 "args" => "args",
                 "exit" => "exit",
+                "pending" => "pending",
                 _ => {
                     return Err(ParseError::UnknownKey {
                         line: lineno,
@@ -338,6 +349,7 @@ impl Manifest {
             Some(Expect::Ignore) | None => String::new(),
         };
 
+        let pending = keys.get("pending").map(|(_, v)| v.clone());
         Ok(Manifest {
             dir,
             name: name.unwrap_or_else(|| "unnamed".to_owned()),
@@ -348,6 +360,7 @@ impl Manifest {
             args: split("args"),
             stdin,
             exit,
+            pending,
             stdout: sections
                 .remove("stdout")
                 .unwrap_or(Expect::Exact(String::new())),

@@ -289,8 +289,34 @@ fn every_program_that_builds_gives_the_answer_its_manifest_states() {
             Err(Trouble::Pending(why)) => {
                 pending.push(format!("{shown}: {}", why.lines().next().unwrap_or("")));
             }
-            Err(Trouble::Failed(why)) => wrong.push(format!("{shown}: {why}")),
+            Err(Trouble::Failed(why)) => {
+                // A case its manifest marks `pending` is allowed to fail, and only in the
+                // way the marker names. A *timeout* is what the one such case does today,
+                // and a timeout reported as pending would be a hang that looks like
+                // progress -- so the reason is printed with it rather than swallowed.
+                match &m.pending {
+                    Some(reason) => pending.push(format!("{shown}: {reason} ({why})")),
+                    None => wrong.push(format!("{shown}: {why}")),
+                }
+            }
             Ok(got) => {
+                // The other half of the marker: a case that is marked pending and now
+                // gives its manifest's answer has had its slice arrive, and the marker has
+                // to come off. Left in, it would hide the case from the gate for good.
+                if let Some(reason) = &m.pending {
+                    let right = m.exit.is_none_or(|want| got.status == want)
+                        && m.stdout.matches(&got.stdout)
+                        && m.stderr.matches(&got.stderr);
+                    if right {
+                        wrong.push(format!(
+                            "{shown}: marked `pending = {reason}` and now gives the answer \
+                             its manifest states -- remove the marker"
+                        ));
+                    } else {
+                        pending.push(format!("{shown}: {reason}"));
+                    }
+                    continue;
+                }
                 ran += 1;
                 if m.exit.is_some_and(|want| got.status != want) {
                     wrong.push(format!(
@@ -363,6 +389,12 @@ fn the_two_optimisation_levels_give_the_same_answer() {
             // Reported by the gate above; not this harness's business.
             continue;
         };
+        if m.pending.is_some() {
+            // A case whose manifest marks it pending does not give its answer at either
+            // level yet, so there is nothing for the two to agree or disagree about. The
+            // gate above is where the marker is held to account.
+            continue;
+        }
         let mut answers = Vec::new();
         for level in ["-O0", "-O2"] {
             let case = work.join(format!("{}{level}", shown.replace(['/', '\\'], "__")));

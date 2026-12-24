@@ -527,6 +527,19 @@ pub(crate) fn slot_of_handle(handle: i64) -> Option<usize> {
     Some(slot)
 }
 
+/// Has the task in this slot ended? For `answer` [8.2].
+///
+/// A reply outlives its task -- the cell is program-wide, because every copy of the word
+/// counts against one cell -- so what `answer` has to ask is not whether the reply is still
+/// good but whether the queue it names is still there. A handle cannot be used for this:
+/// the slot comes from the cell, which holds no generation of its own.
+///
+/// Read from a running task's thread, which is sound for the reason `slot_of_handle`'s read
+/// is: the vector grows only at step 4, and `ended` is written only at a boundary.
+pub(crate) fn task_has_ended(slot: usize) -> bool {
+    registry().get(slot).is_none_or(|entry| entry.ended)
+}
+
 /// The task in a registry slot, for the boundary phase, if it is there to receive.
 ///
 /// `None` for a slot whose task has ended and for one that is still only reserved -- a
@@ -585,6 +598,16 @@ pub(crate) fn own_inbox() -> i64 {
         }
     }
     0
+}
+
+/// `alm_inbox()`: this task's own inbox word (abi §12.4).
+///
+/// Called only by the `alm_start` wrapper, for the `inbox` form of `start` [9.1]. A
+/// spawned task's inbox arrives in its word block, bound by step 4; the initial task has
+/// no `spawn` to have been bound at, so it asks.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_inbox() -> i64 {
+    own_inbox()
 }
 
 /// Owe an exception to the task that sent a message which did not fit [8.2].

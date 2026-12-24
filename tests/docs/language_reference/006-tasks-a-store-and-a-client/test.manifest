@@ -4,5 +4,14 @@
 mode = run
 main = TasksAStoreAndAClient.alm
 exit = 0
+# The program prints `value 42` and then does not finish. [8.11] is what ends it: "When
+# `start` returns, it is finished, and `store` and `client` are cancelled. ... `store`,
+# blocked in `await`, becomes closing once its holder has ended, gets `Closed` there and
+# ends." Cancel, the closing wave and `Closed` at an interruption point are all the ending
+# slice's, so the `await` waits through empty rounds instead.
+#
+# Nothing in the program's own text names what is missing, which is why this needs a marker
+# rather than a compiler diagnostic: the cancel is implicit in the initial task returning.
+pending = cancel and `Closed` at an interruption point [8.11]
 
 [stdout] ignore

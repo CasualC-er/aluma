@@ -1,0 +1,17 @@
+# name: a `spawn` copies a graph argument at the call
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Graph.alm
+# "Plain data is copied as a message is copied (8.2)" [8.1], and [8.2] copies "the objects
+# reachable from `m` at the moment of the call". The parent writes `head.value := 100`
+# *after* the `spawn` and the child still sums 1 + 2: a copy deferred to the boundary that
+# starts the task would print 102.
+#
+# The child reaches the second node through the first, so the copy is a walk and not one
+# object: a shallow copy would hand the child the parent's pointer and the sum would be
+# whatever that memory held.
+exit = 0
+
+[stdout]
+parent done
+sum 3

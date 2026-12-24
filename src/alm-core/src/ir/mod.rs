@@ -530,6 +530,18 @@ fn event_text(e: steps::Event) -> &'static str {
     }
 }
 
+/// One argument of an [`Instr::Spawn`], as abi §12.4 lays it out.
+///
+/// `word` is a place of the caller's, read at the call. `ty` is the message type of a
+/// copied argument and `None` for one passed through: that split is [8.1]'s own, which
+/// copies "plain data ... as a message is copied (8.2)" while "`reply` and `view` values
+/// are copied by identity".
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SpawnArg {
+    pub word: Place,
+    pub ty: Option<TypeId>,
+}
+
 /// One IR instruction (`ir.md` §3).
 ///
 /// Three-address: a result place and operand places. The variants are grouped as
@@ -753,6 +765,33 @@ pub enum Instr {
         args: Vec<Place>,
         site: Site,
     },
+    /// `spawn(body, args...)` [8.1]: start a task, bind its parameters, return its handle.
+    ///
+    /// A `spawn` with no arguments is an ordinary call to `std::spawn`, and stays one. This
+    /// instruction exists for the arguments, which the calling convention cannot carry:
+    /// each copied one needs its own descriptor (abi §13), as a `send` needs the one for
+    /// its message type, and a call's argument list has room for places only. The runtime
+    /// also cannot bind the parameters itself -- it would have to call a signature it
+    /// learns at run time -- so the backend synthesizes a thunk of one fixed shape per
+    /// body, which is the other thing only the backend can write (abi §12.4).
+    ///
+    /// `kinds` says, per argument, what the runtime does with the word: a plain word is
+    /// passed through, and a message word is the root of a graph copied as [8.2] copies a
+    /// message. A `ty` is present exactly for the message kind.
+    ///
+    /// The step charge is split, as [8.4]'s "1 plus the copy price of the copied arguments"
+    /// is: the 1 is charged at the call site, where it is known, and the copy price by the
+    /// runtime, which is where the object count exists (ADR-006).
+    Spawn {
+        dst: Place,
+        module: String,
+        name: String,
+        /// True when the body's first parameter is an `inbox of R`, which the runtime binds
+        /// to the task's own queue rather than to an argument [8.1].
+        inbox: bool,
+        args: Vec<SpawnArg>,
+        site: Site,
+    },
     /// `send(mb, m)` [8.2]: copy the graph at `message` into the queue `target` names.
     ///
     /// An instruction of its own, where `spawn` and `sync` are ordinary calls, because this
@@ -769,6 +808,11 @@ pub enum Instr {
         target: Place,
         message: Place,
         ty: TypeId,
+        /// `answer(r, m)` rather than `send(mb, m)` [8.2]: the target is a `reply of R` and
+        /// one of its answers is used up. One instruction, because [8.2] defines the one in
+        /// terms of the other -- "sends the message `m` to the task that made the reply, as
+        /// `send` does" -- and [8.3] step 5 appends both in one order.
+        reply: bool,
         site: Site,
     },
     /// `receive(inbox, m)` [8.2]: take the oldest receivable message, or answer false.
@@ -783,6 +827,11 @@ pub enum Instr {
         inbox: Place,
         into: Place,
         ty: TypeId,
+        /// `await` rather than `receive`: "if no message is receivable it blocks the task
+        /// until the first round in which one is" [8.2]. One instruction and not two,
+        /// because everything else about them is the same sentence -- and the backend
+        /// reaches a different entry point, so nothing downstream has to branch on it.
+        wait: bool,
         site: Site,
     },
     /// The code address of a named procedure, in a place of `Procedure` type.
@@ -1288,13 +1337,35 @@ pub fn instr_text(i: &Instr) -> String {
         ),
         Instr::Nil { dst } => format!("nil {}", place_text(*dst)),
         Instr::Release { place, site } => format!("release {} @{}", place_text(*place), site.0),
+        Instr::Spawn {
+            dst,
+            module,
+            name,
+            inbox,
+            args,
+            site,
+        } => format!(
+            "{} = spawn {module}::{name}{} ({}) @{}",
+            place_text(*dst),
+            if *inbox { " inbox" } else { "" },
+            args.iter()
+                .map(|a| match a.ty {
+                    Some(ty) => format!("{} : t{}", place_text(a.word), ty.0),
+                    None => place_text(a.word),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            site.0
+        ),
         Instr::Send {
             target,
             message,
             ty,
+            reply,
             site,
         } => format!(
-            "send {}, {} : t{} @{}",
+            "{} {}, {} : t{} @{}",
+            if *reply { "answer" } else { "send" },
             place_text(*target),
             place_text(*message),
             ty.0,
@@ -1305,10 +1376,12 @@ pub fn instr_text(i: &Instr) -> String {
             inbox,
             into,
             ty,
+            wait,
             site,
         } => format!(
-            "{} = receive {}, {} : t{} @{}",
+            "{} = {} {}, {} : t{} @{}",
             place_text(*dst),
+            if *wait { "await" } else { "receive" },
             place_text(*inbox),
             place_text(*into),
             ty.0,
