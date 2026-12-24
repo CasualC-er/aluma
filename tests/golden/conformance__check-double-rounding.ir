@@ -41,130 +41,219 @@ constants
 module std (elided: see conformance__std.ir)
 module Rounding
   proc Rounding::start params=0 result=- places=0 defers=0
-    slot 0 : 6
-    slot 1 : 6
-    slot 2 : 6
+    slot 0 : 6 owns
+    slot 1 : 6 owns
+    slot 2 : 6 owns
     slot 3 : 1 owns
-    slot 4 : 6
-    slot 5 : 6
-    slot 6 : 6
-    slot 7 : 6
-    slot 8 : 6
-    slot 9 : 7
-    slot 10 : 6
-    slot 11 : 7
-    slot 12 : 6
-    slot 13 : 7
-    slot 14 : 7
-    slot 15 : 7
-    slot 16 : 6
-    slot 17 : 7
-    slot 18 : 6
-    slot 19 : 7
-    slot 20 : 6
-    slot 21 : 7
-    slot 22 : 6
-    slot 23 : 7
-    slot 24 : 6
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    slot 6 : 6 owns
+    slot 7 : 6 owns
+    slot 8 : 6 owns
+    slot 9 : 7 owns
+    slot 10 : 6 owns
+    slot 11 : 7 owns
+    slot 12 : 6 owns
+    slot 13 : 7 owns
+    slot 14 : 7 owns
+    slot 15 : 7 owns
+    slot 16 : 6 owns
+    slot 17 : 7 owns
+    slot 18 : 6 owns
+    slot 19 : 7 owns
+    slot 20 : 6 owns
+    slot 21 : 7 owns
+    slot 22 : 6 owns
+    slot 23 : 7 owns
+    slot 24 : 6 owns
     slot 25 : 1 owns
     slot 26 : 2
     slot 27 : 2
-    slot 28 : 6
-    slot 29 : 6
-    slot 30 : 6
-    slot 31 : 7
-    slot 32 : 6
-    slot 33 : 7
-    slot 34 : 6
+    slot 28 : 6 owns
+    slot 29 : 6 owns
+    slot 30 : 6 owns
+    slot 31 : 7 owns
+    slot 32 : 6 owns
+    slot 33 : 7 owns
+    slot 34 : 6 owns
     site 0 "10v00"
-    site 1 "3v00"
-    site 2 "a / b"
-    site 3 "divide(a, b, 2)"
-    site 4 "rescale(a, 2)"
-    site 5 "a / b + 1v00"
-    site 6 "a / b + a / b"
-    site 7 "divide(a, b, 4)"
-    site 8 "divide(a, b, 4) + 1v00"
-    site 9 "divide(a, b, 4, RoundHalfEven)"
-    site 10 "divide(a, b, 4, RoundHalfEven) + 1v00"
-    site 11 "\"1.005\""
-    site 12 "s := \"1.005\""
-    site 13 "strFixed(s, 2)"
-    site 14 "strFixed(s, 2) + 1v00"
+    site 1 "a := 10v00"
+    site 2 "3v00"
+    site 3 "b := 3v00"
+    site 4 "a / b"
+    site 5 "x := rounded a / b"
+    site 6 "divide(a, b, 2)"
+    site 7 "x := rounded divide(a, b, 2)"
+    site 8 "rescale(a, 2)"
+    site 9 "x := rounded rescale(a, 2)"
+    site 10 "a / b + 1v00"
+    site 11 "x := rounded a / b + 1v00"
+    site 12 "a / b + a / b"
+    site 13 "x := rounded a / b + a / b"
+    site 14 "divide(a, b, 4)"
+    site 15 "divide(a, b, 4) + 1v00"
+    site 16 "x := rounded divide(a, b, 4) + 1v00"
+    site 17 "divide(a, b, 4, RoundHalfEven)"
+    site 18 "divide(a, b, 4, RoundHalfEven) + 1v00"
+    site 19 "x := rounded divide(a, b, 4, RoundHalfEven) + 1v00"
+    site 20 "\"1.005\""
+    site 21 "s := \"1.005\""
+    site 22 "strFixed(s, 2)"
+    site 23 "strFixed(s, 2) + 1v00"
+    site 24 "x := rounded strFixed(s, 2) + 1v00"
+    site 25 "x := a / b + 1v00"
     L0:
       charge 1 entry
       charge 1 stmt
       load s4 k9
-      copy s0 s4
+      chargedyn release s0
+      release s0 @0
+      move s0 s4
+      chargedyn release s4
+      release s4 @1
       charge 1 stmt
       load s5 k10
-      copy s1 s5
+      chargedyn release s1
+      release s1 @2
+      move s1 s5
+      chargedyn release s5
+      release s5 @3
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s6 s0 s1 scale=2 - rounded @2
-      copy s2 s6
+      ddiv s6 s0 s1 scale=2 - rounded @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s6
+      chargedyn release s6
+      release s6 @5
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s7 s0 s1 scale=2 - rounded @3
-      copy s2 s7
+      ddiv s7 s0 s1 scale=2 - rounded @6
+      chargedyn release s2
+      release s2 @6
+      move s2 s7
+      chargedyn release s7
+      release s7 @7
       charge 1 stmt
-      rescale s8 s0 scale=2 - rounded @4
-      copy s2 s8
+      rescale s8 s0 scale=2 - rounded @8
+      chargedyn release s2
+      release s2 @8
+      move s2 s8
+      chargedyn release s8
+      release s8 @9
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s9 s0 s1 scale=4 - rounded @2
+      ddiv s9 s0 s1 scale=4 - rounded @4
       load s10 k11
       chargedyn fixedadd s9 s10
-      dadd s11 s9 s10 @5
-      rescale s12 s11 scale=2 - rounded @5
-      copy s2 s12
+      dadd s11 s9 s10 @10
+      rescale s12 s11 scale=2 - rounded @10
+      chargedyn release s2
+      release s2 @10
+      move s2 s12
+      chargedyn release s12
+      release s12 @11
+      chargedyn release s11
+      release s11 @11
+      chargedyn release s10
+      release s10 @11
+      chargedyn release s9
+      release s9 @11
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s13 s0 s1 scale=4 - rounded @2
+      ddiv s13 s0 s1 scale=4 - rounded @4
       chargedyn fixedmul s0 s1
-      ddiv s14 s0 s1 scale=4 - rounded @2
+      ddiv s14 s0 s1 scale=4 - rounded @4
       chargedyn fixedadd s13 s14
-      dadd s15 s13 s14 @6
-      rescale s16 s15 scale=2 - rounded @6
-      copy s2 s16
+      dadd s15 s13 s14 @12
+      rescale s16 s15 scale=2 - rounded @12
+      chargedyn release s2
+      release s2 @12
+      move s2 s16
+      chargedyn release s16
+      release s16 @13
+      chargedyn release s15
+      release s15 @13
+      chargedyn release s14
+      release s14 @13
+      chargedyn release s13
+      release s13 @13
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s17 s0 s1 scale=4 - rounded @7
+      ddiv s17 s0 s1 scale=4 - rounded @14
       load s18 k11
       chargedyn fixedadd s17 s18
-      dadd s19 s17 s18 @8
-      rescale s20 s19 scale=2 - rounded @8
-      copy s2 s20
+      dadd s19 s17 s18 @15
+      rescale s20 s19 scale=2 - rounded @15
+      chargedyn release s2
+      release s2 @15
+      move s2 s20
+      chargedyn release s20
+      release s20 @16
+      chargedyn release s19
+      release s19 @16
+      chargedyn release s18
+      release s18 @16
+      chargedyn release s17
+      release s17 @16
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s21 s0 s1 scale=4 RoundHalfEven rounded @9
+      ddiv s21 s0 s1 scale=4 RoundHalfEven rounded @17
       load s22 k11
       chargedyn fixedadd s21 s22
-      dadd s23 s21 s22 @10
-      rescale s24 s23 scale=2 - rounded @10
-      copy s2 s24
+      dadd s23 s21 s22 @18
+      rescale s24 s23 scale=2 - rounded @18
+      chargedyn release s2
+      release s2 @18
+      move s2 s24
+      chargedyn release s24
+      release s24 @19
+      chargedyn release s23
+      release s23 @19
+      chargedyn release s22
+      release s22 @19
+      chargedyn release s21
+      release s21 @19
       charge 1 stmt
       charge 2 copy
-      newtext s25 k12 @11
+      newtext s25 k12 @20
       chargedyn release s3
-      release s3 @11
+      release s3 @20
       move s3 s25
       chargedyn release s25
-      release s25 @12
+      release s25 @21
       charge 1 stmt
       load s26 k13
       load s27 k1
-      s28 = call std::fixed$parse(s3, s26, s27) @13
+      s28 = call std::fixed$parse(s3, s26, s27) @22
       load s29 k11
       chargedyn fixedadd s28 s29
-      dadd s30 s28 s29 @14
-      copy s2 s30
+      dadd s30 s28 s29 @23
+      chargedyn release s2
+      release s2 @23
+      move s2 s30
+      chargedyn release s30
+      release s30 @24
+      chargedyn release s29
+      release s29 @24
+      chargedyn release s28
+      release s28 @24
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s31 s0 s1 scale=4 - exact @2
+      ddiv s31 s0 s1 scale=4 - exact @4
       load s32 k11
       chargedyn fixedadd s31 s32
-      dadd s33 s31 s32 @5
-      rescale s34 s33 scale=2 - exact @5
-      copy s2 s34
+      dadd s33 s31 s32 @10
+      rescale s34 s33 scale=2 - exact @10
+      chargedyn release s2
+      release s2 @10
+      move s2 s34
+      chargedyn release s34
+      release s34 @25
+      chargedyn release s33
+      release s33 @25
+      chargedyn release s32
+      release s32 @25
+      chargedyn release s31
+      release s31 @25
       ret

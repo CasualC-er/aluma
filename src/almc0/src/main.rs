@@ -63,6 +63,13 @@ fn take_std(argv: &mut Vec<String>) -> Result<Option<String>, String> {
     if argv.iter().any(|a| a == "--std") {
         return Err("`--std` was given twice".to_owned());
     }
+    // Checked here, because `load` falls back to the built-in stub for a `std` it cannot
+    // read. The stub has no signatures, so every call into the library is then refused
+    // one by one -- "almc0 does not lower a call to `concat` yet" for a path with a typo
+    // in it, which names neither the cause nor the fix.
+    if !std::path::Path::new(&dir).join("std.alm").is_file() {
+        return Err(format!("`--std {dir}` does not hold `std.alm`"));
+    }
     Ok(Some(dir))
 }
 

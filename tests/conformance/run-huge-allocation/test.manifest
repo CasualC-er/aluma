@@ -1,0 +1,13 @@
+# name: an allocation too large to price refuses, and does not grant budget
+# source: documentation/language_reference.md:8.5
+mode = run
+main = Huge.alm
+options = --strict-steps --steps 200
+exit = 1
+
+[stdout]
+too expensive
+
+[stderr]
+uncaught OutOfSteps in Huge::spin (task 1)
+  called from: Huge::start

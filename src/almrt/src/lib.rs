@@ -263,9 +263,20 @@ const PREFIX: usize = abi::object::PREFIX as usize;
 ///
 /// # Safety
 /// `ty` is a type descriptor, or null.
+///
+/// **Saturating throughout.** `n` is the program's number, so every product here can
+/// overflow: `new(array of int, maxint)` wrapped `n * element` to a far smaller buffer,
+/// which is a heap overflow on the first index past it, and could wrap the unit count
+/// negative so that the limit check in `alm_new` passed trivially. Saturating instead
+/// makes both answers *too large*, which the limit check and the allocator then refuse --
+/// [8.5] wants `OutOfMemory` for a length this size, and refusing is how it says so.
 unsafe fn shape(ty: *const TypeDesc, n: i64) -> (usize, i64) {
+    // Negative lengths are refused in `alm_new` before this is called; clamping here as
+    // well keeps the casts below from wrapping if another caller ever appears.
+    let n = n.max(0);
+    let bytes = |per: usize| (n as usize).saturating_mul(per);
     if ty.is_null() {
-        return (n as usize * abi::WORD as usize, 1 + n);
+        return (bytes(abi::WORD as usize), n.saturating_add(1));
     }
     let element = unsafe { (*ty).element_bytes } as usize;
     if element == 0 {
@@ -290,7 +301,10 @@ unsafe fn shape(ty: *const TypeDesc, n: i64) -> (usize, i64) {
         let per = i64::from(unsafe { (*ty).units }).max(1) as u64;
         elements.saturating_mul(per)
     };
-    (n as usize * element, 1 + payload as i64)
+    (
+        bytes(element),
+        i64::try_from(payload).unwrap_or(i64::MAX).saturating_add(1),
+    )
 }
 
 // -- Entry points (abi §7) -------------------------------------------------------
@@ -367,7 +381,12 @@ pub unsafe extern "C" fn alm_leave(frame: *mut Frame) {
 #[unsafe(no_mangle)]
 pub extern "C" fn alm_charge(steps: i64) -> i32 {
     let t = task();
-    t.steps -= steps;
+    // A charge is never negative: every row of [8.4] is a cost. Clamped rather than
+    // trusted, because this is the trust boundary -- a negative amount *grants* budget,
+    // and the one that got here came from a run-time price whose arithmetic had wrapped,
+    // which turned a refused allocation into an enormous budget and `--strict-steps` into
+    // no limit at all. The emitted arithmetic saturates now; this is the net under it.
+    t.steps = t.steps.saturating_sub(steps.max(0));
     if t.steps > 0 {
         return abi::status::OK;
     }
@@ -381,6 +400,23 @@ pub extern "C" fn alm_charge(steps: i64) -> i32 {
     }
     park();
     abi::status::OK
+}
+
+/// `(i64 steps) -> void` — spend the budget without raising or parking (abi §7).
+///
+/// The charges of a frame's teardown: the frame-unwind row, the deferred calls and the
+/// owner releases. [8.4]'s "an operation cannot be interrupted" covers the exit, so the
+/// balance goes negative and the task stops at its next ordinary charge -- in the caller,
+/// or in whatever runs after the handler.
+///
+/// A separate entry point and not `alm_charge` with the status ignored, because ignoring
+/// the status is not enough: under `--strict-steps` the charge *raises*, which overwrites
+/// the exception in flight. A program that raised `IndexRange` reported `OutOfSteps`
+/// against the right expression, and its deferred calls ran twice.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_charge_quiet(steps: i64) {
+    let t = task();
+    t.steps = t.steps.saturating_sub(steps.max(0));
 }
 
 /// `() -> void` — park until a round refreshes the budget [8.4].
@@ -450,13 +486,25 @@ pub unsafe extern "C" fn alm_new(ty: *const TypeDesc, n: i64) -> *mut u8 {
     }
     let (payload, cost) = unsafe { shape(ty, n) };
     let t = task();
-    if t.live + cost > t.limit {
+    // Saturating: `cost` can be `i64::MAX` for a length `shape` had to clamp, and a sum
+    // that wrapped would compare as *under* the limit -- the one case this check exists
+    // to catch.
+    if t.live.saturating_add(cost) > t.limit {
         raise(alm_core::Predefined::OutOfMemory);
         return std::ptr::null_mut();
     }
-    let bytes = PREFIX + payload;
     let align = 8;
-    let layout = Layout::from_size_align(bytes, align).expect("a valid layout");
+    // `from_size_align` refuses a size that rounding up to the alignment would overflow,
+    // and `checked_add` the prefix before it: a layout this large is `OutOfMemory` [8.5],
+    // not a panic. `expect` here aborted the process on `new(array of int, maxint)`.
+    let layout = PREFIX
+        .checked_add(payload)
+        .and_then(|bytes| Layout::from_size_align(bytes, align).ok());
+    let Some(layout) = layout else {
+        raise(alm_core::Predefined::OutOfMemory);
+        return std::ptr::null_mut();
+    };
+    let bytes = layout.size();
     // **Zeroed**, not merely allocated. Nothing initializes a fresh object: the compiler
     // emits the allocation and then the program's own assignments, so an `int` field
     // reads 0 and a `ref` field reads `nil` only because the storage came back zeroed
@@ -576,19 +624,27 @@ pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -
     let handle = unsafe { base.add(8).cast::<i64>().read() } as usize;
 
     let table = objects();
-    if let Some(entry) = table.get_mut(handle) {
-        // The generation moves on before the storage is reused, which is what makes a
-        // later tap dereference answer `StaleTap` instead of reading a new object.
-        // Never back to 0: 0 is the tap of `nil` and must not become a valid one.
-        entry.generation = match entry.generation.wrapping_add(1) {
-            0 => 1,
-            g => g,
-        };
-        entry.payload = std::ptr::null_mut();
-        let layout = Layout::from_size_align(entry.bytes, entry.align).expect("the layout it had");
-        unsafe { dealloc(base, layout) };
-        free_handles().push(handle);
-    }
+    // No entry for this handle means the prefix did not come from `alm_new` -- the word
+    // being released was not a reference to a live object at all. Nothing can make that
+    // right: freeing is impossible without the layout the entry holds, and carrying on
+    // would return a plausible count and uncount storage that was never counted, so the
+    // live size would quietly drift from what is actually held. It is a fault in the
+    // runtime or in generated code, so it says so and stops rather than continuing with
+    // accounting it knows to be wrong.
+    let Some(entry) = table.get_mut(handle) else {
+        panic!("alm_release: handle {handle} is not a live object (abi §11)");
+    };
+    // The generation moves on before the storage is reused, which is what makes a
+    // later tap dereference answer `StaleTap` instead of reading a new object.
+    // Never back to 0: 0 is the tap of `nil` and must not become a valid one.
+    entry.generation = match entry.generation.wrapping_add(1) {
+        0 => 1,
+        g => g,
+    };
+    entry.payload = std::ptr::null_mut();
+    let layout = Layout::from_size_align(entry.bytes, entry.align).expect("the layout it had");
+    unsafe { dealloc(base, layout) };
+    free_handles().push(handle);
     task().live -= unsafe { shape(ty, length) }.1;
     unsafe { *place = std::ptr::null_mut() };
     freed + 1

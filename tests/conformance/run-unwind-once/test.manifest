@@ -1,0 +1,14 @@
+# name: a frame unwinds once, with one deferred call and the right exception
+# source: documentation/language_reference.md:5.1
+mode = run
+main = Unwind.alm
+options = --strict-steps --steps 20
+exit = 1
+
+[stdout]
+deferred
+
+[stderr]
+uncaught IndexRange in Unwind::boom (task 1)
+  evaluating: a[k]
+  called from: Unwind::start

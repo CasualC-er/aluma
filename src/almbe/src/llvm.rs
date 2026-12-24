@@ -111,6 +111,7 @@ impl Emitter<'_> {
             (abi::sym::ENTER, "i32 @alm_enter(ptr)"),
             (abi::sym::LEAVE, "void @alm_leave(ptr)"),
             (abi::sym::CHARGE, "i32 @alm_charge(i64)"),
+            (abi::sym::CHARGE_QUIET, "void @alm_charge_quiet(i64)"),
             (abi::sym::YIELD, "void @alm_yield()"),
             (abi::sym::NEW, "ptr @alm_new(ptr, i64)"),
             (abi::sym::RELEASE, "i64 @alm_release(ptr, ptr)"),
@@ -243,8 +244,20 @@ impl Emitter<'_> {
             return Ok(name.clone());
         }
         let types = &self.program.types;
+        // Whether this describes an *array* is a property of `ty`, not of what it points
+        // at, and it has to be decided before anything else: an array of records and a
+        // record are both reached through a `ref`, and unwrapping first makes them
+        // indistinguishable. Deciding it second gave `ref array of R` a single-object
+        // descriptor -- `alm_new` then sized one record instead of n, and the release
+        // walk read an element as if it were the whole object. For an element that owns
+        // references that is a misaligned dereference and an abort; for `ref array of
+        // fixed` it is a leak of every element.
+        let array_of = match types.get(types.underlying(ty)) {
+            IrType::RefArray(element) => Some(*element),
+            _ => None,
+        };
         let object = match types.get(types.underlying(ty)) {
-            IrType::Ref(inner) | IrType::RefArray(inner) => *inner,
+            IrType::Ref(inner) => *inner,
             // Not a reference: `release` of an inline record walks the record itself.
             _ => ty,
         };
@@ -255,7 +268,32 @@ impl Emitter<'_> {
 
         let types = &self.program.types;
         let body = match types.get(types.underlying(object)) {
-            IrType::Record { .. } if !types.owns_references(object) => {
+            // An array first, whatever its element is.
+            _ if array_of.is_some() => {
+                let element = array_of.expect("checked just above");
+                let bytes = element_bytes(types, element)?;
+                // [8.4] prices a `ref array of T` at `1 + n × size(T)`, so the element's
+                // unit count has to travel with the descriptor: the length is not in the
+                // type, and `alm_new` has only the length. Without it an array of
+                // three-unit records is priced as an array of words, and the compiler's
+                // charge and the runtime's live size disagree about the same object.
+                let units = types.units(element);
+                if !types.owns_storage(element) {
+                    format!("{{ i32 0, i32 {bytes}, i32 {units}, i32 0, ptr null }}")
+                } else {
+                    // Kind 2 (abi §13): `members` is one row describing the element and
+                    // `count` is its words, so the release walk treats an element exactly
+                    // as it treats a field.
+                    let words = slot_words(&self.program.types, element)?;
+                    let row = self.member_row(0, element)?;
+                    let table = format!("{name}.element");
+                    self.m.global(format!(
+                        "{table} = private unnamed_addr constant [1 x {{ i32, i32, ptr }}] [{row}]"
+                    ));
+                    format!("{{ i32 2, i32 {bytes}, i32 {units}, i32 {words}, ptr {table} }}")
+                }
+            }
+            IrType::Record { .. } if !types.owns_storage(object) => {
                 let words = slot_words(types, object)?;
                 format!("{{ i32 0, i32 0, i32 {}, i32 0, ptr null }}", 1 + words)
             }
@@ -275,38 +313,11 @@ impl Emitter<'_> {
             IrType::Fixed { .. } => {
                 format!("{{ i32 0, i32 {}, i32 0, i32 0, ptr null }}", abi::WORD)
             }
-            _ => {
-                // A `ref array`. Its *elements* holding references is kind 2, which
-                // needs the element walk and arrives with arrays of records.
-                let element = match types.get(types.underlying(ty)) {
-                    IrType::RefArray(e) => *e,
-                    other => {
-                        return Err(NotYet(format!(
-                            "a type descriptor for {other:?}, which is neither a record nor an array"
-                        )));
-                    }
-                };
-                let bytes = element_bytes(types, element)?;
-                // [8.4] prices a `ref array of T` at `1 + n × size(T)`, so the element's
-                // unit count has to travel with the descriptor: the length is not in the
-                // type, and `alm_new` has only the length. Without it an array of
-                // three-unit records is priced as an array of words, and the compiler's
-                // charge and the runtime's live size disagree about the same object.
-                let units = types.units(element);
-                if !types.owns_references(element) {
-                    format!("{{ i32 0, i32 {bytes}, i32 {units}, i32 0, ptr null }}")
-                } else {
-                    // Kind 2 (abi §13): `members` is one row describing the element and
-                    // `count` is its words, so the release walk treats an element exactly
-                    // as it treats a field.
-                    let words = slot_words(&self.program.types, element)?;
-                    let row = self.member_row(0, element)?;
-                    let table = format!("{name}.element");
-                    self.m.global(format!(
-                        "{table} = private unnamed_addr constant [1 x {{ i32, i32, ptr }}] [{row}]"
-                    ));
-                    format!("{{ i32 2, i32 {bytes}, i32 {units}, i32 {words}, ptr {table} }}")
-                }
+            other => {
+                return Err(NotYet(format!(
+                    "a type descriptor for {other:?}, which is neither a record, a \
+                     decimal nor an array"
+                )));
             }
         };
         self.m.global(format!(
@@ -323,7 +334,7 @@ impl Emitter<'_> {
     /// released, which is kind 2 of §4 and the number a borrowing frame slot gets.
     fn member_row(&mut self, word: u64, ty: TypeId) -> Result<String, NotYet> {
         let types = &self.program.types;
-        let owns = types.owns_references(ty);
+        let owns = types.owns_storage(ty);
         let aggregate = matches!(
             types.get(types.underlying(ty)),
             IrType::Record { .. } | IrType::Array { .. }
@@ -598,6 +609,9 @@ struct Function<'p, 'e, 'a> {
     /// Whether anything branched to the shared exception exit, so it is emitted only
     /// when a procedure can actually fail.
     unwinds: bool,
+    /// Set while the frame is being dismantled -- the deferred calls and the owner
+    /// releases of either exit. A charge emitted here is **not** tested; see `charge`.
+    teardown: bool,
     /// One entry per `defer` statement, in recording order (ir §3.7).
     ///
     /// The count is a property of the text — `defer` cannot appear in a `while` — so the
@@ -719,6 +733,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             regions,
             here: Vec::new(),
             unwinds: false,
+            teardown: false,
             defers: Vec::new(),
             exit_status: None,
         };
@@ -830,9 +845,20 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         self.e
             .m
             .line(format!("{ok} = icmp eq i32 {pushed}, {}", abi::status::OK));
-        self.e
-            .m
-            .line("br i1 {ok}, label %L0, label %entry.failed".replace("{ok}", &ok.to_string()));
+        self.e.m.line(format!(
+            "br i1 {ok}, label %{}, label %entry.failed",
+            // The procedure's *first* block, not `L0`: lowering happens to label the
+            // entry block 0 and the verifier does not require it, so any other
+            // producer of verified IR -- a round-tripped artifact, a fuzzed fixture,
+            // a second front end -- would have had control enter at the wrong block.
+            self.label(
+                self.proc
+                    .blocks
+                    .first()
+                    .expect("a procedure has at least one block")
+                    .label
+            )
+        ));
         self.e.m.flush_left("entry.failed:");
         self.e.m.line(format!("ret i32 {}", abi::status::RAISED));
 
@@ -857,8 +883,10 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         if self.unwinds {
             self.e.m.flush_left("unwind:");
             self.unwind_charge();
+            self.teardown = true;
             self.run_defers(abi::status::RAISED)?;
             self.release_owners(None)?;
+            self.teardown = false;
             self.leave(abi::status::RAISED)?;
         }
         self.e.m.flush_left("}");
@@ -1156,9 +1184,25 @@ impl Function<'_, '_, '_> {
                     ir::CmpOp::Lt => "slt",
                     ir::CmpOp::Le => "sle",
                 };
-                let out = self.e.m.reg();
-                self.e.m.line(format!("{out} = icmp {pred} {ty} {l}, {r}"));
-                self.store(*dst, "i1", &out.to_string())
+                if self.is_fixed(*left)? {
+                    // A decimal is a *pointer* to its limbs (abi §11.1), so `icmp` on the
+                    // word compares addresses. [7.4]: "comparison is by numeric value, so
+                    // `1v5 = 1v50`" -- two freshly allocated objects at different
+                    // addresses, and the only way to ask is the runtime's own compare,
+                    // which answers -1, 0 or 1 and already documents that very sentence.
+                    let three = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{three} = call i64 @{}(ptr {l}, ptr {r})",
+                        abi::sym::DEC_CMP
+                    ));
+                    let out = self.e.m.reg();
+                    self.e.m.line(format!("{out} = icmp {pred} i64 {three}, 0"));
+                    self.store(*dst, "i1", &out.to_string())
+                } else {
+                    let out = self.e.m.reg();
+                    self.e.m.line(format!("{out} = icmp {pred} {ty} {l}, {r}"));
+                    self.store(*dst, "i1", &out.to_string())
+                }
             }
             Instr::Same { dst, left, right } => {
                 // `~` is reference identity [7.1]: the pointers, not what they point at.
@@ -1520,31 +1564,62 @@ impl Function<'_, '_, '_> {
                 };
                 let per = element_bytes(&self.e.program.types, *element)?;
                 let (n, _) = self.load(*operand)?;
-                // Unchecked throughout: this is the runtime's own bookkeeping, not the
-                // program's arithmetic, and a length so large that it overflows here is
-                // one [8.5] wants `OutOfMemory` for, which `alm_new` raises.
+                // **Saturating throughout.** `n` is the program's number, and a product
+                // that wrapped came out *negative* -- which `alm_charge` subtracts, so a
+                // failed giant allocation handed the task an enormous budget and
+                // `--strict-steps` stopped being a limit. Saturating makes an
+                // unrepresentable price `i64::MAX` instead, which spends the budget
+                // rather than granting it, and the allocation that follows raises
+                // `OutOfMemory` [8.5] as it already did.
+                // `llvm.sadd.sat` exists; there is no plain `llvm.smul.sat`, so a
+                // saturating multiply is the checked one with the overflow bit selected
+                // away. Both operands here are non-negative -- a negative length raises
+                // `NegativeSize` in `alm_new` -- so saturating upward is the only
+                // direction that matters.
+                let sat_add = |m: &mut Module, a: &str, b: &str| {
+                    let r = m.reg();
+                    m.line(format!(
+                        "{r} = call i64 @llvm.sadd.sat.i64(i64 {a}, i64 {b})"
+                    ));
+                    r
+                };
+                let sat_mul = |m: &mut Module, a: &str, b: &str| {
+                    let pair = m.reg();
+                    m.line(format!(
+                        "{pair} = call {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64 {a}, \
+                         i64 {b})"
+                    ));
+                    let v = m.reg();
+                    let over = m.reg();
+                    let r = m.reg();
+                    m.line(format!("{v} = extractvalue {{ i64, i1 }} {pair}, 0"));
+                    m.line(format!("{over} = extractvalue {{ i64, i1 }} {pair}, 1"));
+                    m.line(format!("{r} = select i1 {over}, i64 {}, i64 {v}", i64::MAX));
+                    r
+                };
                 let payload = if per == 1 {
                     // [8.4]: "an array of `n` bytes is ⌈n / 8⌉".
-                    let up = self.e.m.reg();
+                    let up = sat_add(&mut self.e.m, &n.to_string(), "7");
                     let eighth = self.e.m.reg();
-                    self.e.m.line(format!("{up} = add i64 {n}, 7"));
                     self.e.m.line(format!("{eighth} = sdiv i64 {up}, 8"));
                     eighth.to_string()
                 } else {
-                    n.to_string()
+                    // "`ref array of T`: 1 + n × size(T)" [8.4] -- `size(T)` in *units*,
+                    // which is not 1 for a record or a wide `fixed`. Charging `n` priced
+                    // an array of three-unit records as an array of words and undercounted
+                    // every allocation of one by a factor of its element's size.
+                    let units = self.e.program.types.units(*element).max(1);
+                    sat_mul(&mut self.e.m, &n.to_string(), &units.to_string()).to_string()
                 };
                 // One unit of header, then the elements; the copy price is one step per
                 // object plus one per 16 units, rounded up.
-                let units = self.e.m.reg();
-                let rounded = self.e.m.reg();
+                let units = sat_add(&mut self.e.m, &payload, "1");
+                let rounded = sat_add(&mut self.e.m, &units.to_string(), "15");
                 let sixteenths = self.e.m.reg();
-                let price = self.e.m.reg();
-                self.e.m.line(format!("{units} = add i64 {payload}, 1"));
-                self.e.m.line(format!("{rounded} = add i64 {units}, 15"));
                 self.e
                     .m
                     .line(format!("{sixteenths} = sdiv i64 {rounded}, 16"));
-                self.e.m.line(format!("{price} = add i64 {sixteenths}, 1"));
+                let price = sat_add(&mut self.e.m, &sixteenths.to_string(), "1");
                 self.charge(&price.to_string(), *event)
             }
             // [8.4] prices a `fixed` add or subtract at "the limb count of the larger
@@ -1619,6 +1694,27 @@ impl Function<'_, '_, '_> {
     /// that ran for two minutes on a budget of sixty steps.
     fn charge(&mut self, steps: &str, event: steps::Event) -> Result<(), NotYet> {
         let _ = event;
+        if self.teardown {
+            // **Not tested while the frame is being dismantled**, for the reason
+            // `unwind_charge` already gives for the frame charge beside it: [8.4]'s "an
+            // operation cannot be interrupted" covers the exit, and the balance still goes
+            // negative, so the task stops at its next charge -- in the caller, or in
+            // whatever runs after the handler.
+            //
+            // Testing it was a loop back into the block that is doing the dismantling.
+            // `fail_label` answers `unwind` whenever no region is open, and neither exit
+            // is inside one, so a release charge that raised re-entered `unwind:` from the
+            // top: the frame was charged for unwinding twice, every deferred call ran a
+            // second time (the `recorded` flag is a record of what to run, not of what has
+            // run), and `raise` replaced the exception in flight -- so a program that
+            // raised `IndexRange` reported `OutOfSteps` against the right expression.
+            // Reproduced at `--strict-steps --steps 20`.
+            self.e.m.line(format!(
+                "call void @{}(i64 {steps})",
+                abi::sym::CHARGE_QUIET
+            ));
+            return Ok(());
+        }
         let got = self.e.m.reg();
         self.e.m.line(format!(
             "{got} = call i32 @{}(i64 {steps})",
@@ -2354,14 +2450,15 @@ impl Function<'_, '_, '_> {
             let word = self.slot_word(i);
             self.e.m.line(format!("store {ty} {zero}, ptr {word}"));
         }
-        // The `fixed` slots are here too, for the reason the slot map gives: the frame
-        // owns a decimal's storage even though a decimal is a value (abi §11.1).
+        // A `fixed` slot is in the map like any other owner now: `owns_storage` counts a
+        // decimal's limbs as storage (abi §11.1), so this no longer asks separately -- and
+        // while it did, a `fixed` *field* of a record was released by nobody.
         let mut owning: Vec<u32> = Vec::new();
         for i in 0..self.proc.slots.len() as u32 {
             if moved_out == Some(Place::Slot(i)) {
                 continue;
             }
-            if self.proc.slots[i as usize].owns || self.is_fixed(Place::Slot(i))? {
+            if self.proc.slots[i as usize].owns {
                 owning.push(i);
             }
         }
@@ -2493,14 +2590,13 @@ impl Function<'_, '_, '_> {
         let steps = steps::Event::FrameUnwind
             .constant_steps()
             .expect("a constant row of the step table");
-        let spent = self.e.m.reg();
+        // The quiet entry point, not `alm_charge` with the status dropped: dropping the
+        // status is not enough, because under `--strict-steps` the charge itself raises
+        // and replaces the exception in flight.
         self.e.m.line(format!(
-            "{spent} = call i32 @{}(i64 {steps})",
-            abi::sym::CHARGE
+            "call void @{}(i64 {steps})",
+            abi::sym::CHARGE_QUIET
         ));
-        self.e
-            .m
-            .line(format!("; {spent} is not tested: see `unwind_charge`"));
     }
 
     fn leave(&mut self, status: i32) -> Result<(), NotYet> {
@@ -2526,8 +2622,10 @@ impl Function<'_, '_, '_> {
             let (r, ty) = self.load(v)?;
             self.e.m.line(format!("store {ty} {r}, ptr %out"));
         }
+        self.teardown = true;
         self.run_defers(abi::status::OK)?;
         self.release_owners(value)?;
+        self.teardown = false;
         self.leave(abi::status::OK)
     }
 }

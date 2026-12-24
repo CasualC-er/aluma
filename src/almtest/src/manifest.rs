@@ -232,10 +232,13 @@ impl Manifest {
                 _ => {}
             }
 
-            if let Some((_, lines, ..)) = current.as_mut() {
+            if let Some((name, lines, ..)) = current.as_mut() {
                 // A comment here would be indistinguishable from expected output that
-                // happens to start with `#`, so neither reading is guessed at.
-                if raw.trim_start().starts_with('#') {
+                // happens to start with `#`, so neither reading is guessed at. Only where
+                // the body is *matched*, though: `[stdin]` is given to the program as
+                // written, so a line starting with `#` is input and nothing else, and
+                // refusing it left no way to write one.
+                if *name != "stdin" && raw.trim_start().starts_with('#') {
                     return Err(ParseError::CommentInSection {
                         line: lineno,
                         text: raw.trim().to_owned(),

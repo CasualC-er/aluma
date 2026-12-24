@@ -341,24 +341,38 @@ fn rounding_steps_round_where_seven_four_says() {
 
     // "Division `/` gives the quotient at the sum of the two scales": 2 + 2 = 4, and the
     // destination is scale 4, so nothing is rescaled afterwards.
-    let exact = after("ddiv s6", 2);
+    //
+    // What follows is the store, not a `copy`: a `fixed` slot owns its limbs (abi §11.1),
+    // so overwriting one releases the old decimal first and then moves (A-013). It was a
+    // `copy` while a `fixed` slot did not own -- which is to say that assigning to a
+    // `fixed` variable leaked its previous value.
+    let exact = after("ddiv s6", 6);
     assert!(exact[0].contains("scale=4"), "{exact:?}");
     assert!(
-        !exact[0].contains("rounded") && exact[1].starts_with("copy"),
+        !exact[0].contains("rounded"),
+        "an exact division is not rounded: {exact:?}"
+    );
+    assert!(
+        !exact.iter().any(|l| l.starts_with("rescale")),
         "an exact division needs no rescale after it: {exact:?}"
+    );
+    assert!(
+        exact.iter().any(|l| l.starts_with("release s2"))
+            && exact.iter().any(|l| l.starts_with("move s2")),
+        "the old decimal is released before the new one lands (A-013): {exact:?}"
     );
 
     // Single rounding, the whole point of the rule: one division, rounded once "to the
     // smaller of its own scale and the destination's scale, so the assignment loses
     // nothing more". Scale 2, not 4, and no rescale follows — a second rescale here
     // would be the second rounding the rule exists to prevent.
-    let single = after("ddiv s7", 2);
+    let single = after("ddiv s7", 6);
     assert!(
         single[0].contains("scale=2") && single[0].contains("rounded"),
         "{single:?}"
     );
     assert!(
-        single[1].starts_with("copy"),
+        !single.iter().any(|l| l.starts_with("rescale")),
         "single rounding emits no rescale: {single:?}"
     );
 
@@ -391,9 +405,9 @@ fn rounding_steps_round_where_seven_four_says() {
 
     // "Addition and subtraction are exact, with the larger of the two scales": both
     // operands are scale 2 here, so the result is, and nothing is rescaled.
-    let add = after("dadd s14", 2);
+    let add = after("dadd s14", 6);
     assert!(
-        add[1].starts_with("copy"),
+        !add.iter().any(|l| l.starts_with("rescale")),
         "an exact add needs no rescale: {add:?}"
     );
 

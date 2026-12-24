@@ -386,16 +386,15 @@ module std
     site 1 "raise IndexRange"
     site 2 "raise NegativeSize"
     site 3 "n"
-    site 4 "start + take"
-    site 5 "len(s) - start"
-    site 6 "new(array of char, take)"
-    site 7 "r := new(array of char, take)"
-    site 8 "0"
-    site 9 "r[i]"
-    site 10 "s[start + i]"
-    site 11 "start + i"
-    site 12 "i + 1"
-    site 13 "r"
+    site 4 "len(s) - start"
+    site 5 "new(array of char, take)"
+    site 6 "r := new(array of char, take)"
+    site 7 "0"
+    site 8 "r[i]"
+    site 9 "s[start + i]"
+    site 10 "start + i"
+    site 11 "i + 1"
+    site 12 "r"
     L0:
       charge 1 entry
       charge 1 cond
@@ -433,14 +432,14 @@ module std
       charge 1 stmt
       copy s4 s2
       charge 1 cond
-      iadd s13 s1 s4 @4
-      s14 = call std::len(s0) @0
-      lt s15 s14 s13
+      s13 = call std::len(s0) @0
+      isub s14 s13 s1 @4
+      lt s15 s14 s4
       brif s15 L12 L13
     L12:
       charge 1 stmt
       s16 = call std::len(s0) @0
-      isub s17 s16 s1 @5
+      isub s17 s16 s1 @4
       copy s4 s17
       br L11
     L13:
@@ -448,12 +447,12 @@ module std
     L11:
       charge 1 stmt
       chargedyn copy s4
-      newarray s18 0 s4 @6
+      newarray s18 0 s4 @5
       chargedyn release s3
-      release s3 @6
+      release s3 @5
       move s3 s18
       chargedyn release s18
-      release s18 @7
+      release s18 @6
       charge 1 stmt
       load s19 k0
       copy s5 s19
@@ -464,19 +463,19 @@ module std
       brif s20 L16 L15
     L16:
       charge 1 stmt
-      p0 = elem s3 s5 ref @9
-      iadd s21 s1 s5 @11
-      p1 = elem s0 s21 ref @10
+      p0 = elem s3 s5 ref @8
+      iadd s21 s1 s5 @10
+      p1 = elem s0 s21 ref @9
       copy p0 p1
       charge 1 stmt
       load s22 k1
-      iadd s23 s5 s22 @12
+      iadd s23 s5 s22 @11
       copy s5 s23
       br L14
     L15:
       charge 1 stmt
       chargedyn release s24
-      release s24 @13
+      release s24 @12
       move s24 s3
       ret s24
     L17:

@@ -43,16 +43,16 @@ constants
 module std (elided: see conformance__std.ir)
 module NamedNumberTypes
   proc NamedNumberTypes::start params=0 result=2 places=0 defers=0
-    slot 0 : 7
-    slot 1 : 7
-    slot 2 : 7
-    slot 3 : 8
-    slot 4 : 6
-    slot 5 : 6
-    slot 6 : 9
-    slot 7 : 7
-    slot 8 : 6
-    slot 9 : 6
+    slot 0 : 7 owns
+    slot 1 : 7 owns
+    slot 2 : 7 owns
+    slot 3 : 8 owns
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    slot 6 : 9 owns
+    slot 7 : 7 owns
+    slot 8 : 6 owns
+    slot 9 : 6 owns
     slot 10 : 2
     slot 11 : 2
     slot 12 : 2
@@ -61,31 +61,55 @@ module NamedNumberTypes
     slot 15 : 2
     slot 16 : 3
     site 0 "19v99"
-    site 1 "price * 0v19"
-    site 2 "price + tax"
-    site 3 "5v00"
-    site 4 "truncate(total)"
+    site 1 "price := 19v99"
+    site 2 "price * 0v19"
+    site 3 "tax := rounded price * 0v19"
+    site 4 "price + tax"
+    site 5 "total := price + tax"
+    site 6 "5v00"
+    site 7 "fare := 5v00"
+    site 8 "truncate(total)"
     L0:
       charge 1 entry
       charge 1 stmt
       load s4 k9
-      copy s0 s4
+      chargedyn release s0
+      release s0 @0
+      move s0 s4
+      chargedyn release s4
+      release s4 @1
       charge 1 stmt
       load s5 k10
       chargedyn fixedmul s0 s5
-      dmul s6 s0 s5 @1
-      rescale s7 s6 scale=2 - rounded @1
-      copy s1 s7
+      dmul s6 s0 s5 @2
+      rescale s7 s6 scale=2 - rounded @2
+      chargedyn release s1
+      release s1 @2
+      move s1 s7
+      chargedyn release s7
+      release s7 @3
+      chargedyn release s6
+      release s6 @3
+      chargedyn release s5
+      release s5 @3
       charge 1 stmt
       chargedyn fixedadd s0 s1
-      dadd s8 s0 s1 @2
-      copy s2 s8
+      dadd s8 s0 s1 @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s8
+      chargedyn release s8
+      release s8 @5
       charge 1 stmt
       load s9 k11
-      copy s3 s9
+      chargedyn release s3
+      release s3 @6
+      move s3 s9
+      chargedyn release s9
+      release s9 @7
       charge 1 stmt
       load s11 k12
-      s12 = call std::fixed$whole(s2, s11) @4
+      s12 = call std::fixed$whole(s2, s11) @8
       copy s10 s12
       load s13 k0
       le s14 s13 s10
@@ -95,7 +119,7 @@ module NamedNumberTypes
       le s16 s10 s15
       brif s16 L3 L2
     L2:
-      raise ::Overflow @4
+      raise ::Overflow @8
     L3:
       ret s10
     L4:

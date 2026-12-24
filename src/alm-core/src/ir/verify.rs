@@ -379,22 +379,30 @@ impl<'a> Verifier<'a> {
     /// `None` for a procedure with no result *and* for one this program does not define:
     /// the runtime's own procedures (abi §12) are declared nowhere in the artifact, so
     /// nothing here knows their shapes, and `defined_here` is what tells the two apart.
-    fn result_of(&self, module: &str, name: &str) -> Option<TypeId> {
-        self.program
+    /// How many parameters a callee declares, and whether it has a result -- for either
+    /// kind of callee, since a `call` names both the same way (abi §5).
+    ///
+    /// Two separate half-answers were here before: an arity check that only looked at
+    /// runtime-supplied names, and a result check that only looked at ones the program
+    /// defines. Between them a user procedure could be called with the wrong number of
+    /// arguments and a `std` one with a result could be called with nowhere to put it --
+    /// the first desynchronises the callee's frame from the caller's arguments, and the
+    /// second is the store through a null `%out` the arm below exists to prevent.
+    fn signature_of(&self, module: &str, name: &str) -> Option<(usize, bool)> {
+        if module == crate::library::MODULE
+            && let Some(l) = crate::library::supplied(name)
+        {
+            return Some((l.params as usize, l.result));
+        }
+        let proc = self
+            .program
             .modules
             .iter()
             .find(|m| m.name == module)?
             .procedures
             .iter()
-            .find(|p| p.name == name)?
-            .result
-    }
-
-    fn defined_here(&self, module: &str, name: &str) -> bool {
-        self.program
-            .modules
-            .iter()
-            .any(|m| m.name == module && m.procedures.iter().any(|p| p.name == name))
+            .find(|p| p.name == name)?;
+        Some((proc.params as usize, proc.result.is_some()))
     }
 
     fn has_procedure(&self, module: &str, name: &str) -> bool {
@@ -466,10 +474,10 @@ impl<'a> Verifier<'a> {
                      borrows and is released by the caller [7.2]"
                 ));
             }
-            if slot.borrows && !types.owns_references(slot.ty) {
+            if slot.borrows && !types.owns_storage(slot.ty) {
                 pending.push(format!(
-                    "slot {i} is marked as borrowing but its type owns no reference; \
-                     the flag says `owns_references` and not `owns`"
+                    "slot {i} is marked as borrowing but its type owns no storage; \
+                     the flag says `owns_storage` and not `owns`"
                 ));
             }
             if slot.borrows && slot.owns {
@@ -480,7 +488,12 @@ impl<'a> Verifier<'a> {
                      object without owning it [7.2, 7.6]"
                 ));
             }
-            let owns = !slot.borrows && types.owns_references(slot.ty);
+            // `owns_storage` and not `owns_references`: a decimal's limbs are an object
+            // (abi §11.1), so the word holding one owns storage exactly as a `ref` does,
+            // and the slot map's job is to say "a release walk must look here". While the
+            // two were separate questions, a `fixed` slot was released by a special case
+            // in the backend and a `fixed` *field* was released by nobody.
+            let owns = !slot.borrows && types.owns_storage(slot.ty);
             if slot.owns != owns {
                 pending.push(format!(
                     "slot {i}'s slot map says owns={} but its type and its borrowing \
@@ -770,14 +783,12 @@ impl<'a> Verifier<'a> {
                     args,
                     ..
                 } => {
-                    if module == crate::library::MODULE
-                        && let Some(l) = crate::library::supplied(name)
-                        && args.len() != l.params as usize
+                    if let Some((params, _)) = self.signature_of(module, name)
+                        && args.len() != params
                     {
                         bad(format!(
-                            "calls std::{name} with {} arguments; the runtime supplies it with {}",
-                            args.len(),
-                            l.params
+                            "calls {module}::{name} with {} arguments; it declares {params}",
+                            args.len()
                         ));
                     }
                     if !self.has_procedure(module, name) {
@@ -791,17 +802,47 @@ impl<'a> Verifier<'a> {
                     // discarded result is a temporary, not an absent place (`void f(x)` on
                     // a procedure that has one). Nothing checked this, and the way it
                     // fails is a store to address zero inside the callee.
-                    if self.result_of(module, name).is_some() {
-                        if dst.is_none() {
+                    match self.signature_of(module, name) {
+                        Some((_, true)) if dst.is_none() => {
                             bad(format!(
                                 "calls {module}::{name}, which has a result, without a \
                                  place to put it (abi §5)"
                             ));
                         }
-                    } else if dst.is_some() && self.defined_here(module, name) {
-                        bad(format!(
-                            "puts a result somewhere, but {module}::{name} has none"
-                        ));
+                        Some((_, false)) if dst.is_some() => {
+                            bad(format!(
+                                "puts a result somewhere, but {module}::{name} has none"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                // A decimal result is a *fresh object*, and the old value of `dst` is
+                // released to make room for it (abi §11.1). The release happens while the
+                // operands are already in hand, so a `dst` that named an operand would
+                // free the storage the operation is about to read. Lowering has always
+                // used a fresh temporary; nothing said so, which made it a contract the
+                // backend relied on and no one checked.
+                Instr::Dec {
+                    dst, left, right, ..
+                }
+                | Instr::DecDiv {
+                    dst, left, right, ..
+                } => {
+                    if dst == left || dst == right {
+                        bad("a decimal operation puts its result in one of its own \
+                             operands; the operand is released before the operation reads \
+                             it (abi §11.1)"
+                            .to_owned());
+                    }
+                }
+                Instr::DecNeg { dst, src } | Instr::Rescale { dst, src, .. } => {
+                    if dst == src {
+                        bad(
+                            "a decimal operation puts its result in its own operand; the \
+                             operand is released before the operation reads it (abi §11.1)"
+                                .to_owned(),
+                        );
                     }
                 }
                 Instr::ProcOf { module, name, .. } => {
@@ -1764,11 +1805,11 @@ mod tests {
         });
         assert_eq!(verify(&p), vec![]);
 
-        // And the flag is about `owns_references`, not about holding any reference: a
+        // And the flag is about `owns_storage`, not about holding any reference: a
         // `tap` owns nothing, so marking one as borrowing says nothing true.
         let mut p = sum();
         p.modules[0].procedures[0].slots[2].borrows = true;
-        rejects(&p, "owns no reference");
+        rejects(&p, "owns no storage");
     }
 
     #[test]
@@ -2016,10 +2057,21 @@ mod tests {
             scale: 2,
         });
         p.modules[0].procedures[0].slots[1].ty = fx;
+        // A decimal's limbs are an object, so the slot map says a release walk must look
+        // here -- `owns_storage`, not `owns_references` (abi §11.1).
+        p.modules[0].procedures[0].slots[1].owns = true;
+        // A separate destination, since a decimal operation may not write into an operand
+        // it is about to read: slot 5.
+        p.modules[0].procedures[0].slots.push(Slot {
+            ty: fx,
+            owns: true,
+            borrows: false,
+            parameter: false,
+        });
         let instrs = body(&mut p, 2);
         instrs[2] = Instr::Dec {
             op: DecOp::Mul,
-            dst: Place::Slot(1),
+            dst: Place::Slot(5),
             left: Place::Slot(1),
             right: Place::Slot(1),
             site: Site(1),
@@ -2055,10 +2107,21 @@ mod tests {
                 scale: 2,
             });
             p.modules[0].procedures[0].slots[1].ty = fx;
+            // A decimal's limbs are an object, so the slot map says a release walk must look
+            // here -- `owns_storage`, not `owns_references` (abi §11.1).
+            p.modules[0].procedures[0].slots[1].owns = true;
+            // A separate destination, since a decimal operation may not write into an operand
+            // it is about to read: slot 5.
+            p.modules[0].procedures[0].slots.push(Slot {
+                ty: fx,
+                owns: true,
+                borrows: false,
+                parameter: false,
+            });
             let instrs = body(&mut p, 2);
             instrs[2] = Instr::Dec {
                 op: DecOp::Mul,
-                dst: Place::Slot(1),
+                dst: Place::Slot(5),
                 left: Place::Slot(1),
                 right: Place::Slot(1),
                 site: Site(1),

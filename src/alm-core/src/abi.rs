@@ -181,6 +181,12 @@ pub mod sym {
     pub const LEAVE: &str = "alm_leave";
     /// `(i64 steps) -> i32` — subtract and test; non-zero means the caller must yield.
     pub const CHARGE: &str = "alm_charge";
+    /// `(i64 steps) -> void` — spend the budget without raising or parking [8.4].
+    ///
+    /// For the charges of a frame's teardown. A raise there has nowhere coherent to go:
+    /// the frame is being dismantled, and a second exception over the one in flight
+    /// replaces it.
+    pub const CHARGE_QUIET: &str = "alm_charge_quiet";
     /// `() -> void` — park until a round refreshes the budget [8.4].
     pub const YIELD: &str = "alm_yield";
     /// `(ptr type, i64 n) -> ptr` — allocate; `n` is a length, 0 for a record.
@@ -240,11 +246,12 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 22] = [
+    pub const ALL: [&str; 23] = [
         TASK,
         ENTER,
         LEAVE,
         CHARGE,
+        CHARGE_QUIET,
         YIELD,
         NEW,
         RELEASE,

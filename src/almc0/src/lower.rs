@@ -661,7 +661,7 @@ impl Lowering<'_, '_> {
                 // A parameter borrows: the caller releases it [7.2]. The flag is set
                 // only where there is an owning reference to borrow.
                 owns: false,
-                borrows: self.ir_types.owns_references(ty),
+                borrows: self.ir_types.owns_storage(ty),
                 parameter: true,
             });
         }
@@ -678,7 +678,7 @@ impl Lowering<'_, '_> {
             named.insert(v.name.text.clone(), slots.len() as u32);
             slots.push(ir::Slot {
                 ty,
-                owns: self.ir_types.owns_references(ty),
+                owns: self.ir_types.owns_storage(ty),
                 borrows: false,
                 parameter: false,
             });
@@ -915,14 +915,14 @@ impl Body<'_, '_, '_> {
         self.slots.push(ir::Slot {
             ty,
             owns: false,
-            borrows: self.low.ir_types.owns_references(ty),
+            borrows: self.low.ir_types.owns_storage(ty),
             parameter: false,
         });
         ir::Place::Slot(i)
     }
 
     fn temp(&mut self, ty: ir::TypeId) -> ir::Place {
-        let owns = self.low.ir_types.owns_references(ty);
+        let owns = self.low.ir_types.owns_storage(ty);
         let i = self.slots.len() as u32;
         self.slots.push(ir::Slot {
             ty,
@@ -1140,7 +1140,7 @@ impl Body<'_, '_, '_> {
             from
         };
         let site = self.site(at);
-        let owns = self.low.ir_types.owns_references(ty);
+        let owns = self.low.ir_types.owns_storage(ty);
         if owns {
             // A-013: a source that lies *inside* an object is emptied before the target is
             // released, because the target's release may reach it. `s.top := s.top.link`
@@ -2615,8 +2615,11 @@ impl Body<'_, '_, '_> {
         // Through a procedure parameter: the callee is an address in a slot, not a name
         // [7.2], so there is no signature table entry and no module to resolve.
         if let Some(slot) = self.procedure_parameter(call) {
-            let ir::IrType::Procedure { params, .. } =
-                self.low.ir_types.get(self.slots[slot as usize].ty).clone()
+            let ir::IrType::Procedure {
+                params,
+                result,
+                has_result,
+            } = self.low.ir_types.get(self.slots[slot as usize].ty).clone()
             else {
                 return None;
             };
@@ -2625,6 +2628,16 @@ impl Body<'_, '_, '_> {
                 let want = params.get(i).copied().flatten();
                 args.push(self.value(a, want)?);
             }
+            // A discarded result still needs somewhere to go. abi §5 hands the callee a
+            // pointer to the result place and the callee stores through it on every path
+            // out, so `void f(x)` on a `proc(...): T` parameter has to pass a temporary
+            // and not a null -- the ordinary-call path does this, and this one did not,
+            // which made the verifier reject a program [6] allows.
+            let dst = match dst {
+                Some(place) => Some(place),
+                None if has_result => Some(self.temp(result?)),
+                None => None,
+            };
             let site = self.site(call.span);
             self.push(ir::Instr::CallP {
                 dst,

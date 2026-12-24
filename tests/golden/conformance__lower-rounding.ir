@@ -43,74 +43,129 @@ constants
 module std (elided: see conformance__std.ir)
 module Round
   proc Round::start params=0 result=- places=0 defers=0
-    slot 0 : 6
-    slot 1 : 6
-    slot 2 : 7
+    slot 0 : 6 owns
+    slot 1 : 6 owns
+    slot 2 : 7 owns
     slot 3 : 2
-    slot 4 : 6
-    slot 5 : 6
-    slot 6 : 7
-    slot 7 : 6
-    slot 8 : 7
-    slot 9 : 8
-    slot 10 : 6
-    slot 11 : 8
-    slot 12 : 6
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    slot 6 : 7 owns
+    slot 7 : 6 owns
+    slot 8 : 7 owns
+    slot 9 : 8 owns
+    slot 10 : 6 owns
+    slot 11 : 8 owns
+    slot 12 : 6 owns
     slot 13 : 2
-    slot 14 : 6
-    slot 15 : 9
-    slot 16 : 6
-    slot 17 : 10
-    slot 18 : 6
+    slot 14 : 6 owns
+    slot 15 : 9 owns
+    slot 16 : 6 owns
+    slot 17 : 10 owns
+    slot 18 : 6 owns
     site 0 "1v00"
-    site 1 "3v00"
-    site 2 "a / b"
-    site 3 "a / b + 1v00"
-    site 4 "a"
-    site 5 "a + b"
-    site 6 "1v005"
-    site 7 "1v0"
+    site 1 "a := 1v00"
+    site 2 "3v00"
+    site 3 "b := 3v00"
+    site 4 "a / b"
+    site 5 "q := a / b"
+    site 6 "a := rounded a / b"
+    site 7 "q := rounded a / b"
+    site 8 "a / b + 1v00"
+    site 9 "a := rounded a / b + 1v00"
+    site 10 "a"
+    site 11 "a + b"
+    site 12 "a := a + b"
+    site 13 "1v005"
+    site 14 "a := rounded 1v005"
+    site 15 "1v0"
+    site 16 "a := 1v0"
     L0:
       charge 1 entry
       charge 1 stmt
       load s4 k9
-      copy s0 s4
+      chargedyn release s0
+      release s0 @0
+      move s0 s4
+      chargedyn release s4
+      release s4 @1
       charge 1 stmt
       load s5 k10
-      copy s1 s5
+      chargedyn release s1
+      release s1 @2
+      move s1 s5
+      chargedyn release s5
+      release s5 @3
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s6 s0 s1 scale=4 - exact @2
-      copy s2 s6
+      ddiv s6 s0 s1 scale=4 - exact @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s6
+      chargedyn release s6
+      release s6 @5
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s7 s0 s1 scale=2 - rounded @2
-      copy s0 s7
+      ddiv s7 s0 s1 scale=2 - rounded @4
+      chargedyn release s0
+      release s0 @4
+      move s0 s7
+      chargedyn release s7
+      release s7 @6
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s8 s0 s1 scale=4 - rounded @2
-      copy s2 s8
+      ddiv s8 s0 s1 scale=4 - rounded @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s8
+      chargedyn release s8
+      release s8 @7
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s9 s0 s1 scale=4 - rounded @2
+      ddiv s9 s0 s1 scale=4 - rounded @4
       load s10 k9
       chargedyn fixedadd s9 s10
-      dadd s11 s9 s10 @3
-      rescale s12 s11 scale=2 - rounded @3
-      copy s0 s12
+      dadd s11 s9 s10 @8
+      rescale s12 s11 scale=2 - rounded @8
+      chargedyn release s0
+      release s0 @8
+      move s0 s12
+      chargedyn release s12
+      release s12 @9
+      chargedyn release s11
+      release s11 @9
+      chargedyn release s10
+      release s10 @9
+      chargedyn release s9
+      release s9 @9
       charge 1 stmt
-      rescale s13 s0 scale=0 - rounded @4
+      rescale s13 s0 scale=0 - rounded @10
       copy s3 s13
       charge 1 stmt
       chargedyn fixedadd s0 s1
-      dadd s14 s0 s1 @5
-      copy s0 s14
+      dadd s14 s0 s1 @11
+      chargedyn release s0
+      release s0 @11
+      move s0 s14
+      chargedyn release s14
+      release s14 @12
       charge 1 stmt
       load s15 k11
-      rescale s16 s15 scale=2 - rounded @6
-      copy s0 s16
+      rescale s16 s15 scale=2 - rounded @13
+      chargedyn release s0
+      release s0 @13
+      move s0 s16
+      chargedyn release s16
+      release s16 @14
+      chargedyn release s15
+      release s15 @14
       charge 1 stmt
       load s17 k12
-      rescale s18 s17 scale=2 - exact @7
-      copy s0 s18
+      rescale s18 s17 scale=2 - exact @15
+      chargedyn release s0
+      release s0 @15
+      move s0 s18
+      chargedyn release s18
+      release s18 @16
+      chargedyn release s17
+      release s17 @16
       ret

@@ -26,8 +26,17 @@ while [ $# -gt 0 ]; do
         -o) out=$2; shift 2 ;;
         -o*) out=${1#-o}; shift ;;
         -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-        # An option with a value, which almc0 takes as two arguments.
-        --steps|--memory|--depth|--grace|--shared|--std)
+        # `--std` is this script's to decide, not the caller's: it points at the repo's
+        # own library below, and forwarding one as well would pass almc0 two.
+        --std) echo "alm: --std is set by this script; it uses $root/lib/std" >&2; exit 2 ;;
+        # An option with a value, which almc0 takes as two arguments. This list is
+        # `alm_core::options::KNOWN_NAMES` minus `--strict-steps`, the one flag that takes
+        # none; a name missing from it is read as the source file instead. A restated list
+        # drifts, so `options::tests::the_driver_knows_every_option_that_takes_a_value`
+        # reads these lines and fails if the two disagree.
+        --max-digits|--steps|--memory|--tasks|--total-memory|--depth|--init-steps\
+        |--init-memory|--shared-memory|--grace|--grace-time|--socket-buffer|--handles\
+        |--seed|--path)
             options="$options $1 $2"; shift 2 ;;
         -*) options="$options $1"; shift ;;
         *)

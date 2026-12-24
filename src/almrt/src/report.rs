@@ -95,7 +95,13 @@ pub fn capture(exception: i32) {
 /// statement that something is wrong rather than a name.
 #[cfg(not(test))]
 fn declared(id: i32) -> String {
-    let index = id as usize - alm_core::Predefined::ALL.len();
+    // Checked, not assumed: this is the report path, which runs *because* something has
+    // already gone wrong, and `id as usize - len` on an id below the predefined count
+    // panics in a debug build and wraps to an enormous index in a release one. A report
+    // that cannot name the exception should say so, not fault.
+    let Some(index) = (id as usize).checked_sub(alm_core::Predefined::ALL.len()) else {
+        return format!("exception #{id}");
+    };
     // Sound: both globals are constants of exactly this shape in the linked program
     // (abi §6.1), and the count is what bounds the index.
     let count = unsafe { crate::ALM_EXCEPTION_COUNT } as usize;

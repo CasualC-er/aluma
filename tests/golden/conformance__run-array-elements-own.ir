@@ -1,0 +1,229 @@
+program main=Elements
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=4096
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Elements::Node { value:2@1 }
+  1 record Elements::Holder { head:4@1 }
+  2 int
+  3 named Elements::Node 0
+  4 ref 3
+  5 char
+  6 refarray 5
+  7 bool
+  8 refarray 6
+  9 taparray 5
+  10 named Elements::Holder 1
+  11 refarray 10
+  12 fixed(20,2)
+  13 refarray 12
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 4
+  10 fixed 125 scale 2
+  11 int 300
+  12 text "survived"
+  13 int 255
+module std (elided: see conformance__std.ir)
+module Elements
+  proc Elements::records params=0 result=- places=5 defers=0
+    slot 0 : 11 owns
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 11 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 7
+    slot 7 : 4 owns
+    slot 8 : 2
+    slot 9 : 2
+    site 0 "new(array of Holder, 4)"
+    site 1 "a := new(array of Holder, 4)"
+    site 2 "0"
+    site 3 "a[i].head"
+    site 4 "new(Node)"
+    site 5 "a[i].head := new(Node)"
+    site 6 "a[i].head.value"
+    site 7 "i"
+    site 8 "i + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k9
+      charge 2 copy
+      newarray s3 10 s2 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      load s4 k0
+      copy s1 s4
+      br L1
+    L1:
+      charge 1 cond
+      load s5 k9
+      lt s6 s1 s5
+      brif s6 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s0 s1 ref @3
+      p1 = field p0 0 ref @3
+      charge 2 copy
+      new s7 3 @4
+      chargedyn release p1
+      release p1 @4
+      move p1 s7
+      chargedyn release s7
+      release s7 @5
+      charge 1 stmt
+      p2 = elem s0 s1 ref @6
+      p3 = field p2 0 ref @6
+      p4 = field p3 0 ref @6
+      copy p4 s1
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s1 s8 @8
+      copy s1 s9
+      br L1
+    L2:
+      ret
+  proc Elements::decimals params=0 result=- places=1 defers=0
+    slot 0 : 13 owns
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 13 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 7
+    slot 7 : 12 owns
+    slot 8 : 2
+    slot 9 : 2
+    site 0 "new(array of fixed(20, 2), 4)"
+    site 1 "a := new(array of fixed(20, 2), 4)"
+    site 2 "0"
+    site 3 "a[i]"
+    site 4 "1v25"
+    site 5 "a[i] := 1v25"
+    site 6 "i + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k9
+      charge 2 copy
+      newarray s3 12 s2 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      load s4 k0
+      copy s1 s4
+      br L1
+    L1:
+      charge 1 cond
+      load s5 k9
+      lt s6 s1 s5
+      brif s6 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s0 s1 ref @3
+      load s7 k10
+      chargedyn release p0
+      release p0 @4
+      move p0 s7
+      chargedyn release s7
+      release s7 @5
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s1 s8 @6
+      copy s1 s9
+      br L1
+    L2:
+      ret
+  proc Elements::start params=0 result=2 places=0 defers=0
+    slot 0 : 2
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 7
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 6 owns
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 7
+    slot 11 : 2
+    slot 12 : 7
+    site 0 "0"
+    site 1 "records()"
+    site 2 "decimals()"
+    site 3 "i + 1"
+    site 4 "\"survived\""
+    site 5 "writeLine(\"survived\")"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s1 k0
+      copy s0 s1
+      br L1
+    L1:
+      charge 1 cond
+      load s2 k11
+      lt s3 s0 s2
+      brif s3 L3 L2
+    L3:
+      charge 1 stmt
+      call Elements::records() @1
+      charge 1 stmt
+      call Elements::decimals() @2
+      charge 1 stmt
+      load s4 k1
+      iadd s5 s0 s4 @3
+      copy s0 s5
+      br L1
+    L2:
+      charge 1 stmt
+      charge 2 copy
+      newtext s6 k12 @4
+      call std::writeLine(s6) @5
+      chargedyn release s6
+      release s6 @5
+      charge 1 stmt
+      load s8 k0
+      copy s7 s8
+      load s9 k0
+      le s10 s9 s7
+      brif s10 L4 L5
+    L4:
+      load s11 k13
+      le s12 s7 s11
+      brif s12 L6 L5
+    L5:
+      raise ::Overflow @0
+    L6:
+      ret s7
+    L7:
+      ret

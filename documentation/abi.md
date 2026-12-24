@@ -264,6 +264,7 @@ the amendment exists to preserve.
 | `alm_enter` | `(ptr frame) -> i32` | push a frame; `StackOverflow` past `--depth` |
 | `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
 | `alm_charge` | `(i64 steps) -> i32` | subtract and test; a **status** [8.4] |
+| `alm_charge_quiet` | `(i64 steps) -> void` | subtract only: never raises, never parks |
 | `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
 | `alm_new` | `(ptr type, i64 n) -> ptr` | allocate, payload zeroed; `n` is the length, 0 for a record |
 | `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
@@ -282,6 +283,20 @@ the amendment exists to preserve.
 | `alm_dec_rescale` | `(ptr out, ptr a, i64 scale, i64 mode, i64 rounded) -> i32` | `rescale` [7.4] |
 | `alm_dec_fits` | `(ptr a, i64 precision, i64 scale) -> i32` | the range check at an assignment |
 | `alm_dec_scale` | `(ptr a) -> i64` | the scale of a stored decimal |
+
+**`alm_charge_quiet` is for a frame's teardown**: the frame-unwind row, the deferred
+calls and the owner releases of either exit. [8.4]'s "an operation cannot be interrupted"
+covers the exit, so the balance simply goes negative and the task stops at its next
+ordinary charge -- in the caller, or in whatever runs after the handler.
+
+It is a separate entry point rather than `alm_charge` with the status dropped, because
+dropping the status is not enough. Under `--strict-steps` the charge *raises*, and a raise
+during teardown does two wrong things: it replaces the exception in flight, and -- while
+the status was also tested -- it branched back into the block doing the dismantling, since
+`fail_label` answers `unwind` whenever no region is open and neither exit is inside one.
+The frame was then charged for unwinding twice and every deferred call ran a second time,
+because the `recorded` flag is a record of what to run and not of what has run. A program
+that raised `IndexRange` reported `OutOfSteps` against the right expression.
 
 **`alm_charge` returns a status, and parks by itself.** The two things a spent budget can
 mean are not alike. Parking is "not an interruption point" [8.4] — the task simply does

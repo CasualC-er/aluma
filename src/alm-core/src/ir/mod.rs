@@ -285,9 +285,6 @@ impl Types {
         matches!(self.get(self.underlying(id)), IrType::Byte)
     }
 
-    /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
-    ///
-    /// The distinction assignment turns on: a `tap` is copied, an owner is moved [3.5].
     /// Is this `int` or `byte` — a whole number, not a `fixed`?
     ///
     /// The question [7.4] asks of every mixed operand: "an `int` acts as a `fixed` of
@@ -297,6 +294,9 @@ impl Types {
         matches!(self.get(self.underlying(id)), IrType::Int | IrType::Byte)
     }
 
+    /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
+    ///
+    /// The distinction assignment turns on: a `tap` is copied, an owner is moved [3.5].
     pub fn is_tap(&self, id: TypeId) -> bool {
         matches!(
             self.get(self.underlying(id)),
@@ -314,6 +314,28 @@ impl Types {
             IrType::Ref(_) | IrType::RefArray(_) => true,
             IrType::Record { fields, .. } => fields.iter().any(|f| self.owns_references(f.ty)),
             IrType::Array { element, .. } => self.owns_references(*element),
+            _ => false,
+        }
+    }
+
+    /// `true` if releasing this type has to give heap storage back -- which is
+    /// [`Self::owns_references`] **and** a `fixed`.
+    ///
+    /// A decimal is a value [7.4] but its limbs are an object (abi §11.1), so the word
+    /// holding it owns storage exactly as a `ref` does. The two questions were one for
+    /// as long as only frame slots asked them, because `release_owners` asks about a
+    /// `fixed` slot separately -- but a *member* has only its row to say so, and a
+    /// `fixed` field or element got `Plain`. A record with a `fixed` field then had a
+    /// kind-0 descriptor and leaked its decimal on every scope exit.
+    ///
+    /// Kept apart from `owns_references` rather than folded into it, because that one
+    /// also decides the IR's `owns`/`borrows` slot flags, which the verifier checks and
+    /// which `release_owners` would then act on twice for the same decimal.
+    pub fn owns_storage(&self, id: TypeId) -> bool {
+        match self.get(self.underlying(id)) {
+            IrType::Ref(_) | IrType::RefArray(_) | IrType::Fixed { .. } => true,
+            IrType::Record { fields, .. } => fields.iter().any(|f| self.owns_storage(f.ty)),
+            IrType::Array { element, .. } => self.owns_storage(*element),
             _ => false,
         }
     }

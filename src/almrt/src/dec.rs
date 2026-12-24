@@ -404,6 +404,29 @@ pub unsafe extern "C" fn int_power(out: *mut i64, b: *const i64, e: *const i64) 
         raise(alm_core::Predefined::NegativeSize);
         return abi::status::RAISED;
     }
+    // The three bases whose powers never grow are answered in closed form, because the
+    // loop below is only bounded by `Overflow`: with `|base| <= 1` nothing ever
+    // overflows, so `power(1, maxint)` ran 9.2e18 uninterruptible, uncharged iterations.
+    // [8.4] prices `int` arithmetic as free, so there is no row to charge per
+    // multiplication and no budget to stop it -- the loop has to be bounded instead.
+    match base {
+        0 => {
+            // 0^0 is 1; every other power of 0 is 0.
+            unsafe { out.write(i64::from(exponent == 0)) };
+            return abi::status::OK;
+        }
+        1 => {
+            unsafe { out.write(1) };
+            return abi::status::OK;
+        }
+        -1 => {
+            unsafe { out.write(if exponent % 2 == 0 { 1 } else { -1 }) };
+            return abi::status::OK;
+        }
+        _ => {}
+    }
+    // `|base| >= 2`, so the accumulator at least doubles each time and `Overflow` arrives
+    // within 63 iterations whatever the exponent is.
     let mut acc: i64 = 1;
     for _ in 0..exponent {
         // Checked, not wrapping: [9.5] says "with `Overflow` as usual", and [7.3] makes

@@ -144,18 +144,19 @@ module Tables
 module Reader
   proc Reader::start params=0 result=- places=4 defers=0
     slot 0 : 2
-    slot 1 : 7
+    slot 1 : 7 owns
     slot 2 : 2
     slot 3 : 2
     slot 4 : 2
     slot 5 : 2
     slot 6 : 2
-    slot 7 : 7
+    slot 7 : 7 owns
     site 0 "Tables::First[0]"
     site 1 "Tables::Second[1]"
     site 2 "Tables::Size"
     site 3 "Tables::own(2)"
     site 4 "Tables::Rate"
+    site 5 "r := Tables::Rate"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -177,5 +178,9 @@ module Reader
       copy s0 s5
       charge 1 stmt
       load s7 k11
-      copy s1 s7
+      chargedyn release s1
+      release s1 @4
+      move s1 s7
+      chargedyn release s7
+      release s7 @5
       ret

@@ -83,8 +83,12 @@ begin
   end;
   # "at most `n` of them": the tail is shorter than `n` whenever `start + n` passes the
   # end, and that is not an error.
+  # Written as a subtraction, not `start + take > len(s)`: `start` is inside the range
+  # and `take` can be any non-negative `int`, so the sum overflows and raises for a large
+  # `n` -- which contradicts the line above, since a tail shorter than `n` "is not an
+  # error". `len(s) - start` cannot overflow, `start` being in 0 to `len(s)`.
   take := n;
-  if start + take > len(s) then
+  if take > len(s) - start then
     take := len(s) - start;
   end;
   r := new(array of char, take);

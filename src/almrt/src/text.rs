@@ -62,7 +62,7 @@ pub(crate) unsafe fn read(s: *const u8) -> Option<String> {
     if s.is_null() {
         return Some(String::new());
     }
-    let length = unsafe { s.sub(16).cast::<i64>().read() };
+    let length = unsafe { s.sub(abi::object::PREFIX as usize).cast::<i64>().read() };
     let mut text = String::with_capacity(length as usize);
     for i in 0..length {
         let point = unsafe { s.cast::<u32>().add(i as usize).read() };

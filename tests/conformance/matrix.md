@@ -273,6 +273,16 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | indexing a fixed-length array is bounds-checked against the `n` in its type, raising `IndexRange` [7.3] | `tests/conformance/run-fixed-array` | tested |
 | a fixed-length array is a result type, read from the temporary that holds it [7.2] | `tests/conformance/run-fixed-array` | tested |
 | a frame that has evaluated nothing names no expression, rather than site 0 [7.5] | `tests/conformance/run-strict-steps-report` | tested (0 is a real site index; a zeroed frame reported `evaluating: 0`) |
+| a decimal compares by numeric value, so `1v5 = 1v50` [7.4, 7.1] | `tests/conformance/run-fixed-compare` | tested (was an `icmp` on the pointer: false for equal values, and ordering by address) |
+| a `fixed` field, element or variable owns its limbs and is released (abi §11.1) | `tests/conformance/run-fixed-field`, `tests/conformance/run-array-elements-own` | tested (one `owns_storage` question; while it was two, a field was released by nobody) |
+| an array whose elements own storage is sized and walked per element (abi §13 kind 2) | `tests/conformance/run-array-elements-own` | tested (array-ness is decided from the type `new` names, before unwrapping it) |
+| a decimal operation may not write into an operand it reads (abi §11.1) | `ir::verify::tests::a_decimal_operation_needs_its_dynamic_charge_first` (its fixture needs a separate destination now) | tested (the rule rejects a dst that is also an operand) |
+| a call names as many arguments as the callee declares, for either kind of callee (abi §5) | `ir::verify::signature_of` | tested (a user call had no arity check and a std call no result check) |
+| a frame unwinds once: one deferred call per `defer`, and the exception in flight is kept [5.1, 8.4] | `tests/conformance/run-unwind-once` | tested |
+| teardown charges spend the budget without raising (abi §7) | `tests/conformance/run-unwind-once` | tested |
+| an allocation too large to price raises rather than granting budget or aborting [8.5, 8.4] | `tests/conformance/run-huge-allocation` | tested |
+| `substring` clamps a long `n` instead of raising, as "not an error" says [9.4] | `tests/conformance/std` | partial (the clamp is pinned; the maximum-`int` case is not a corpus case) |
+| `power` is bounded: a base of 0, 1 or -1 is answered in closed form [9.5] | — | todo (fixed in almrt/src/dec.rs; `power(1, maxint)` ran 9.2e18 uncharged iterations and now answers at once, but no case pins it) |
 | rounds are numbered and start at 1 [8.3] | `almrt::tests::the_first_round_is_numbered_one` | tested (the counter itself; no program can read the number until Phase 6) |
 | a yield ends the round even with budget to spare, and the refresh still happens [8.3, 8.4] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` | tested |
 | a task in debt is idle for as many rounds as the debt, then runs with what is left [8.4] | `almrt::tests::a_debt_of_one_and_a_half_budgets_costs_two_rounds`, `::a_large_debt_costs_proportionally_many_rounds` | tested ([8.4] worked example; mutation-tested: advancing one round per park fails both) |
