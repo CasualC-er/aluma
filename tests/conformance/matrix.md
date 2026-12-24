@@ -428,12 +428,16 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | buffers are written in the order the files were opened, not in table order [9.3] | `file::tests::buffers_are_written_in_the_order_the_files_were_opened` | tested |
 | `open` takes `ModeRead`, `ModeWrite` (truncate or create) or `ModeAppend` [9.3] | `tests/conformance/run-files` | tested |
 | `close` flushes buffered output [9.3] | `tests/conformance/run-files` | tested |
-| `stdin()`, `stdout()`, `stderr()` are this task's handles, and `write(s)` means `write(stdout(), s)` [9.3] | `tests/conformance/run-files` | tested |
+| `stdin()`, `stdout()`, `stderr()` are this task's handles, and `write(s)` means `write(stdout(), s)` [9.3] | `tests/conformance/run-files` | tested (the bare form is written bare there, and the manifest separates the streams) |
 | a `File` is a handle and a generation, so a closed one stays distinguishable after its slot is reused (abi §11) | `tests/conformance/run-file-closed` | tested |
 | using a file after `close` raises `IOError`; using `nil` raises `NilReference` [9.3] | `tests/conformance/run-file-closed` | tested |
 | `readBytes(f, n)` answers up to `n` bytes, or `nil` at end of file [9.3] | `tests/conformance/run-file-bytes` | tested |
 | `writeBytes(f, a)` writes the elements of a `ref array of byte` [9.3] | `tests/conformance/run-file-bytes` | tested |
-| a `byte` is one byte as an array element and a word anywhere else [7.3], [8.4] | `tests/conformance/run-file-bytes` | tested |
+| a `byte` occupies a word in a slot and is accessed as one byte everywhere [7.3], abi §5 | `tests/conformance/run-byte-alias` | tested |
+| a `byte` array element passed as an argument is a true alias of that one byte [7.2] | `tests/conformance/run-byte-alias` | tested |
+| `readBytes(f, n)` does not reserve `n`: "up to `n` bytes" of a short file is a short array [9.3] | `tests/conformance/run-file-bytes` | tested |
+| `close(f)` writes `f`'s buffer and no other file's, since a close is not a round boundary [9.3] | `file::tests::closing_one_file_does_not_flush_another` | tested |
+| `close` of a stream with nothing buffered reports no failed write [9.3] | `file::tests::closing_a_stream_with_an_empty_buffer_is_not_a_failed_write` | tested |
 | text and byte operations on one file may be mixed [9.3] | `tests/conformance/run-file-bytes` | tested |
 | `exists`, `delete`, `rename`, `mkdir` work on paths, and `delete` of an absent path is `FileNotFound` [9.3] | `tests/conformance/run-file-paths` | tested |
 | `mkdir` of a path that exists already is `IOError` [9.3] | `tests/conformance/run-file-paths` | tested |

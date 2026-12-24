@@ -88,13 +88,12 @@ module Files
     site 14 "readLine(f)"
     site 15 "line := readLine(f)"
     site 16 "not line ~ nil"
-    site 17 "stdout()"
-    site 18 "writeLine(stdout(), line)"
-    site 19 "delete(\"alm-conformance-files.txt\")"
-    site 20 "stderr()"
-    site 21 "\"done\""
-    site 22 "writeLine(stderr(), \"done\")"
-    site 23 "0"
+    site 17 "writeLine(line)"
+    site 18 "delete(\"alm-conformance-files.txt\")"
+    site 19 "stderr()"
+    site 20 "\"done\""
+    site 21 "writeLine(stderr(), \"done\")"
+    site 22 "0"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -162,7 +161,7 @@ module Files
     L3:
       charge 1 stmt
       s18 = call std::stdout() @17
-      call std::writeLine(s18, s1) @18
+      call std::writeLine(s18, s1) @17
       charge 1 stmt
       s19 = call std::readLine(s0) @14
       chargedyn release s1
@@ -177,16 +176,16 @@ module Files
       charge 1 stmt
       charge 3 copy
       newtext s20 k9 @0
-      call std::delete(s20) @19
+      call std::delete(s20) @18
       chargedyn release s20
-      release s20 @19
+      release s20 @18
       charge 1 stmt
-      s21 = call std::stderr() @20
+      s21 = call std::stderr() @19
       charge 2 copy
-      newtext s22 k14 @21
-      call std::writeLine(s21, s22) @22
+      newtext s22 k14 @20
+      call std::writeLine(s21, s22) @21
       chargedyn release s22
-      release s22 @22
+      release s22 @21
       charge 1 stmt
       load s24 k0
       copy s23 s24
@@ -198,7 +197,7 @@ module Files
       le s28 s23 s27
       brif s28 L6 L5
     L5:
-      raise ::Overflow @23
+      raise ::Overflow @22
     L6:
       ret s23
     L7:

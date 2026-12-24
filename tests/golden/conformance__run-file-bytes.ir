@@ -42,7 +42,8 @@ constants
   14 text "alm-conformance-bytes.bin"
   15 int 8
   16 text "end"
-  17 int 255
+  17 int 999999999999
+  18 int 255
 module std (elided: see conformance__std.ir)
 module Bytes
   proc Bytes::start params=0 result=2 places=4 defers=0
@@ -88,13 +89,21 @@ module Bytes
     slot 39 : 3
     slot 40 : 6
     slot 41 : 1 owns
-    slot 42 : 1 owns
+    slot 42 : 6
     slot 43 : 2
-    slot 44 : 2
-    slot 45 : 2
-    slot 46 : 3
-    slot 47 : 2
-    slot 48 : 3
+    slot 44 : 1 owns
+    slot 45 : 8 owns
+    slot 46 : 2
+    slot 47 : 6
+    slot 48 : 1 owns
+    slot 49 : 2
+    slot 50 : 1 owns
+    slot 51 : 2
+    slot 52 : 2
+    slot 53 : 2
+    slot 54 : 3
+    slot 55 : 2
+    slot 56 : 3
     site 0 "new(array of byte, 3)"
     site 1 "out := new(array of byte, 3)"
     site 2 "out[0]"
@@ -125,7 +134,9 @@ module Bytes
     site 27 "back ~ nil"
     site 28 "writeLine(\"end\")"
     site 29 "\"end\""
-    site 30 "delete(\"alm-conformance-bytes.bin\")"
+    site 30 "readBytes(f, 999999999999)"
+    site 31 "back := readBytes(f, 999999999999)"
+    site 32 "delete(\"alm-conformance-bytes.bin\")"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -260,24 +271,49 @@ module Bytes
       charge 1 stmt
       call std::close(s0) @12
       charge 1 stmt
+      load s43 k0
       charge 3 copy
-      newtext s42 k14 @8
-      call std::delete(s42) @30
-      chargedyn release s42
-      release s42 @30
+      newtext s44 k14 @8
+      s42 = call std::open(s44, s43) @13
+      copy s0 s42
+      chargedyn release s44
+      release s44 @14
       charge 1 stmt
-      load s44 k0
-      copy s43 s44
-      load s45 k0
-      le s46 s45 s43
-      brif s46 L7 L8
+      load s46 k17
+      s45 = call std::readBytes(s0, s46) @30
+      chargedyn release s2
+      release s2 @30
+      move s2 s45
+      chargedyn release s45
+      release s45 @31
+      charge 1 stmt
+      s47 = call std::stdout() @19
+      s49 = call std::len(s2) @20
+      s48 = call std::intStr(s49) @21
+      call std::writeLine(s47, s48) @19
+      chargedyn release s48
+      release s48 @19
+      charge 1 stmt
+      call std::close(s0) @12
+      charge 1 stmt
+      charge 3 copy
+      newtext s50 k14 @8
+      call std::delete(s50) @32
+      chargedyn release s50
+      release s50 @32
+      charge 1 stmt
+      load s52 k0
+      copy s51 s52
+      load s53 k0
+      le s54 s53 s51
+      brif s54 L7 L8
     L7:
-      load s47 k17
-      le s48 s43 s47
-      brif s48 L9 L8
+      load s55 k18
+      le s56 s51 s55
+      brif s56 L9 L8
     L8:
       raise ::Overflow @22
     L9:
-      ret s43
+      ret s51
     L10:
       ret

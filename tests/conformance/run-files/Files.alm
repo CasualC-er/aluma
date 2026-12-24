@@ -19,7 +19,11 @@ begin
   f := open("alm-conformance-files.txt", ModeRead);
   line := readLine(f);
   while not line ~ nil do
-    writeLine(stdout(), line);
+    # The bare form, which [9.3] defines as `writeLine(stdout(), line)`. Written bare
+    # here on purpose: with a handle in every call, a short form that went nowhere -- or
+    # to standard error -- would pass this test unchanged, and the two streams are
+    # separate blocks in the manifest.
+    writeLine(line);
     line := readLine(f);
   end;
   close(f);

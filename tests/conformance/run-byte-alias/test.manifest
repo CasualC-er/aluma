@@ -1,0 +1,16 @@
+# name: a byte is one byte of storage in an element, a variable and a field
+# source: documentation/language_reference.md:7.3
+mode = run
+main = Alias.alm
+exit = 0
+
+[stdout]
+11
+20
+30
+102
+20
+252
+8
+9
+1000

@@ -105,8 +105,21 @@ one-word types and diverge for `byte`, which [8.4] counts as ⅛ of a unit insid
 and which gets a whole word in a frame slot. Conflating them would make a *layout* choice
 observable through the memory limit.
 
+A `byte` **occupies** a word in a slot and is **accessed** as one byte everywhere: the
+load is `i8` zero-extended to `i64` and the store is `i64` truncated to `i8`, in a slot, a
+field and an array element alike. The width cannot depend on where the byte lives, because
+§5 hands a callee a pointer to the caller's *place* and one `proc bump(p: byte)` is called
+both with a byte variable and with `buf[0]`. A callee cannot know which, so a width chosen
+per location is wrong for one of them: while a slot was a word and an element a byte,
+`bump(buf[0])` read the three bytes of a three-byte array as one integer and a store would
+have written seven bytes past the element. [7.3]'s "the operation is carried out on `int`
+values" is what makes the extension free of consequence, and `ByteCheck` is what makes the
+truncation so.
+
 A `tap` is one word: a slot index and a generation, packed. The generation is in the
-object header, so a tap costs nothing extra in the frame ([8.4] gives it one unit).
+object *table* and not the object, because a released object's storage is exactly what the
+next allocation reuses — see §11 — so a tap costs nothing extra in the frame ([8.4] gives
+it one unit).
 
 ## 4. Procedure descriptors
 

@@ -592,8 +592,6 @@ struct Function<'p, 'e, 'a> {
     /// Place register → the type stored there, which `load` and `store` need and the IR
     /// does not carry: a place register's type is its base's field's or element's.
     place_tys: BTreeMap<u32, TypeId>,
-    /// Place registers that name one packed byte of an array, not a byte in a word.
-    packed: std::collections::BTreeSet<u32>,
     /// The task block, loaded once per procedure (abi §2). The handler dispatch reads
     /// `inflight` through it.
     task: Reg,
@@ -683,19 +681,35 @@ impl<'p, 'a> Function<'p, '_, 'a> {
         self.e.slot_type(self.slot_or_place_type(place)?)
     }
 
-    /// Is this place a byte packed into an array element rather than a byte in a word?
-    fn is_packed(&self, place: Place) -> bool {
-        matches!(place, Place::Computed(n) if self.packed.contains(&n))
+    /// Does this place hold one `byte`, which is one byte of storage [7.3]?
+    ///
+    /// **Every** `byte` place, not only an array element. [8.4] prices a `byte` at "1 on
+    /// its own or as a field" and an array of `n` of them at ⌈n / 8⌉, but that table
+    /// counts *units* and says so — "an implementation may lay objects out however it
+    /// likes as long as it counts by this table" — so the price of a byte variable is a
+    /// unit while its storage is a byte of one.
+    ///
+    /// It has to be uniform, and not a property of where the byte lives, because of the
+    /// one place where the two would disagree: abi §5 hands a callee a pointer to the
+    /// caller's *place*, and one `proc bump(p: byte)` is called both with a byte variable
+    /// and with `buf[0]`. A callee cannot know which, so a width that depended on the
+    /// answer could only ever be wrong for one of them — `bump(buf[0])` read the three
+    /// bytes of `buf` as one integer and raised `Overflow` on `p + 1`, and a store would
+    /// have written seven bytes past the element.
+    fn is_byte(&self, place: Place) -> bool {
+        self.slot_or_place_type(place).is_ok_and(|ty| {
+            let types = &self.e.program.types;
+            matches!(types.get(types.underlying(ty)), IrType::Byte)
+        })
     }
 
     fn load(&mut self, place: Place) -> Result<(Reg, String), NotYet> {
         let ty = self.place_ty(place)?;
         let ptr = self.place_ptr(place)?;
-        if self.is_packed(place) {
-            // Widened on the way out, so that everything above this point sees the `i64`
-            // a `byte` is everywhere else -- which is also [7.3]'s rule for the value:
-            // "the operation is carried out on `int` values". Zero-extended, because a
-            // `byte` is unsigned.
+        if self.is_byte(place) {
+            // Widened on the way out, so that everything above this point works in the
+            // `i64` [7.3] makes a byte's value: "the operation is carried out on `int`
+            // values". Zero-extended, because a `byte` is unsigned.
             // The narrow register first: LLVM numbers unnamed values in the order they
             // are defined, and a `zext` written before its operand is an error.
             let narrow = self.e.m.reg();
@@ -711,7 +725,7 @@ impl<'p, 'a> Function<'p, '_, 'a> {
 
     fn store(&mut self, place: Place, ty: &str, value: &str) -> Result<(), NotYet> {
         let ptr = self.place_ptr(place)?;
-        if self.is_packed(place) {
+        if self.is_byte(place) {
             // Narrowed on the way in. Truncation cannot lose anything a program can
             // reach: [7.3] makes "assigning the result to a `byte` raise `Overflow`
             // outside 0 to 255", and `ByteCheck` has already run at the assignment.
@@ -760,7 +774,6 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             words,
             places: BTreeMap::new(),
             place_tys: BTreeMap::new(),
-            packed: std::collections::BTreeSet::new(),
             task: Reg(0),
             regions,
             here: Vec::new(),
@@ -2220,17 +2233,6 @@ impl Function<'_, '_, '_> {
         ));
         self.places.insert(dst, place);
         self.place_tys.insert(dst, element);
-        // A `byte` is a word wherever it is *named* -- a variable, a parameter, a field,
-        // which [8.4] prices at "1 on its own or as a field" -- and a single byte only as
-        // an array element, which the same row prices at an eighth of a unit. So the
-        // width of a byte access depends on where the byte lives, and only the element
-        // case is packed. Without this an index into a `ref array of byte` loaded eight
-        // bytes where one was stored (`b[0]` of "ABC" read 4407873) and stored eight
-        // where one fit, writing seven bytes past the end of a three-byte object and
-        // corrupting the allocator's own bookkeeping.
-        if bytes == 1 {
-            self.packed.insert(dst);
-        }
         Ok(())
     }
 

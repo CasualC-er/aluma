@@ -43,6 +43,14 @@ begin
   end;
   close(f);
 
+  # "up to `n` bytes" means up to end of file, and `n` is not a size to reserve: asking
+  # for 999999999999 of a three-byte file asked the allocator for a terabyte, which is an
+  # aborted process and not the `OutOfMemory` [8.5] would require.
+  f := open("alm-conformance-bytes.bin", ModeRead);
+  back := readBytes(f, 999999999999);
+  writeLine(intStr(len(back)));
+  close(f);
+
   delete("alm-conformance-bytes.bin");
   return 0;
 end;

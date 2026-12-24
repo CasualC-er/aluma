@@ -178,35 +178,52 @@ fn owed(index: usize) -> Option<i32> {
 pub(crate) fn flush() {
     ensure_standard();
     let table = files();
-    let mut order: Vec<usize> = (0..table.len())
-        .filter(|i| !table[*i].out.is_empty())
-        .collect();
+    let mut order: Vec<usize> = (0..table.len()).collect();
     order.sort_by_key(|i| table[*i].order);
     for index in order {
-        let bytes = std::mem::take(&mut table[index].out);
-        let failed = match table[index].backing.as_mut() {
-            Some(Backing::Stdout) => {
-                let mut out = std::io::stdout();
-                out.write_all(&bytes).and_then(|()| out.flush()).is_err()
-            }
-            Some(Backing::Stderr) => {
-                let mut err = std::io::stderr();
-                err.write_all(&bytes).and_then(|()| err.flush()).is_err()
-            }
-            // A read-mode file: the write fails at the fd, which is the point. [9.3]
-            // gives no exception for writing to a file opened for reading, and [7.5]
-            // makes `IOError` "any other file or stream failure".
-            Some(Backing::Stdin) => true,
-            Some(Backing::Disk(reader)) => {
-                let file = reader.get_mut();
-                file.write_all(&bytes).and_then(|()| file.flush()).is_err()
-            }
-            // Closed with bytes still buffered cannot happen: `close` flushes first.
-            None => false,
-        };
-        if failed {
-            table[index].failed = true;
+        flush_one(index);
+    }
+}
+
+/// Write one file's buffer out, recording a failure on its own entry.
+///
+/// `close` flushes through here and not through `flush`, because closing one file is not
+/// a round boundary: [9.3] writes buffers "at the end of the round", and a task that
+/// closes `f2` while `f1` is still open and buffered has not reached one. Flushing
+/// everything would put `f1`'s bytes on the disk early, where another process reading
+/// that file -- or the program failing right after -- can tell the difference.
+fn flush_one(index: usize) {
+    let table = files();
+    // Nothing buffered is nothing to report. The test is here and not in `flush`'s loop
+    // because `close` comes through too: `close(stdin())` with an empty buffer would
+    // otherwise take the `Stdin` arm below, be recorded as a failed write, and raise
+    // `IOError` from a close that had nothing to write.
+    if table[index].out.is_empty() {
+        return;
+    }
+    let bytes = std::mem::take(&mut table[index].out);
+    let failed = match table[index].backing.as_mut() {
+        Some(Backing::Stdout) => {
+            let mut out = std::io::stdout();
+            out.write_all(&bytes).and_then(|()| out.flush()).is_err()
         }
+        Some(Backing::Stderr) => {
+            let mut err = std::io::stderr();
+            err.write_all(&bytes).and_then(|()| err.flush()).is_err()
+        }
+        // A read-mode file: the write fails at the fd, which is the point. [9.3]
+        // gives no exception for writing to a file opened for reading, and [7.5]
+        // makes `IOError` "any other file or stream failure".
+        Some(Backing::Stdin) => true,
+        Some(Backing::Disk(reader)) => {
+            let file = reader.get_mut();
+            file.write_all(&bytes).and_then(|()| file.flush()).is_err()
+        }
+        // Closed with bytes still buffered cannot happen: `close` flushes first.
+        None => false,
+    };
+    if failed {
+        table[index].failed = true;
     }
 }
 
@@ -358,7 +375,8 @@ pub unsafe extern "C" fn close(_out: *mut u8, f: *const i64) -> i32 {
     // Flushed before the slot is given up, because [9.3] makes `close` the last place a
     // failed write can be reported: "A write that fails then is reported by raising
     // `IOError` from the same task's next operation on that file, or from `close`."
-    flush();
+    // This file's buffer only -- see `flush_one`.
+    flush_one(index);
     let owed = owed(index);
     let table = files();
     table[index].backing = None;
@@ -553,18 +571,29 @@ impl Take {
         match self {
             Self::Line => source.read_until(b'\n', into).map(|_| ()),
             Self::Bytes(n) => {
-                into.resize(*n, 0);
+                // Grown as the bytes arrive, never sized to `n` up front. "Up to `n`
+                // bytes" [9.3] makes `readBytes(f, maxint)` on a one-byte file a legal
+                // call that answers one byte, and reserving `n` for it asked the
+                // allocator for 9.2 exabytes -- which is `handle_alloc_error` and an
+                // aborted process, not the `OutOfMemory` [8.5] requires, and for sizes
+                // that do fit it let a task take memory `--memory` never saw.
+                const CHUNK: usize = 64 * 1024;
                 // `read` alone may answer fewer bytes than asked for even with more to
                 // come, which would make `readBytes(f, 4096)` answer a short array at an
                 // arbitrary boundary. [9.3]'s "up to `n` bytes" means up to end of file,
                 // not up to whatever one syscall gave.
                 let mut filled = 0;
                 while filled < *n {
+                    let want = (*n - filled).min(CHUNK);
+                    into.resize(filled + want, 0);
                     match source.read(&mut into[filled..]) {
                         Ok(0) => break,
                         Ok(got) => filled += got,
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                        Err(e) => return Err(e),
+                        Err(e) => {
+                            into.truncate(filled);
+                            return Err(e);
+                        }
                     }
                 }
                 into.truncate(filled);
@@ -1222,6 +1251,79 @@ mod tests {
             abi::status::OK
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// `close(f)` writes `f`'s buffer and nobody else's [9.3].
+    ///
+    /// Closing one file is not a round boundary — [9.3] writes buffers "at the end of the
+    /// round" — so a task that closes `f2` while `f1` is still open and buffered has not
+    /// reached one, and `f1`'s bytes must still be in its buffer. Another process reading
+    /// that file, or the program failing right after, is what can tell the difference,
+    /// and this test stands in for both by looking at the disk directly.
+    #[test]
+    fn closing_one_file_does_not_flush_another() {
+        let _held = ready();
+        let staying = scratch("close-scope-open.txt");
+        let closing = scratch("close-scope-closed.txt");
+        let _ = std::fs::remove_file(&staying);
+        let _ = std::fs::remove_file(&closing);
+
+        let open = open_at(&staying, abi::mode::WRITE).expect("opened");
+        let shut = open_at(&closing, abi::mode::WRITE).expect("opened");
+        for (file, what) in [(open, "still open"), (shut, "about to close")] {
+            let text = string(what);
+            assert_eq!(
+                unsafe { write_file(std::ptr::null_mut(), &file, &text.cast_const()) },
+                abi::status::OK
+            );
+            let mut place = text;
+            unsafe { crate::alm_release(&mut place, text::string_type()) };
+        }
+
+        assert_eq!(
+            unsafe { close(std::ptr::null_mut(), &shut) },
+            abi::status::OK
+        );
+        assert_eq!(
+            std::fs::read_to_string(&closing).expect("the closed file"),
+            "about to close",
+            "its own buffer went out"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&staying).expect("the open file"),
+            "",
+            "and the other file's did not: no boundary has been crossed"
+        );
+
+        // The boundary is what writes it.
+        flush();
+        assert_eq!(
+            std::fs::read_to_string(&staying).expect("the open file"),
+            "still open"
+        );
+        assert_eq!(
+            unsafe { close(std::ptr::null_mut(), &open) },
+            abi::status::OK
+        );
+        let _ = std::fs::remove_file(&staying);
+        let _ = std::fs::remove_file(&closing);
+    }
+
+    /// `close` of a stream with nothing buffered does not report a failed write [9.3].
+    ///
+    /// `close(stdin())` is legal and writes nothing. While `flush` filtered empty buffers
+    /// and `close` did not, closing it took the write path against a read-only stream,
+    /// recorded a failure and raised `IOError` from a close that had nothing to write.
+    #[test]
+    fn closing_a_stream_with_an_empty_buffer_is_not_a_failed_write() {
+        let _held = ready();
+        ensure_standard();
+        let word = word(STDIN, files()[STDIN].generation);
+        assert_eq!(
+            unsafe { close(std::ptr::null_mut(), &word) },
+            abi::status::OK
+        );
+        assert_eq!(raised(), None);
     }
 
     /// The task ending closes every file it still has, flushing each [9.3].
