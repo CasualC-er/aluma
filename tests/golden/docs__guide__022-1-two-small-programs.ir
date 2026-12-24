@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -39,35 +40,39 @@ module TwoSmallPrograms
     slot 0 : 1 owns
     slot 1 : 2
     slot 2 : 1 owns
-    slot 3 : 1 owns
-    slot 4 : 3
+    slot 3 : 6
+    slot 4 : 1 owns
     slot 5 : 3
-    slot 6 : 2
+    slot 6 : 3
     slot 7 : 2
-    slot 8 : 1 owns
+    slot 8 : 2
     slot 9 : 1 owns
-    slot 10 : 1 owns
-    slot 11 : 1 owns
-    slot 12 : 2
-    slot 13 : 2
-    slot 14 : 2
-    slot 15 : 3
+    slot 10 : 6
+    slot 11 : 6
+    slot 12 : 1 owns
+    slot 13 : 1 owns
+    slot 14 : 1 owns
+    slot 15 : 2
     slot 16 : 2
-    slot 17 : 3
+    slot 17 : 2
+    slot 18 : 3
+    slot 19 : 2
+    slot 20 : 3
     site 0 "readLine()"
     site 1 "line := readLine()"
     site 2 "not line ~ nil"
     site 3 "strInt(line)"
     site 4 "total + strInt(line)"
-    site 5 "\"total \""
-    site 6 "intStr(total)"
-    site 7 "concat(\"total \", intStr(total))"
-    site 8 "writeLine(concat(\"total \", intStr(total)))"
+    site 5 "writeLine(concat(\"total \", intStr(total)))"
+    site 6 "\"total \""
+    site 7 "intStr(total)"
+    site 8 "concat(\"total \", intStr(total))"
     site 9 "0"
     L0:
       charge 1 entry
       charge 1 stmt
-      s2 = call std::readLine() @0
+      s3 = call std::stdin() @0
+      s2 = call std::readLine(s3) @0
       chargedyn release s0
       release s0 @0
       move s0 s2
@@ -76,51 +81,53 @@ module TwoSmallPrograms
       br L1
     L1:
       charge 1 cond
-      nil s3
-      same s4 s0 s3
-      not s5 s4
-      chargedyn release s3
-      release s3 @2
-      brif s5 L3 L2
+      nil s4
+      same s5 s0 s4
+      not s6 s5
+      chargedyn release s4
+      release s4 @2
+      brif s6 L3 L2
     L3:
       charge 1 stmt
-      s6 = call std::strInt(s0) @3
-      iadd s7 s1 s6 @4
-      copy s1 s7
+      s7 = call std::strInt(s0) @3
+      iadd s8 s1 s7 @4
+      copy s1 s8
       charge 1 stmt
-      s8 = call std::readLine() @0
+      s10 = call std::stdin() @0
+      s9 = call std::readLine(s10) @0
       chargedyn release s0
       release s0 @0
-      move s0 s8
-      chargedyn release s8
-      release s8 @1
+      move s0 s9
+      chargedyn release s9
+      release s9 @1
       br L1
     L2:
       charge 1 stmt
+      s11 = call std::stdout() @5
       charge 2 copy
-      newtext s10 k9 @5
-      s11 = call std::intStr(s1) @6
-      s9 = call std::concat(s10, s11) @7
-      call std::writeLine(s9) @8
-      chargedyn release s11
-      release s11 @8
-      chargedyn release s10
-      release s10 @8
-      chargedyn release s9
-      release s9 @8
+      newtext s13 k9 @6
+      s14 = call std::intStr(s1) @7
+      s12 = call std::concat(s13, s14) @8
+      call std::writeLine(s11, s12) @5
+      chargedyn release s14
+      release s14 @5
+      chargedyn release s13
+      release s13 @5
+      chargedyn release s12
+      release s12 @5
       charge 1 stmt
-      load s13 k0
-      copy s12 s13
-      load s14 k0
-      le s15 s14 s12
-      brif s15 L4 L5
+      load s16 k0
+      copy s15 s16
+      load s17 k0
+      le s18 s17 s15
+      brif s18 L4 L5
     L4:
-      load s16 k10
-      le s17 s12 s16
-      brif s17 L6 L5
+      load s19 k10
+      le s20 s15 s19
+      brif s20 L6 L5
     L5:
       raise ::Overflow @9
     L6:
-      ret s12
+      ret s15
     L7:
       ret

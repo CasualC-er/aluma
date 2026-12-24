@@ -1,0 +1,30 @@
+# A file written, closed, reopened and read back, plus the three standard streams as
+# handles [9.3]. The round trip is the point: a buffer that is never flushed passes any
+# test that only looks at what was written into it.
+
+proc start(): int
+  var f: File;
+  var line: String;
+begin
+  f := open("alm-conformance-files.txt", ModeWrite);
+  writeLine(f, "first");
+  writeLine(f, "second");
+  close(f);
+
+  # Appending reaches the same file and does not truncate it [9.3].
+  f := open("alm-conformance-files.txt", ModeAppend);
+  writeLine(f, "third");
+  close(f);
+
+  f := open("alm-conformance-files.txt", ModeRead);
+  line := readLine(f);
+  while not line ~ nil do
+    writeLine(stdout(), line);
+    line := readLine(f);
+  end;
+  close(f);
+
+  delete("alm-conformance-files.txt");
+  writeLine(stderr(), "done");
+  return 0;
+end;

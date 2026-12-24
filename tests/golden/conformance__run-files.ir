@@ -1,0 +1,205 @@
+program main=Files
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "alm-conformance-files.txt"
+  10 text "first"
+  11 text "second"
+  12 int 2
+  13 text "third"
+  14 text "done"
+  15 int 255
+module std (elided: see conformance__std.ir)
+module Files
+  proc Files::start params=0 result=2 places=0 defers=0
+    slot 0 : 6
+    slot 1 : 1 owns
+    slot 2 : 6
+    slot 3 : 2
+    slot 4 : 1 owns
+    slot 5 : 1 owns
+    slot 6 : 1 owns
+    slot 7 : 6
+    slot 8 : 2
+    slot 9 : 1 owns
+    slot 10 : 1 owns
+    slot 11 : 6
+    slot 12 : 2
+    slot 13 : 1 owns
+    slot 14 : 1 owns
+    slot 15 : 1 owns
+    slot 16 : 3
+    slot 17 : 3
+    slot 18 : 6
+    slot 19 : 1 owns
+    slot 20 : 1 owns
+    slot 21 : 6
+    slot 22 : 1 owns
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 2
+    slot 26 : 3
+    slot 27 : 2
+    slot 28 : 3
+    site 0 "\"alm-conformance-files.txt\""
+    site 1 "open(\"alm-conformance-files.txt\", ModeWrite)"
+    site 2 "f := open(\"alm-conformance-files.txt\", ModeWrite)"
+    site 3 "\"first\""
+    site 4 "writeLine(f, \"first\")"
+    site 5 "\"second\""
+    site 6 "writeLine(f, \"second\")"
+    site 7 "close(f)"
+    site 8 "open(\"alm-conformance-files.txt\", ModeAppend)"
+    site 9 "f := open(\"alm-conformance-files.txt\", ModeAppend)"
+    site 10 "\"third\""
+    site 11 "writeLine(f, \"third\")"
+    site 12 "open(\"alm-conformance-files.txt\", ModeRead)"
+    site 13 "f := open(\"alm-conformance-files.txt\", ModeRead)"
+    site 14 "readLine(f)"
+    site 15 "line := readLine(f)"
+    site 16 "not line ~ nil"
+    site 17 "stdout()"
+    site 18 "writeLine(stdout(), line)"
+    site 19 "delete(\"alm-conformance-files.txt\")"
+    site 20 "stderr()"
+    site 21 "\"done\""
+    site 22 "writeLine(stderr(), \"done\")"
+    site 23 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k1
+      charge 3 copy
+      newtext s4 k9 @0
+      s2 = call std::open(s4, s3) @1
+      copy s0 s2
+      chargedyn release s4
+      release s4 @2
+      charge 1 stmt
+      charge 2 copy
+      newtext s5 k10 @3
+      call std::writeLine(s0, s5) @4
+      chargedyn release s5
+      release s5 @4
+      charge 1 stmt
+      charge 2 copy
+      newtext s6 k11 @5
+      call std::writeLine(s0, s6) @6
+      chargedyn release s6
+      release s6 @6
+      charge 1 stmt
+      call std::close(s0) @7
+      charge 1 stmt
+      load s8 k12
+      charge 3 copy
+      newtext s9 k9 @0
+      s7 = call std::open(s9, s8) @8
+      copy s0 s7
+      chargedyn release s9
+      release s9 @9
+      charge 1 stmt
+      charge 2 copy
+      newtext s10 k13 @10
+      call std::writeLine(s0, s10) @11
+      chargedyn release s10
+      release s10 @11
+      charge 1 stmt
+      call std::close(s0) @7
+      charge 1 stmt
+      load s12 k0
+      charge 3 copy
+      newtext s13 k9 @0
+      s11 = call std::open(s13, s12) @12
+      copy s0 s11
+      chargedyn release s13
+      release s13 @13
+      charge 1 stmt
+      s14 = call std::readLine(s0) @14
+      chargedyn release s1
+      release s1 @14
+      move s1 s14
+      chargedyn release s14
+      release s14 @15
+      br L1
+    L1:
+      charge 1 cond
+      nil s15
+      same s16 s1 s15
+      not s17 s16
+      chargedyn release s15
+      release s15 @16
+      brif s17 L3 L2
+    L3:
+      charge 1 stmt
+      s18 = call std::stdout() @17
+      call std::writeLine(s18, s1) @18
+      charge 1 stmt
+      s19 = call std::readLine(s0) @14
+      chargedyn release s1
+      release s1 @14
+      move s1 s19
+      chargedyn release s19
+      release s19 @15
+      br L1
+    L2:
+      charge 1 stmt
+      call std::close(s0) @7
+      charge 1 stmt
+      charge 3 copy
+      newtext s20 k9 @0
+      call std::delete(s20) @19
+      chargedyn release s20
+      release s20 @19
+      charge 1 stmt
+      s21 = call std::stderr() @20
+      charge 2 copy
+      newtext s22 k14 @21
+      call std::writeLine(s21, s22) @22
+      chargedyn release s22
+      release s22 @22
+      charge 1 stmt
+      load s24 k0
+      copy s23 s24
+      load s25 k0
+      le s26 s25 s23
+      brif s26 L4 L5
+    L4:
+      load s27 k15
+      le s28 s23 s27
+      brif s28 L6 L5
+    L5:
+      raise ::Overflow @23
+    L6:
+      ret s23
+    L7:
+      ret

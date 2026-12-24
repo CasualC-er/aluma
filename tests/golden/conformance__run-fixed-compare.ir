@@ -24,6 +24,7 @@ types
   6 fixed(7,2)
   7 fixed(20,6)
   8 fixed(7,1)
+  9 File
 constants
   0 int 0
   1 int 1
@@ -76,13 +77,14 @@ module Compare
     slot 27 : 3
     slot 28 : 2
     slot 29 : 2
-    slot 30 : 1 owns
-    slot 31 : 2
+    slot 30 : 9
+    slot 31 : 1 owns
     slot 32 : 2
     slot 33 : 2
-    slot 34 : 3
-    slot 35 : 2
-    slot 36 : 3
+    slot 34 : 2
+    slot 35 : 3
+    slot 36 : 2
+    slot 37 : 3
     site 0 "1v5"
     site 1 "x := 1v5"
     site 2 "1v50"
@@ -98,8 +100,8 @@ module Compare
     site 12 "1v25"
     site 13 "x := 1v25"
     site 14 "n + 32"
-    site 15 "intStr(n)"
-    site 16 "writeLine(intStr(n))"
+    site 15 "writeLine(intStr(n))"
+    site 16 "intStr(n)"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -211,23 +213,24 @@ module Compare
       br L16
     L16:
       charge 1 stmt
-      s30 = call std::intStr(s3) @15
-      call std::writeLine(s30) @16
-      chargedyn release s30
-      release s30 @16
+      s30 = call std::stdout() @15
+      s31 = call std::intStr(s3) @16
+      call std::writeLine(s30, s31) @15
+      chargedyn release s31
+      release s31 @15
       charge 1 stmt
-      load s32 k0
-      copy s31 s32
       load s33 k0
-      le s34 s33 s31
-      brif s34 L19 L20
+      copy s32 s33
+      load s34 k0
+      le s35 s34 s32
+      brif s35 L19 L20
     L19:
-      load s35 k17
-      le s36 s31 s35
-      brif s36 L21 L20
+      load s36 k17
+      le s37 s32 s36
+      brif s37 L21 L20
     L20:
       raise ::Overflow @4
     L21:
-      ret s31
+      ret s32
     L22:
       ret

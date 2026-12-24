@@ -1,0 +1,46 @@
+# "Using a file after `close` raises `IOError`, and using `nil` raises `NilReference`"
+# [9.3] -- two outcomes, not one.
+#
+# The reuse in the middle is what a bare table index cannot answer. A `File` is
+# `(index << 32) | generation` (abi §11), so the word a program still holds after `close`
+# names a generation its slot no longer has; without the generation the stale word would
+# name whichever file arrived in the slot next, and this program would read `fresh`
+# instead of raising.
+
+proc start(): int
+  var stale: File;
+  var fresh: File;
+  var nothing: File;
+begin
+  stale := open("alm-conformance-closed.txt", ModeWrite);
+  writeLine(stale, "stale");
+  close(stale);
+
+  fresh := open("alm-conformance-closed.txt", ModeRead);
+
+  try
+    writeLine(readLine(stale));
+  catch IOError do
+    writeLine("IOError");
+  end;
+
+  try
+    writeLine(readLine(nothing));
+  catch NilReference do
+    writeLine("NilReference");
+  end;
+
+  # And the file that is open still works.
+  writeLine(readLine(fresh));
+  close(fresh);
+
+  # `close` twice is a use after close [9.3].
+  try
+    close(fresh);
+  catch IOError do
+    writeLine("closed twice");
+  end;
+
+  delete("alm-conformance-closed.txt");
+  return 0;
+end;

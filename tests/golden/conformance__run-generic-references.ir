@@ -33,6 +33,7 @@ types
   15 ref 14
   16 named Stack$1::Stack 1
   17 ref 16
+  18 File
 constants
   0 int 0
   1 int 1
@@ -63,8 +64,8 @@ module GenericReferences
     slot 9 : 7
     slot 10 : 7
     slot 11 : 4
-    slot 12 : 11 owns
-    slot 13 : 7
+    slot 12 : 18
+    slot 13 : 11 owns
     slot 14 : 7
     slot 15 : 7
     slot 16 : 7
@@ -78,9 +79,10 @@ module GenericReferences
     slot 24 : 7
     slot 25 : 7
     slot 26 : 7
-    slot 27 : 4
-    slot 28 : 7
-    slot 29 : 4
+    slot 27 : 7
+    slot 28 : 4
+    slot 29 : 7
+    slot 30 : 4
     site 0 "new(Ints::Stack)"
     site 1 "a := new(Ints::Stack)"
     site 2 "new(Also::Stack)"
@@ -93,13 +95,13 @@ module GenericReferences
     site 9 "Also::push(a, 40)"
     site 10 "Ints::push(b, 50)"
     site 11 "Flags::push(f, true)"
-    site 12 "Ints::depth(a)"
-    site 13 "Also::depth(b)"
-    site 14 "Ints::depth(a) + Also::depth(b)"
-    site 15 "Flags::depth(f)"
-    site 16 "Ints::depth(a) + Also::depth(b) + Flags::depth(f)"
-    site 17 "intStr(Ints::depth(a) + Also::depth(b) + Flags::depth(f))"
-    site 18 "writeLine(intStr(Ints::depth(a) + Also::depth(b) + Flags::depth(f)))"
+    site 12 "writeLine(intStr(Ints::depth(a) + Also::depth(b) + Flags::depth(f)))"
+    site 13 "Ints::depth(a)"
+    site 14 "Also::depth(b)"
+    site 15 "Ints::depth(a) + Also::depth(b)"
+    site 16 "Flags::depth(f)"
+    site 17 "Ints::depth(a) + Also::depth(b) + Flags::depth(f)"
+    site 18 "intStr(Ints::depth(a) + Also::depth(b) + Flags::depth(f))"
     site 19 "Also::depth(a)"
     site 20 "Also::depth(a) * 10"
     site 21 "Ints::depth(b)"
@@ -150,35 +152,36 @@ module GenericReferences
       load s11 k4
       call Stack$1::push(s2, s11) @11
       charge 1 stmt
-      s13 = call Stack$0::depth(s0) @12
-      s14 = call Stack$0::depth(s1) @13
-      iadd s15 s13 s14 @14
-      s16 = call Stack$1::depth(s2) @15
-      iadd s17 s15 s16 @16
-      s12 = call std::intStr(s17) @17
-      call std::writeLine(s12) @18
-      chargedyn release s12
-      release s12 @18
+      s12 = call std::stdout() @12
+      s14 = call Stack$0::depth(s0) @13
+      s15 = call Stack$0::depth(s1) @14
+      iadd s16 s14 s15 @15
+      s17 = call Stack$1::depth(s2) @16
+      iadd s18 s16 s17 @17
+      s13 = call std::intStr(s18) @18
+      call std::writeLine(s12, s13) @12
+      chargedyn release s13
+      release s13 @12
       charge 1 stmt
-      s19 = call Stack$0::depth(s0) @19
-      load s20 k7
-      imul s21 s19 s20 @20
-      s22 = call Stack$0::depth(s1) @21
-      iadd s23 s21 s22 @22
-      s24 = call Stack$1::depth(s2) @15
-      iadd s25 s23 s24 @23
-      copy s18 s25
-      load s26 k0
-      le s27 s26 s18
-      brif s27 L1 L2
+      s20 = call Stack$0::depth(s0) @19
+      load s21 k7
+      imul s22 s20 s21 @20
+      s23 = call Stack$0::depth(s1) @21
+      iadd s24 s22 s23 @22
+      s25 = call Stack$1::depth(s2) @16
+      iadd s26 s24 s25 @23
+      copy s19 s26
+      load s27 k0
+      le s28 s27 s19
+      brif s28 L1 L2
     L1:
-      load s28 k13
-      le s29 s18 s28
-      brif s29 L3 L2
+      load s29 k13
+      le s30 s19 s29
+      brif s30 L3 L2
     L2:
       raise ::Overflow @23
     L3:
-      ret s18
+      ret s19
     L4:
       ret
 module Stack$0

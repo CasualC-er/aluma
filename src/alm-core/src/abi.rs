@@ -286,6 +286,31 @@ pub mod object {
     pub const GENERATION_BITS: u32 = 32;
 }
 
+/// The `open` modes of [9.3], as the integer the compiler passes and the runtime reads.
+///
+/// `ModeRead`, `ModeWrite` and `ModeAppend` are not values a program can compute: [9.3]
+/// writes them at the call site and `almc0` recognises them there, the way it recognises
+/// a rounding mode [9.5]. So the numbering is private between the compiler and the
+/// runtime, and it lives here for the reason the rest of the ABI does -- two copies would
+/// disagree, and the way they would disagree is a program that opens a file for reading
+/// and truncates it.
+pub mod mode {
+    /// `ModeRead`.
+    pub const READ: i64 = 0;
+    /// `ModeWrite` -- "truncate or create" [9.3].
+    pub const WRITE: i64 = 1;
+    /// `ModeAppend`.
+    pub const APPEND: i64 = 2;
+
+    /// The names, in the order the constants number them.
+    pub const NAMES: [&str; 3] = ["ModeRead", "ModeWrite", "ModeAppend"];
+
+    /// The integer a mode name stands for.
+    pub fn of(name: &str) -> Option<i64> {
+        NAMES.iter().position(|n| *n == name).map(|i| i as i64)
+    }
+}
+
 /// The options section of `abi.md` §9: `@alm_options`, one `i64` per field.
 ///
 /// [8.9]'s options are fixed when the program is compiled — "the generated program takes

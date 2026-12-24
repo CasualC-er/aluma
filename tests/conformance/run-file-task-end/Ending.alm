@@ -1,0 +1,23 @@
+# Buffered writes reach the file at a round boundary [9.3], and a file left open is
+# closed when the task ends.
+#
+# This program never closes the file it writes. The bytes are on the disk by the time the
+# second handle reads them because the second `open` is itself an outside event and
+# crosses a boundary -- "Writes are buffered and are written in task order at the end of
+# the round" -- and the handle it never closed is closed by the task ending, which is what
+# keeps a program that opens a file in a loop from running out of `--handles`.
+
+proc start(): int
+  var f: File;
+  var back: File;
+begin
+  f := open("alm-conformance-ending.txt", ModeWrite);
+  writeLine(f, "never closed");
+
+  back := open("alm-conformance-ending.txt", ModeRead);
+  writeLine(readLine(back));
+  close(back);
+
+  delete("alm-conformance-ending.txt");
+  return 0;
+end;

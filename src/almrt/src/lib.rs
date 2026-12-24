@@ -19,6 +19,7 @@ use std::io::Write;
 use alm_core::abi;
 
 mod dec;
+pub mod file;
 mod report;
 mod stdlib;
 mod text;
@@ -456,8 +457,8 @@ pub(crate) fn park() {
     // `--steps` is at least 1 [8.9], but a runtime that divides by what an option says
     // is a runtime that hangs if the option ever changes, so the floor is taken here.
     let n = option("steps").max(1);
-    // A round boundary is where buffered output reaches the file [8.3].
-    text::flush();
+    // A round boundary is where buffered output reaches the file [8.3], [9.3].
+    file::flush();
     // How many boundaries this park crosses, computed rather than looped: the cap cannot
     // bind while the balance is negative, so after `k` refreshes it is `steps + k * n`,
     // and the task is idle until that is positive.
@@ -799,7 +800,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
 
     let mut code: i64 = 0;
     let status = alm_start(&mut code);
-    text::flush();
+    // "A task's files are closed, in the order opened, when the task ends" [9.3] -- and
+    // the program is a task. Closing flushes, so this is also the last boundary.
+    file::close_all();
     if status != abi::status::OK {
         report::write();
         let _ = std::io::stderr().flush();

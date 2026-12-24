@@ -1,0 +1,92 @@
+program main=DeferredCalls
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
+module DeferredCalls
+  proc DeferredCalls::show params=1 result=- places=0 defers=1
+    slot 0 : 1 param
+    slot 1 : 6
+    slot 2 : 1 owns
+    slot 3 : 6
+    slot 4 : 2
+    slot 5 : 1 owns
+    slot 6 : 1 owns
+    slot 7 : 3
+    slot 8 : 3
+    slot 9 : 6
+    slot 10 : 1 owns
+    site 0 "open(path, ModeRead)"
+    site 1 "defer close(f)"
+    site 2 "readLine(f)"
+    site 3 "line := readLine(f)"
+    site 4 "not line ~ nil"
+    site 5 "writeLine(line)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k0
+      s3 = call std::open(s0, s4) @0
+      copy s1 s3
+      charge 1 stmt
+      deferrec 0 std::close(s1) @1
+      charge 1 stmt
+      s5 = call std::readLine(s1) @2
+      chargedyn release s2
+      release s2 @2
+      move s2 s5
+      chargedyn release s5
+      release s5 @3
+      br L1
+    L1:
+      charge 1 cond
+      nil s6
+      same s7 s2 s6
+      not s8 s7
+      chargedyn release s6
+      release s6 @4
+      brif s8 L3 L2
+    L3:
+      charge 1 stmt
+      s9 = call std::stdout() @5
+      call std::writeLine(s9, s2) @5
+      charge 1 stmt
+      s10 = call std::readLine(s1) @2
+      chargedyn release s2
+      release s2 @2
+      move s2 s10
+      chargedyn release s10
+      release s10 @3
+      br L1
+    L2:
+      ret

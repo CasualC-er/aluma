@@ -1,0 +1,13 @@
+# name: bytes are written and read back, one byte to an element
+# source: documentation/language_reference.md:9.3
+mode = run
+main = Bytes.alm
+exit = 0
+
+[stdout]
+ABC
+3
+65
+66
+67
+end

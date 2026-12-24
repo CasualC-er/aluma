@@ -1,0 +1,382 @@
+program main=Paths
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "alm-conformance-dir"
+  10 text "made"
+  11 text "alm-conformance-dir/zebra"
+  12 text "alm-conformance-dir/apple"
+  13 text "alm-conformance-dir/Mango"
+  14 text "alm-conformance-dir/pear"
+  15 text "renamed"
+  16 text "and the old name is gone"
+  17 text "alm-conformance-dir/nothing-here"
+  18 text "FileNotFound"
+  19 text "IOError"
+  20 text "cleaned up"
+  21 int 255
+module std (elided: see conformance__std.ir)
+module Paths
+  proc Paths::start params=0 result=2 places=1 defers=0
+    slot 0 : 4 owns
+    slot 1 : 2
+    slot 2 : 1 owns
+    slot 3 : 3
+    slot 4 : 1 owns
+    slot 5 : 6
+    slot 6 : 1 owns
+    slot 7 : 6
+    slot 8 : 2
+    slot 9 : 1 owns
+    slot 10 : 6
+    slot 11 : 2
+    slot 12 : 1 owns
+    slot 13 : 6
+    slot 14 : 2
+    slot 15 : 1 owns
+    slot 16 : 4 owns
+    slot 17 : 1 owns
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 3
+    slot 21 : 6
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 1 owns
+    slot 25 : 1 owns
+    slot 26 : 3
+    slot 27 : 1 owns
+    slot 28 : 6
+    slot 29 : 1 owns
+    slot 30 : 3
+    slot 31 : 1 owns
+    slot 32 : 3
+    slot 33 : 6
+    slot 34 : 1 owns
+    slot 35 : 1 owns
+    slot 36 : 6
+    slot 37 : 1 owns
+    slot 38 : 1 owns
+    slot 39 : 6
+    slot 40 : 1 owns
+    slot 41 : 1 owns
+    slot 42 : 1 owns
+    slot 43 : 1 owns
+    slot 44 : 1 owns
+    slot 45 : 3
+    slot 46 : 1 owns
+    slot 47 : 3
+    slot 48 : 6
+    slot 49 : 1 owns
+    slot 50 : 2
+    slot 51 : 2
+    slot 52 : 2
+    slot 53 : 3
+    slot 54 : 2
+    slot 55 : 3
+    region 0
+      catch ::FileNotFound -> L14
+    region 1
+      catch ::IOError -> L16
+    site 0 "\"alm-conformance-dir\""
+    site 1 "mkdir(\"alm-conformance-dir\")"
+    site 2 "exists(\"alm-conformance-dir\")"
+    site 3 "writeLine(\"made\")"
+    site 4 "\"made\""
+    site 5 "\"alm-conformance-dir/zebra\""
+    site 6 "open(\"alm-conformance-dir/zebra\", ModeWrite)"
+    site 7 "close(open(\"alm-conformance-dir/zebra\", ModeWrite))"
+    site 8 "\"alm-conformance-dir/apple\""
+    site 9 "open(\"alm-conformance-dir/apple\", ModeWrite)"
+    site 10 "close(open(\"alm-conformance-dir/apple\", ModeWrite))"
+    site 11 "\"alm-conformance-dir/Mango\""
+    site 12 "open(\"alm-conformance-dir/Mango\", ModeWrite)"
+    site 13 "close(open(\"alm-conformance-dir/Mango\", ModeWrite))"
+    site 14 "list(\"alm-conformance-dir\")"
+    site 15 "names := list(\"alm-conformance-dir\")"
+    site 16 "0"
+    site 17 "len(names)"
+    site 18 "writeLine(names[i])"
+    site 19 "names[i]"
+    site 20 "i + 1"
+    site 21 "\"alm-conformance-dir/pear\""
+    site 22 "rename(\"alm-conformance-dir/apple\", \"alm-conformance-dir/pear\")"
+    site 23 "exists(\"alm-conformance-dir/pear\")"
+    site 24 "writeLine(\"renamed\")"
+    site 25 "\"renamed\""
+    site 26 "exists(\"alm-conformance-dir/apple\")"
+    site 27 "not exists(\"alm-conformance-dir/apple\")"
+    site 28 "writeLine(\"and the old name is gone\")"
+    site 29 "\"and the old name is gone\""
+    site 30 "\"alm-conformance-dir/nothing-here\""
+    site 31 "delete(\"alm-conformance-dir/nothing-here\")"
+    site 32 "writeLine(\"FileNotFound\")"
+    site 33 "\"FileNotFound\""
+    site 34 "writeLine(\"IOError\")"
+    site 35 "\"IOError\""
+    site 36 "delete(\"alm-conformance-dir/pear\")"
+    site 37 "delete(\"alm-conformance-dir/Mango\")"
+    site 38 "delete(\"alm-conformance-dir/zebra\")"
+    site 39 "delete(\"alm-conformance-dir\")"
+    site 40 "not exists(\"alm-conformance-dir\")"
+    site 41 "writeLine(\"cleaned up\")"
+    site 42 "\"cleaned up\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 3 copy
+      newtext s2 k9 @0
+      call std::mkdir(s2) @1
+      chargedyn release s2
+      release s2 @1
+      charge 1 cond
+      charge 3 copy
+      newtext s4 k9 @0
+      s3 = call std::exists(s4) @2
+      chargedyn release s4
+      release s4 @2
+      brif s3 L2 L3
+    L2:
+      charge 1 stmt
+      s5 = call std::stdout() @3
+      charge 2 copy
+      newtext s6 k10 @4
+      call std::writeLine(s5, s6) @3
+      chargedyn release s6
+      release s6 @3
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 stmt
+      load s8 k1
+      charge 3 copy
+      newtext s9 k11 @5
+      s7 = call std::open(s9, s8) @6
+      call std::close(s7) @7
+      chargedyn release s9
+      release s9 @7
+      charge 1 stmt
+      load s11 k1
+      charge 3 copy
+      newtext s12 k12 @8
+      s10 = call std::open(s12, s11) @9
+      call std::close(s10) @10
+      chargedyn release s12
+      release s12 @10
+      charge 1 stmt
+      load s14 k1
+      charge 3 copy
+      newtext s15 k13 @11
+      s13 = call std::open(s15, s14) @12
+      call std::close(s13) @13
+      chargedyn release s15
+      release s15 @13
+      charge 1 stmt
+      charge 3 copy
+      newtext s17 k9 @0
+      s16 = call std::list(s17) @14
+      chargedyn release s0
+      release s0 @14
+      move s0 s16
+      chargedyn release s17
+      release s17 @15
+      chargedyn release s16
+      release s16 @15
+      charge 1 stmt
+      load s18 k0
+      copy s1 s18
+      br L4
+    L4:
+      charge 1 cond
+      s19 = call std::len(s0) @17
+      lt s20 s1 s19
+      brif s20 L6 L5
+    L6:
+      charge 1 stmt
+      s21 = call std::stdout() @18
+      p0 = elem s0 s1 ref @19
+      call std::writeLine(s21, p0) @18
+      charge 1 stmt
+      load s22 k1
+      iadd s23 s1 s22 @20
+      copy s1 s23
+      br L4
+    L5:
+      charge 1 stmt
+      charge 3 copy
+      newtext s24 k12 @8
+      charge 3 copy
+      newtext s25 k14 @21
+      call std::rename(s24, s25) @22
+      chargedyn release s25
+      release s25 @22
+      chargedyn release s24
+      release s24 @22
+      charge 1 cond
+      charge 3 copy
+      newtext s27 k14 @21
+      s26 = call std::exists(s27) @23
+      chargedyn release s27
+      release s27 @23
+      brif s26 L8 L9
+    L8:
+      charge 1 stmt
+      s28 = call std::stdout() @24
+      charge 2 copy
+      newtext s29 k15 @25
+      call std::writeLine(s28, s29) @24
+      chargedyn release s29
+      release s29 @24
+      br L7
+    L9:
+      br L7
+    L7:
+      charge 1 cond
+      charge 3 copy
+      newtext s31 k12 @8
+      s30 = call std::exists(s31) @26
+      not s32 s30
+      chargedyn release s31
+      release s31 @27
+      brif s32 L11 L12
+    L11:
+      charge 1 stmt
+      s33 = call std::stdout() @28
+      charge 3 copy
+      newtext s34 k16 @29
+      call std::writeLine(s33, s34) @28
+      chargedyn release s34
+      release s34 @28
+      br L10
+    L12:
+      br L10
+    L10:
+      tryenter 0
+      charge 1 stmt
+      charge 4 copy
+      newtext s35 k17 @30
+      call std::delete(s35) @31
+      chargedyn release s35
+      release s35 @31
+      tryleave 0
+      br L13
+    L14:
+      charge 1 stmt
+      s36 = call std::stdout() @32
+      charge 2 copy
+      newtext s37 k18 @33
+      call std::writeLine(s36, s37) @32
+      chargedyn release s37
+      release s37 @32
+      br L13
+    L13:
+      tryenter 1
+      charge 1 stmt
+      charge 3 copy
+      newtext s38 k9 @0
+      call std::mkdir(s38) @1
+      chargedyn release s38
+      release s38 @1
+      tryleave 1
+      br L15
+    L16:
+      charge 1 stmt
+      s39 = call std::stdout() @34
+      charge 2 copy
+      newtext s40 k19 @35
+      call std::writeLine(s39, s40) @34
+      chargedyn release s40
+      release s40 @34
+      br L15
+    L15:
+      charge 1 stmt
+      charge 3 copy
+      newtext s41 k14 @21
+      call std::delete(s41) @36
+      chargedyn release s41
+      release s41 @36
+      charge 1 stmt
+      charge 3 copy
+      newtext s42 k13 @11
+      call std::delete(s42) @37
+      chargedyn release s42
+      release s42 @37
+      charge 1 stmt
+      charge 3 copy
+      newtext s43 k11 @5
+      call std::delete(s43) @38
+      chargedyn release s43
+      release s43 @38
+      charge 1 stmt
+      charge 3 copy
+      newtext s44 k9 @0
+      call std::delete(s44) @39
+      chargedyn release s44
+      release s44 @39
+      charge 1 cond
+      charge 3 copy
+      newtext s46 k9 @0
+      s45 = call std::exists(s46) @2
+      not s47 s45
+      chargedyn release s46
+      release s46 @40
+      brif s47 L18 L19
+    L18:
+      charge 1 stmt
+      s48 = call std::stdout() @41
+      charge 2 copy
+      newtext s49 k20 @42
+      call std::writeLine(s48, s49) @41
+      chargedyn release s49
+      release s49 @41
+      br L17
+    L19:
+      br L17
+    L17:
+      charge 1 stmt
+      load s51 k0
+      copy s50 s51
+      load s52 k0
+      le s53 s52 s50
+      brif s53 L20 L21
+    L20:
+      load s54 k21
+      le s55 s50 s54
+      brif s55 L22 L21
+    L21:
+      raise ::Overflow @16
+    L22:
+      ret s50
+    L23:
+      ret

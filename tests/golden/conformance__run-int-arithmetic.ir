@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -267,12 +268,13 @@ module Integers
     slot 29 : 2
     slot 30 : 3
     slot 31 : 3
-    slot 32 : 1 owns
-    slot 33 : 2
+    slot 32 : 6
+    slot 33 : 1 owns
     slot 34 : 2
-    slot 35 : 3
-    slot 36 : 2
-    slot 37 : 3
+    slot 35 : 2
+    slot 36 : 3
+    slot 37 : 2
+    slot 38 : 3
     region 0
       catch ::Overflow -> L2
     region 1
@@ -295,8 +297,8 @@ module Integers
     site 9 "big mod 0"
     site 10 "small div _1"
     site 11 "_9223372036854775808 mod _1"
-    site 12 "intStr(caught)"
-    site 13 "writeLine(intStr(caught))"
+    site 12 "writeLine(intStr(caught))"
+    site 13 "intStr(caught)"
     site 14 "caught"
     L0:
       charge 1 entry
@@ -413,22 +415,23 @@ module Integers
       br L16
     L16:
       charge 1 stmt
-      s32 = call std::intStr(s0) @12
-      call std::writeLine(s32) @13
-      chargedyn release s32
-      release s32 @13
+      s32 = call std::stdout() @12
+      s33 = call std::intStr(s0) @13
+      call std::writeLine(s32, s33) @12
+      chargedyn release s33
+      release s33 @12
       charge 1 stmt
-      copy s33 s0
-      load s34 k0
-      le s35 s34 s33
-      brif s35 L20 L21
+      copy s34 s0
+      load s35 k0
+      le s36 s35 s34
+      brif s36 L20 L21
     L20:
-      load s36 k19
-      le s37 s33 s36
-      brif s37 L22 L21
+      load s37 k19
+      le s38 s34 s37
+      brif s38 L22 L21
     L21:
       raise ::Overflow @14
     L22:
-      ret s33
+      ret s34
     L23:
       ret

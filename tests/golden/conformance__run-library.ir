@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -49,128 +50,145 @@ module Library
     slot 1 : 2
     slot 2 : 0
     slot 3 : 1 owns
-    slot 4 : 1 owns
-    slot 5 : 2
+    slot 4 : 6
+    slot 5 : 1 owns
     slot 6 : 2
-    slot 7 : 1 owns
+    slot 7 : 2
     slot 8 : 1 owns
-    slot 9 : 1 owns
-    slot 10 : 2
-    slot 11 : 1 owns
-    slot 12 : 0
+    slot 9 : 6
+    slot 10 : 1 owns
+    slot 11 : 6
+    slot 12 : 1 owns
     slot 13 : 2
     slot 14 : 1 owns
-    slot 15 : 1 owns
+    slot 15 : 0
     slot 16 : 2
-    slot 17 : 1 owns
-    slot 18 : 2
-    slot 19 : 2
-    slot 20 : 2
-    slot 21 : 1 owns
-    slot 22 : 2
-    slot 23 : 2
+    slot 17 : 6
+    slot 18 : 1 owns
+    slot 19 : 6
+    slot 20 : 1 owns
+    slot 21 : 2
+    slot 22 : 6
+    slot 23 : 1 owns
     slot 24 : 2
-    slot 25 : 1 owns
+    slot 25 : 2
     slot 26 : 2
-    slot 27 : 2
-    slot 28 : 2
-    slot 29 : 1 owns
+    slot 27 : 6
+    slot 28 : 1 owns
+    slot 29 : 2
     slot 30 : 2
     slot 31 : 2
-    slot 32 : 1 owns
-    slot 33 : 2
+    slot 32 : 6
+    slot 33 : 1 owns
     slot 34 : 2
     slot 35 : 2
-    slot 36 : 1 owns
-    slot 37 : 2
-    slot 38 : 2
+    slot 36 : 2
+    slot 37 : 6
+    slot 38 : 1 owns
     slot 39 : 2
-    slot 40 : 1 owns
-    slot 41 : 2
-    slot 42 : 2
+    slot 40 : 2
+    slot 41 : 6
+    slot 42 : 1 owns
     slot 43 : 2
-    slot 44 : 1 owns
+    slot 44 : 2
     slot 45 : 2
-    slot 46 : 2
-    slot 47 : 2
-    slot 48 : 1 owns
+    slot 46 : 6
+    slot 47 : 1 owns
+    slot 48 : 2
     slot 49 : 2
     slot 50 : 2
-    slot 51 : 2
+    slot 51 : 6
     slot 52 : 1 owns
     slot 53 : 2
     slot 54 : 2
     slot 55 : 2
-    slot 56 : 1 owns
-    slot 57 : 2
+    slot 56 : 6
+    slot 57 : 1 owns
     slot 58 : 2
-    slot 59 : 1 owns
+    slot 59 : 2
     slot 60 : 2
-    slot 61 : 1 owns
-    slot 62 : 2
+    slot 61 : 6
+    slot 62 : 1 owns
     slot 63 : 2
-    slot 64 : 3
+    slot 64 : 2
     slot 65 : 2
-    slot 66 : 2
-    slot 67 : 3
+    slot 66 : 6
+    slot 67 : 1 owns
     slot 68 : 2
-    slot 69 : 3
+    slot 69 : 2
+    slot 70 : 2
+    slot 71 : 6
+    slot 72 : 1 owns
+    slot 73 : 2
+    slot 74 : 2
+    slot 75 : 6
+    slot 76 : 1 owns
+    slot 77 : 2
+    slot 78 : 1 owns
+    slot 79 : 2
+    slot 80 : 2
+    slot 81 : 3
+    slot 82 : 2
+    slot 83 : 2
+    slot 84 : 3
+    slot 85 : 2
+    slot 86 : 3
     site 0 "\"hello\""
     site 1 "s := \"hello\""
-    site 2 "len(s)"
-    site 3 "intStr(len(s))"
-    site 4 "writeLine(intStr(len(s)))"
+    site 2 "writeLine(intStr(len(s)))"
+    site 3 "len(s)"
+    site 4 "intStr(len(s))"
     site 5 "\"00042\""
     site 6 "strInt(\"00042\")"
     site 7 "n := strInt(\"00042\")"
-    site 8 "intStr(n)"
-    site 9 "writeLine(intStr(n))"
-    site 10 "\"-17\""
-    site 11 "strInt(\"-17\")"
-    site 12 "intStr(strInt(\"-17\"))"
-    site 13 "writeLine(intStr(strInt(\"-17\")))"
+    site 8 "writeLine(intStr(n))"
+    site 9 "intStr(n)"
+    site 10 "writeLine(intStr(strInt(\"-17\")))"
+    site 11 "\"-17\""
+    site 12 "strInt(\"-17\")"
+    site 13 "intStr(strInt(\"-17\"))"
     site 14 "chr(65)"
-    site 15 "charStr(c)"
-    site 16 "writeLine(charStr(c))"
-    site 17 "ord(c)"
-    site 18 "intStr(ord(c))"
-    site 19 "writeLine(intStr(ord(c)))"
-    site 20 "band(12, 10)"
-    site 21 "intStr(band(12, 10))"
-    site 22 "writeLine(intStr(band(12, 10)))"
-    site 23 "bor(12, 10)"
-    site 24 "intStr(bor(12, 10))"
-    site 25 "writeLine(intStr(bor(12, 10)))"
-    site 26 "bxor(12, 10)"
-    site 27 "intStr(bxor(12, 10))"
-    site 28 "writeLine(intStr(bxor(12, 10)))"
-    site 29 "bnot(0)"
-    site 30 "intStr(bnot(0))"
-    site 31 "writeLine(intStr(bnot(0)))"
-    site 32 "shl(1, 10)"
-    site 33 "intStr(shl(1, 10))"
-    site 34 "writeLine(intStr(shl(1, 10)))"
-    site 35 "shr(_1024, 10)"
-    site 36 "intStr(shr(_1024, 10))"
-    site 37 "writeLine(intStr(shr(_1024, 10)))"
-    site 38 "shl(1, 64)"
-    site 39 "intStr(shl(1, 64))"
-    site 40 "writeLine(intStr(shl(1, 64)))"
-    site 41 "rotl(1, 65)"
-    site 42 "intStr(rotl(1, 65))"
-    site 43 "writeLine(intStr(rotl(1, 65)))"
-    site 44 "gcd(_12, 18)"
-    site 45 "intStr(gcd(_12, 18))"
-    site 46 "writeLine(intStr(gcd(_12, 18)))"
-    site 47 "gcd(0, 0)"
-    site 48 "intStr(gcd(0, 0))"
-    site 49 "writeLine(intStr(gcd(0, 0)))"
-    site 50 "hashInt(0)"
-    site 51 "intStr(hashInt(0))"
-    site 52 "writeLine(intStr(hashInt(0)))"
-    site 53 "hashString(\"hello\")"
-    site 54 "intStr(hashString(\"hello\"))"
-    site 55 "writeLine(intStr(hashString(\"hello\")))"
+    site 15 "writeLine(charStr(c))"
+    site 16 "charStr(c)"
+    site 17 "writeLine(intStr(ord(c)))"
+    site 18 "ord(c)"
+    site 19 "intStr(ord(c))"
+    site 20 "writeLine(intStr(band(12, 10)))"
+    site 21 "band(12, 10)"
+    site 22 "intStr(band(12, 10))"
+    site 23 "writeLine(intStr(bor(12, 10)))"
+    site 24 "bor(12, 10)"
+    site 25 "intStr(bor(12, 10))"
+    site 26 "writeLine(intStr(bxor(12, 10)))"
+    site 27 "bxor(12, 10)"
+    site 28 "intStr(bxor(12, 10))"
+    site 29 "writeLine(intStr(bnot(0)))"
+    site 30 "bnot(0)"
+    site 31 "intStr(bnot(0))"
+    site 32 "writeLine(intStr(shl(1, 10)))"
+    site 33 "shl(1, 10)"
+    site 34 "intStr(shl(1, 10))"
+    site 35 "writeLine(intStr(shr(_1024, 10)))"
+    site 36 "shr(_1024, 10)"
+    site 37 "intStr(shr(_1024, 10))"
+    site 38 "writeLine(intStr(shl(1, 64)))"
+    site 39 "shl(1, 64)"
+    site 40 "intStr(shl(1, 64))"
+    site 41 "writeLine(intStr(rotl(1, 65)))"
+    site 42 "rotl(1, 65)"
+    site 43 "intStr(rotl(1, 65))"
+    site 44 "writeLine(intStr(gcd(_12, 18)))"
+    site 45 "gcd(_12, 18)"
+    site 46 "intStr(gcd(_12, 18))"
+    site 47 "writeLine(intStr(gcd(0, 0)))"
+    site 48 "gcd(0, 0)"
+    site 49 "intStr(gcd(0, 0))"
+    site 50 "writeLine(intStr(hashInt(0)))"
+    site 51 "hashInt(0)"
+    site 52 "intStr(hashInt(0))"
+    site 53 "writeLine(intStr(hashString(\"hello\")))"
+    site 54 "hashString(\"hello\")"
+    site 55 "intStr(hashString(\"hello\"))"
     site 56 "assert(len(s) = 5)"
     site 57 "n"
     L0:
@@ -184,161 +202,178 @@ module Library
       chargedyn release s3
       release s3 @1
       charge 1 stmt
-      s5 = call std::len(s0) @2
-      s4 = call std::intStr(s5) @3
-      call std::writeLine(s4) @4
-      chargedyn release s4
-      release s4 @4
+      s4 = call std::stdout() @2
+      s6 = call std::len(s0) @3
+      s5 = call std::intStr(s6) @4
+      call std::writeLine(s4, s5) @2
+      chargedyn release s5
+      release s5 @2
       charge 1 stmt
       charge 2 copy
-      newtext s7 k10 @5
-      s6 = call std::strInt(s7) @6
-      copy s1 s6
-      chargedyn release s7
-      release s7 @7
-      charge 1 stmt
-      s8 = call std::intStr(s1) @8
-      call std::writeLine(s8) @9
+      newtext s8 k10 @5
+      s7 = call std::strInt(s8) @6
+      copy s1 s7
       chargedyn release s8
-      release s8 @9
+      release s8 @7
       charge 1 stmt
+      s9 = call std::stdout() @8
+      s10 = call std::intStr(s1) @9
+      call std::writeLine(s9, s10) @8
+      chargedyn release s10
+      release s10 @8
+      charge 1 stmt
+      s11 = call std::stdout() @10
       charge 2 copy
-      newtext s11 k11 @10
-      s10 = call std::strInt(s11) @11
-      s9 = call std::intStr(s10) @12
-      call std::writeLine(s9) @13
-      chargedyn release s11
-      release s11 @13
-      chargedyn release s9
-      release s9 @13
-      charge 1 stmt
-      load s13 k12
-      s12 = call std::chr(s13) @14
-      copy s2 s12
-      charge 1 stmt
-      s14 = call std::charStr(s2) @15
-      call std::writeLine(s14) @16
+      newtext s14 k11 @11
+      s13 = call std::strInt(s14) @12
+      s12 = call std::intStr(s13) @13
+      call std::writeLine(s11, s12) @10
       chargedyn release s14
-      release s14 @16
+      release s14 @10
+      chargedyn release s12
+      release s12 @10
       charge 1 stmt
-      s16 = call std::ord(s2) @17
-      s15 = call std::intStr(s16) @18
-      call std::writeLine(s15) @19
-      chargedyn release s15
-      release s15 @19
+      load s16 k12
+      s15 = call std::chr(s16) @14
+      copy s2 s15
       charge 1 stmt
-      load s19 k13
-      load s20 k7
-      s18 = call std::band(s19, s20) @20
-      s17 = call std::intStr(s18) @21
-      call std::writeLine(s17) @22
-      chargedyn release s17
-      release s17 @22
+      s17 = call std::stdout() @15
+      s18 = call std::charStr(s2) @16
+      call std::writeLine(s17, s18) @15
+      chargedyn release s18
+      release s18 @15
       charge 1 stmt
-      load s23 k13
-      load s24 k7
-      s22 = call std::bor(s23, s24) @23
-      s21 = call std::intStr(s22) @24
-      call std::writeLine(s21) @25
-      chargedyn release s21
-      release s21 @25
+      s19 = call std::stdout() @17
+      s21 = call std::ord(s2) @18
+      s20 = call std::intStr(s21) @19
+      call std::writeLine(s19, s20) @17
+      chargedyn release s20
+      release s20 @17
       charge 1 stmt
-      load s27 k13
-      load s28 k7
-      s26 = call std::bxor(s27, s28) @26
-      s25 = call std::intStr(s26) @27
-      call std::writeLine(s25) @28
-      chargedyn release s25
-      release s25 @28
+      s22 = call std::stdout() @20
+      load s25 k13
+      load s26 k7
+      s24 = call std::band(s25, s26) @21
+      s23 = call std::intStr(s24) @22
+      call std::writeLine(s22, s23) @20
+      chargedyn release s23
+      release s23 @20
       charge 1 stmt
-      load s31 k0
-      s30 = call std::bnot(s31) @29
-      s29 = call std::intStr(s30) @30
-      call std::writeLine(s29) @31
-      chargedyn release s29
-      release s29 @31
+      s27 = call std::stdout() @23
+      load s30 k13
+      load s31 k7
+      s29 = call std::bor(s30, s31) @24
+      s28 = call std::intStr(s29) @25
+      call std::writeLine(s27, s28) @23
+      chargedyn release s28
+      release s28 @23
       charge 1 stmt
-      load s34 k1
-      load s35 k7
-      s33 = call std::shl(s34, s35) @32
-      s32 = call std::intStr(s33) @33
-      call std::writeLine(s32) @34
-      chargedyn release s32
-      release s32 @34
+      s32 = call std::stdout() @26
+      load s35 k13
+      load s36 k7
+      s34 = call std::bxor(s35, s36) @27
+      s33 = call std::intStr(s34) @28
+      call std::writeLine(s32, s33) @26
+      chargedyn release s33
+      release s33 @26
       charge 1 stmt
-      load s38 k14
-      load s39 k7
-      s37 = call std::shr(s38, s39) @35
-      s36 = call std::intStr(s37) @36
-      call std::writeLine(s36) @37
-      chargedyn release s36
-      release s36 @37
+      s37 = call std::stdout() @29
+      load s40 k0
+      s39 = call std::bnot(s40) @30
+      s38 = call std::intStr(s39) @31
+      call std::writeLine(s37, s38) @29
+      chargedyn release s38
+      release s38 @29
       charge 1 stmt
-      load s42 k1
-      load s43 k15
-      s41 = call std::shl(s42, s43) @38
-      s40 = call std::intStr(s41) @39
-      call std::writeLine(s40) @40
-      chargedyn release s40
-      release s40 @40
+      s41 = call std::stdout() @32
+      load s44 k1
+      load s45 k7
+      s43 = call std::shl(s44, s45) @33
+      s42 = call std::intStr(s43) @34
+      call std::writeLine(s41, s42) @32
+      chargedyn release s42
+      release s42 @32
       charge 1 stmt
-      load s46 k1
-      load s47 k12
-      s45 = call std::rotl(s46, s47) @41
-      s44 = call std::intStr(s45) @42
-      call std::writeLine(s44) @43
-      chargedyn release s44
-      release s44 @43
+      s46 = call std::stdout() @35
+      load s49 k14
+      load s50 k7
+      s48 = call std::shr(s49, s50) @36
+      s47 = call std::intStr(s48) @37
+      call std::writeLine(s46, s47) @35
+      chargedyn release s47
+      release s47 @35
       charge 1 stmt
-      load s50 k16
-      load s51 k17
-      s49 = call std::gcd(s50, s51) @44
-      s48 = call std::intStr(s49) @45
-      call std::writeLine(s48) @46
-      chargedyn release s48
-      release s48 @46
-      charge 1 stmt
-      load s54 k0
-      load s55 k0
-      s53 = call std::gcd(s54, s55) @47
-      s52 = call std::intStr(s53) @48
-      call std::writeLine(s52) @49
+      s51 = call std::stdout() @38
+      load s54 k1
+      load s55 k15
+      s53 = call std::shl(s54, s55) @39
+      s52 = call std::intStr(s53) @40
+      call std::writeLine(s51, s52) @38
       chargedyn release s52
-      release s52 @49
+      release s52 @38
       charge 1 stmt
-      load s58 k0
-      s57 = call std::hashInt(s58) @50
-      s56 = call std::intStr(s57) @51
-      call std::writeLine(s56) @52
-      chargedyn release s56
-      release s56 @52
+      s56 = call std::stdout() @41
+      load s59 k1
+      load s60 k12
+      s58 = call std::rotl(s59, s60) @42
+      s57 = call std::intStr(s58) @43
+      call std::writeLine(s56, s57) @41
+      chargedyn release s57
+      release s57 @41
       charge 1 stmt
+      s61 = call std::stdout() @44
+      load s64 k16
+      load s65 k17
+      s63 = call std::gcd(s64, s65) @45
+      s62 = call std::intStr(s63) @46
+      call std::writeLine(s61, s62) @44
+      chargedyn release s62
+      release s62 @44
+      charge 1 stmt
+      s66 = call std::stdout() @47
+      load s69 k0
+      load s70 k0
+      s68 = call std::gcd(s69, s70) @48
+      s67 = call std::intStr(s68) @49
+      call std::writeLine(s66, s67) @47
+      chargedyn release s67
+      release s67 @47
+      charge 1 stmt
+      s71 = call std::stdout() @50
+      load s74 k0
+      s73 = call std::hashInt(s74) @51
+      s72 = call std::intStr(s73) @52
+      call std::writeLine(s71, s72) @50
+      chargedyn release s72
+      release s72 @50
+      charge 1 stmt
+      s75 = call std::stdout() @53
       charge 2 copy
-      newtext s61 k9 @0
-      s60 = call std::hashString(s61) @53
-      s59 = call std::intStr(s60) @54
-      call std::writeLine(s59) @55
-      chargedyn release s61
-      release s61 @55
-      chargedyn release s59
-      release s59 @55
+      newtext s78 k9 @0
+      s77 = call std::hashString(s78) @54
+      s76 = call std::intStr(s77) @55
+      call std::writeLine(s75, s76) @53
+      chargedyn release s78
+      release s78 @53
+      chargedyn release s76
+      release s76 @53
       charge 1 stmt
-      s62 = call std::len(s0) @2
-      load s63 k18
-      eq s64 s62 s63
-      call std::assert(s64) @56
+      s79 = call std::len(s0) @3
+      load s80 k18
+      eq s81 s79 s80
+      call std::assert(s81) @56
       charge 1 stmt
-      copy s65 s1
-      load s66 k0
-      le s67 s66 s65
-      brif s67 L1 L2
+      copy s82 s1
+      load s83 k0
+      le s84 s83 s82
+      brif s84 L1 L2
     L1:
-      load s68 k19
-      le s69 s65 s68
-      brif s69 L3 L2
+      load s85 k19
+      le s86 s82 s85
+      brif s86 L3 L2
     L2:
       raise ::Overflow @57
     L3:
-      ret s65
+      ret s82
     L4:
       ret

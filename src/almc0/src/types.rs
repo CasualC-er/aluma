@@ -477,6 +477,10 @@ pub fn build(
         format!("refarrayof{}", string.0),
         TypeKind::RefArray(string),
     );
+    // And `ref array of byte`, which is `readBytes`'s result and `writeBytes`'s
+    // parameter [9.3] -- the same reason again.
+    let byte = types.intern("byte".to_owned(), TypeKind::Byte);
+    types.intern(format!("refarrayof{}", byte.0), TypeKind::RefArray(byte));
 
     // Every declared type gets an id before any body is built, so that a group's
     // members can refer to each other [4.3] and a type can refer to itself through
@@ -777,6 +781,10 @@ impl Lookup<'_> {
         if let Some(id) = self.types.declared(module, &q.name.text) {
             return Some(id);
         }
+        // `Net::Listener` [9.7], interned by `Builder::named` for the reason given there.
+        if q.module.as_ref().is_some_and(|m| m.text == "Net") && q.name.text == "Listener" {
+            return self.types.interned.get("Listener").copied();
+        }
         // The library's types [9].
         if q.module.as_ref().is_none_or(|m| m.text == "std") {
             let key = match q.name.text.as_str() {
@@ -972,6 +980,19 @@ impl Builder<'_, '_> {
         let module = redirected.as_deref().unwrap_or(written);
         if let Some(id) = self.types.declared(module, &q.name.text) {
             return id;
+        }
+        // `Net::Listener` [9.7], the second of [7.1]'s two "predefined opaque reference
+        // types". The rest of `Net` is Phase 7, and a program that names it stops at the
+        // first call -- but the *type* has to exist, or a variable declared with it has
+        // no id and lowering reports a compiler fault for a program that is merely ahead
+        // of the slice. `IrType::Listener` is already the shape it lowers to.
+        if q.module.as_ref().is_some_and(|m| m.text == "Net") && q.name.text == "Listener" {
+            return self.types.intern(
+                "Listener".to_owned(),
+                TypeKind::Opaque {
+                    name: "Listener".to_owned(),
+                },
+            );
         }
         // The library's types [9]: `String` is `ref array of char`, `File` is opaque,
         // and `Version` and `Round` are `fixed(36, 0)`.

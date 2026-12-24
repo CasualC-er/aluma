@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -60,18 +61,19 @@ module Exceptions
       ret
   proc Exceptions::start params=0 result=2 places=0 defers=0
     slot 0 : 2
-    slot 1 : 1 owns
-    slot 2 : 2
+    slot 1 : 6
+    slot 2 : 1 owns
     slot 3 : 2
     slot 4 : 2
-    slot 5 : 3
-    slot 6 : 2
-    slot 7 : 3
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 3
     region 0
       catch Exceptions::TooBig,::NilReference -> L2
     site 0 "check(500)"
-    site 1 "\"rejected\""
-    site 2 "writeLine(\"rejected\")"
+    site 1 "writeLine(\"rejected\")"
+    site 2 "\"rejected\""
     site 3 "0"
     L0:
       charge 1 entry
@@ -83,26 +85,27 @@ module Exceptions
       br L1
     L2:
       charge 1 stmt
+      s1 = call std::stdout() @1
       charge 2 copy
-      newtext s1 k11 @1
-      call std::writeLine(s1) @2
-      chargedyn release s1
-      release s1 @2
+      newtext s2 k11 @2
+      call std::writeLine(s1, s2) @1
+      chargedyn release s2
+      release s2 @1
       br L1
     L1:
       charge 1 stmt
-      load s3 k0
-      copy s2 s3
       load s4 k0
-      le s5 s4 s2
-      brif s5 L3 L4
+      copy s3 s4
+      load s5 k0
+      le s6 s5 s3
+      brif s6 L3 L4
     L3:
-      load s6 k12
-      le s7 s2 s6
-      brif s7 L5 L4
+      load s7 k12
+      le s8 s3 s7
+      brif s8 L5 L4
     L4:
       raise ::Overflow @3
     L5:
-      ret s2
+      ret s3
     L6:
       ret

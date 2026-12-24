@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -36,37 +37,39 @@ constants
 module std (elided: see conformance__std.ir)
 module TwoSmallPrograms
   proc TwoSmallPrograms::start params=0 result=2 places=0 defers=0
-    slot 0 : 1 owns
-    slot 1 : 2
+    slot 0 : 6
+    slot 1 : 1 owns
     slot 2 : 2
     slot 3 : 2
-    slot 4 : 3
-    slot 5 : 2
-    slot 6 : 3
-    site 0 "\"Hello\""
-    site 1 "writeLine(\"Hello\")"
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 3
+    site 0 "writeLine(\"Hello\")"
+    site 1 "\"Hello\""
     site 2 "0"
     L0:
       charge 1 entry
       charge 1 stmt
+      s0 = call std::stdout() @0
       charge 2 copy
-      newtext s0 k9 @0
-      call std::writeLine(s0) @1
-      chargedyn release s0
-      release s0 @1
+      newtext s1 k9 @1
+      call std::writeLine(s0, s1) @0
+      chargedyn release s1
+      release s1 @0
       charge 1 stmt
-      load s2 k0
-      copy s1 s2
       load s3 k0
-      le s4 s3 s1
-      brif s4 L1 L2
+      copy s2 s3
+      load s4 k0
+      le s5 s4 s2
+      brif s5 L1 L2
     L1:
-      load s5 k10
-      le s6 s1 s5
-      brif s6 L3 L2
+      load s6 k10
+      le s7 s2 s6
+      brif s7 L3 L2
     L2:
       raise ::Overflow @2
     L3:
-      ret s1
+      ret s2
     L4:
       ret

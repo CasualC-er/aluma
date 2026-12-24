@@ -2,7 +2,7 @@
 # source: documentation/language_reference.md:5.1
 mode = run
 main = Unwind.alm
-options = --strict-steps --steps 20
+options = --strict-steps --steps 28
 exit = 1
 
 [stdout]

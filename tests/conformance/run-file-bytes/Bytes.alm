@@ -1,0 +1,48 @@
+# The byte operations of [9.3], and the packing [8.4] prices at an eighth of a unit.
+#
+# A `byte` is a word wherever it is named and a single byte only as an array element, so
+# an index into a `ref array of byte` is the one place the two disagree. While the element
+# was accessed as a word, `b[0]` of "ABC" read 4407873 -- the three bytes as an integer --
+# and each store wrote seven bytes past the end of a three-byte object, which corrupted
+# the allocator. The round trip through a file is what makes both halves visible: the
+# bytes on the disk show what was stored, and reading them back shows what is loaded.
+
+proc start(): int
+  var f: File;
+  var out: ref array of byte;
+  var back: ref array of byte;
+  var i: int;
+  var n: int;
+begin
+  out := new(array of byte, 3);
+  out[0] := 65;
+  out[1] := 66;
+  out[2] := 67;
+  f := open("alm-conformance-bytes.bin", ModeWrite);
+  writeBytes(f, out);
+  close(f);
+
+  # Text and bytes on one file may be mixed [9.3]: the three bytes are "ABC".
+  f := open("alm-conformance-bytes.bin", ModeRead);
+  writeLine(readLine(f));
+  close(f);
+
+  f := open("alm-conformance-bytes.bin", ModeRead);
+  back := readBytes(f, 8);
+  writeLine(intStr(len(back)));
+  i := 0;
+  while i < len(back) do
+    n := back[i];
+    writeLine(intStr(n));
+    i := i + 1;
+  end;
+  # "or `nil` at end of file" [9.3].
+  back := readBytes(f, 8);
+  if back ~ nil then
+    writeLine("end");
+  end;
+  close(f);
+
+  delete("alm-conformance-bytes.bin");
+  return 0;
+end;

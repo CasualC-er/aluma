@@ -1,0 +1,8 @@
+# name: a buffered write reaches the file at a boundary, with the file still open
+# source: documentation/language_reference.md:9.3
+mode = run
+main = Ending.alm
+exit = 0
+
+[stdout]
+never closed

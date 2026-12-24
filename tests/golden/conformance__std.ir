@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -1735,260 +1736,280 @@ module std
 module StdLibrary
   proc StdLibrary::start params=0 result=- places=0 defers=0
     slot 0 : 4 owns
-    slot 1 : 1 owns
+    slot 1 : 6
     slot 2 : 1 owns
     slot 3 : 1 owns
     slot 4 : 1 owns
-    slot 5 : 2
+    slot 5 : 6
     slot 6 : 1 owns
-    slot 7 : 1 owns
+    slot 7 : 2
     slot 8 : 1 owns
     slot 9 : 1 owns
-    slot 10 : 2
-    slot 11 : 2
+    slot 10 : 6
+    slot 11 : 1 owns
     slot 12 : 1 owns
     slot 13 : 2
-    slot 14 : 1 owns
-    slot 15 : 1 owns
-    slot 16 : 2
-    slot 17 : 4 owns
+    slot 14 : 2
+    slot 15 : 6
+    slot 16 : 1 owns
+    slot 17 : 2
     slot 18 : 1 owns
     slot 19 : 1 owns
-    slot 20 : 1 owns
-    slot 21 : 1 owns
+    slot 20 : 2
+    slot 21 : 4 owns
     slot 22 : 1 owns
     slot 23 : 1 owns
-    slot 24 : 2
+    slot 24 : 6
     slot 25 : 1 owns
     slot 26 : 1 owns
-    slot 27 : 2
-    slot 28 : 0
+    slot 27 : 6
+    slot 28 : 1 owns
     slot 29 : 1 owns
-    slot 30 : 1 owns
-    slot 31 : 2
-    slot 32 : 0
+    slot 30 : 2
+    slot 31 : 6
+    slot 32 : 1 owns
     slot 33 : 1 owns
-    slot 34 : 1 owns
-    slot 35 : 3
-    slot 36 : 3
-    slot 37 : 3
+    slot 34 : 2
+    slot 35 : 0
+    slot 36 : 6
+    slot 37 : 1 owns
     slot 38 : 1 owns
-    slot 39 : 1 owns
-    slot 40 : 3
-    slot 41 : 1 owns
+    slot 39 : 2
+    slot 40 : 0
+    slot 41 : 6
     slot 42 : 1 owns
-    slot 43 : 3
-    slot 44 : 1 owns
-    slot 45 : 1 owns
-    slot 46 : 1 owns
-    site 0 "\"a\""
-    site 1 "\"b\""
-    site 2 "concat(\"a\", \"b\")"
-    site 3 "writeLine(concat(\"a\", \"b\"))"
-    site 4 "stringcmp(\"a\", \"b\")"
-    site 5 "intStr(stringcmp(\"a\", \"b\"))"
-    site 6 "writeLine(intStr(stringcmp(\"a\", \"b\")))"
-    site 7 "\"hello\""
-    site 8 "substring(\"hello\", 1, 3)"
-    site 9 "writeLine(substring(\"hello\", 1, 3))"
-    site 10 "\"ll\""
-    site 11 "find(\"hello\", \"ll\", 0)"
-    site 12 "intStr(find(\"hello\", \"ll\", 0))"
-    site 13 "writeLine(intStr(find(\"hello\", \"ll\", 0)))"
+    slot 43 : 1 owns
+    slot 44 : 3
+    slot 45 : 3
+    slot 46 : 3
+    slot 47 : 1 owns
+    slot 48 : 1 owns
+    slot 49 : 3
+    slot 50 : 1 owns
+    slot 51 : 1 owns
+    slot 52 : 3
+    slot 53 : 1 owns
+    slot 54 : 1 owns
+    slot 55 : 6
+    slot 56 : 1 owns
+    site 0 "writeLine(concat(\"a\", \"b\"))"
+    site 1 "\"a\""
+    site 2 "\"b\""
+    site 3 "concat(\"a\", \"b\")"
+    site 4 "writeLine(intStr(stringcmp(\"a\", \"b\")))"
+    site 5 "stringcmp(\"a\", \"b\")"
+    site 6 "intStr(stringcmp(\"a\", \"b\"))"
+    site 7 "writeLine(substring(\"hello\", 1, 3))"
+    site 8 "\"hello\""
+    site 9 "substring(\"hello\", 1, 3)"
+    site 10 "writeLine(intStr(find(\"hello\", \"ll\", 0)))"
+    site 11 "\"ll\""
+    site 12 "find(\"hello\", \"ll\", 0)"
+    site 13 "intStr(find(\"hello\", \"ll\", 0))"
     site 14 "\"a,b\""
     site 15 "\",\""
     site 16 "split(\"a,b\", \",\")"
     site 17 "parts := split(\"a,b\", \",\")"
-    site 18 "\"-\""
-    site 19 "join(parts, \"-\")"
-    site 20 "writeLine(join(parts, \"-\"))"
-    site 21 "\"ab\""
-    site 22 "repeat(\"ab\", 2)"
-    site 23 "writeLine(repeat(\"ab\", 2))"
-    site 24 "\"7\""
-    site 25 "padLeft(\"7\", 3, '0')"
-    site 26 "writeLine(padLeft(\"7\", 3, '0'))"
-    site 27 "padRight(\"7\", 3, '0')"
-    site 28 "writeLine(padRight(\"7\", 3, '0'))"
-    site 29 "\" x \""
-    site 30 "trim(\" x \")"
-    site 31 "writeLine(trim(\" x \"))"
+    site 18 "writeLine(join(parts, \"-\"))"
+    site 19 "\"-\""
+    site 20 "join(parts, \"-\")"
+    site 21 "writeLine(repeat(\"ab\", 2))"
+    site 22 "\"ab\""
+    site 23 "repeat(\"ab\", 2)"
+    site 24 "writeLine(padLeft(\"7\", 3, '0'))"
+    site 25 "\"7\""
+    site 26 "padLeft(\"7\", 3, '0')"
+    site 27 "writeLine(padRight(\"7\", 3, '0'))"
+    site 28 "padRight(\"7\", 3, '0')"
+    site 29 "writeLine(trim(\" x \"))"
+    site 30 "\" x \""
+    site 31 "trim(\" x \")"
     site 32 "\"he\""
     site 33 "startsWith(\"hello\", \"he\")"
     site 34 "\"lo\""
     site 35 "endsWith(\"hello\", \"lo\")"
     site 36 "stringEqual(\"a\", \"a\")"
     site 37 "startsWith(\"hello\", \"he\") and endsWith(\"hello\", \"lo\") and stringEqual(\"a\", \"a\")"
-    site 38 "\"yes\""
-    site 39 "writeLine(\"yes\")"
+    site 38 "writeLine(\"yes\")"
+    site 39 "\"yes\""
     L0:
       charge 1 entry
       charge 1 stmt
+      s1 = call std::stdout() @0
       charge 2 copy
-      newtext s2 k9 @0
+      newtext s3 k9 @1
       charge 2 copy
-      newtext s3 k10 @1
-      s1 = call std::concat(s2, s3) @2
-      call std::writeLine(s1) @3
-      chargedyn release s3
-      release s3 @3
-      chargedyn release s2
-      release s2 @3
-      chargedyn release s1
-      release s1 @3
-      charge 1 stmt
-      charge 2 copy
-      newtext s6 k9 @0
-      charge 2 copy
-      newtext s7 k10 @1
-      s5 = call std::stringcmp(s6, s7) @4
-      s4 = call std::intStr(s5) @5
-      call std::writeLine(s4) @6
-      chargedyn release s7
-      release s7 @6
-      chargedyn release s6
-      release s6 @6
+      newtext s4 k10 @2
+      s2 = call std::concat(s3, s4) @3
+      call std::writeLine(s1, s2) @0
       chargedyn release s4
-      release s4 @6
+      release s4 @0
+      chargedyn release s3
+      release s3 @0
+      chargedyn release s2
+      release s2 @0
       charge 1 stmt
+      s5 = call std::stdout() @4
       charge 2 copy
-      newtext s9 k11 @7
-      load s10 k1
-      load s11 k12
-      s8 = call std::substring(s9, s10, s11) @8
-      call std::writeLine(s8) @9
+      newtext s8 k9 @1
+      charge 2 copy
+      newtext s9 k10 @2
+      s7 = call std::stringcmp(s8, s9) @5
+      s6 = call std::intStr(s7) @6
+      call std::writeLine(s5, s6) @4
       chargedyn release s9
-      release s9 @9
+      release s9 @4
       chargedyn release s8
-      release s8 @9
+      release s8 @4
+      chargedyn release s6
+      release s6 @4
       charge 1 stmt
+      s10 = call std::stdout() @7
       charge 2 copy
-      newtext s14 k11 @7
-      charge 2 copy
-      newtext s15 k13 @10
-      load s16 k0
-      s13 = call std::find(s14, s15, s16) @11
-      s12 = call std::intStr(s13) @12
-      call std::writeLine(s12) @13
-      chargedyn release s15
-      release s15 @13
-      chargedyn release s14
-      release s14 @13
+      newtext s12 k11 @8
+      load s13 k1
+      load s14 k12
+      s11 = call std::substring(s12, s13, s14) @9
+      call std::writeLine(s10, s11) @7
       chargedyn release s12
-      release s12 @13
+      release s12 @7
+      chargedyn release s11
+      release s11 @7
+      charge 1 stmt
+      s15 = call std::stdout() @10
+      charge 2 copy
+      newtext s18 k11 @8
+      charge 2 copy
+      newtext s19 k13 @11
+      load s20 k0
+      s17 = call std::find(s18, s19, s20) @12
+      s16 = call std::intStr(s17) @13
+      call std::writeLine(s15, s16) @10
+      chargedyn release s19
+      release s19 @10
+      chargedyn release s18
+      release s18 @10
+      chargedyn release s16
+      release s16 @10
       charge 1 stmt
       charge 2 copy
-      newtext s18 k14 @14
+      newtext s22 k14 @14
       charge 2 copy
-      newtext s19 k15 @15
-      s17 = call std::split(s18, s19) @16
+      newtext s23 k15 @15
+      s21 = call std::split(s22, s23) @16
       chargedyn release s0
       release s0 @16
-      move s0 s17
-      chargedyn release s19
-      release s19 @17
-      chargedyn release s18
-      release s18 @17
-      chargedyn release s17
-      release s17 @17
-      charge 1 stmt
-      charge 2 copy
-      newtext s21 k16 @18
-      s20 = call std::join(s0, s21) @19
-      call std::writeLine(s20) @20
-      chargedyn release s21
-      release s21 @20
-      chargedyn release s20
-      release s20 @20
-      charge 1 stmt
-      charge 2 copy
-      newtext s23 k17 @21
-      load s24 k18
-      s22 = call std::repeat(s23, s24) @22
-      call std::writeLine(s22) @23
+      move s0 s21
       chargedyn release s23
-      release s23 @23
+      release s23 @17
       chargedyn release s22
-      release s22 @23
+      release s22 @17
+      chargedyn release s21
+      release s21 @17
       charge 1 stmt
+      s24 = call std::stdout() @18
       charge 2 copy
-      newtext s26 k19 @24
-      load s27 k12
-      load s28 k20
-      s25 = call std::padLeft(s26, s27, s28) @25
-      call std::writeLine(s25) @26
+      newtext s26 k16 @19
+      s25 = call std::join(s0, s26) @20
+      call std::writeLine(s24, s25) @18
       chargedyn release s26
-      release s26 @26
+      release s26 @18
       chargedyn release s25
-      release s25 @26
+      release s25 @18
       charge 1 stmt
+      s27 = call std::stdout() @21
       charge 2 copy
-      newtext s30 k19 @24
-      load s31 k12
-      load s32 k20
-      s29 = call std::padRight(s30, s31, s32) @27
-      call std::writeLine(s29) @28
-      chargedyn release s30
-      release s30 @28
+      newtext s29 k17 @22
+      load s30 k18
+      s28 = call std::repeat(s29, s30) @23
+      call std::writeLine(s27, s28) @21
       chargedyn release s29
-      release s29 @28
+      release s29 @21
+      chargedyn release s28
+      release s28 @21
       charge 1 stmt
+      s31 = call std::stdout() @24
       charge 2 copy
-      newtext s34 k21 @29
-      s33 = call std::trim(s34) @30
-      call std::writeLine(s33) @31
-      chargedyn release s34
-      release s34 @31
+      newtext s33 k19 @25
+      load s34 k12
+      load s35 k20
+      s32 = call std::padLeft(s33, s34, s35) @26
+      call std::writeLine(s31, s32) @24
       chargedyn release s33
-      release s33 @31
+      release s33 @24
+      chargedyn release s32
+      release s32 @24
+      charge 1 stmt
+      s36 = call std::stdout() @27
+      charge 2 copy
+      newtext s38 k19 @25
+      load s39 k12
+      load s40 k20
+      s37 = call std::padRight(s38, s39, s40) @28
+      call std::writeLine(s36, s37) @27
+      chargedyn release s38
+      release s38 @27
+      chargedyn release s37
+      release s37 @27
+      charge 1 stmt
+      s41 = call std::stdout() @29
+      charge 2 copy
+      newtext s43 k21 @30
+      s42 = call std::trim(s43) @31
+      call std::writeLine(s41, s42) @29
+      chargedyn release s43
+      release s43 @29
+      chargedyn release s42
+      release s42 @29
       charge 1 cond
       charge 2 copy
-      newtext s38 k11 @7
+      newtext s47 k11 @8
       charge 2 copy
-      newtext s39 k22 @32
-      s37 = call std::startsWith(s38, s39) @33
-      copy s36 s37
-      brif s36 L2 L3
+      newtext s48 k22 @32
+      s46 = call std::startsWith(s47, s48) @33
+      copy s45 s46
+      brif s45 L2 L3
     L2:
       charge 2 copy
-      newtext s41 k11 @7
+      newtext s50 k11 @8
       charge 2 copy
-      newtext s42 k23 @34
-      s40 = call std::endsWith(s41, s42) @35
-      copy s36 s40
+      newtext s51 k23 @34
+      s49 = call std::endsWith(s50, s51) @35
+      copy s45 s49
       br L3
     L3:
-      copy s35 s36
-      brif s35 L4 L5
+      copy s44 s45
+      brif s44 L4 L5
     L4:
       charge 2 copy
-      newtext s44 k9 @0
+      newtext s53 k9 @1
       charge 2 copy
-      newtext s45 k9 @0
-      s43 = call std::stringEqual(s44, s45) @36
-      copy s35 s43
+      newtext s54 k9 @1
+      s52 = call std::stringEqual(s53, s54) @36
+      copy s44 s52
       br L5
     L5:
-      chargedyn release s45
-      release s45 @37
-      chargedyn release s44
-      release s44 @37
-      chargedyn release s42
-      release s42 @37
-      chargedyn release s41
-      release s41 @37
-      chargedyn release s39
-      release s39 @37
-      chargedyn release s38
-      release s38 @37
-      brif s35 L6 L7
+      chargedyn release s54
+      release s54 @37
+      chargedyn release s53
+      release s53 @37
+      chargedyn release s51
+      release s51 @37
+      chargedyn release s50
+      release s50 @37
+      chargedyn release s48
+      release s48 @37
+      chargedyn release s47
+      release s47 @37
+      brif s44 L6 L7
     L6:
       charge 1 stmt
+      s55 = call std::stdout() @38
       charge 2 copy
-      newtext s46 k24 @38
-      call std::writeLine(s46) @39
-      chargedyn release s46
-      release s46 @39
+      newtext s56 k24 @39
+      call std::writeLine(s55, s56) @38
+      chargedyn release s56
+      release s56 @38
       br L1
     L7:
       br L1

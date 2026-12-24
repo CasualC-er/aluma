@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -47,29 +48,34 @@ module Defer
   exception Late
   proc Defer::note params=1 result=- places=0 defers=0
     slot 0 : 1 param
+    slot 1 : 6
     site 0 "writeLine(label)"
     L0:
       charge 1 entry
       charge 1 stmt
-      call std::writeLine(s0) @0
+      s1 = call std::stdout() @0
+      call std::writeLine(s1, s0) @0
       ret
   proc Defer::show params=1 result=- places=0 defers=0
     slot 0 : 2 param
     slot 1 : 2
     slot 2 : 3
-    slot 3 : 1 owns
-    slot 4 : 2
-    slot 5 : 3
-    slot 6 : 1 owns
-    slot 7 : 2
-    slot 8 : 3
-    slot 9 : 1 owns
-    site 0 "\"one\""
-    site 1 "writeLine(\"one\")"
-    site 2 "\"two\""
-    site 3 "writeLine(\"two\")"
-    site 4 "\"three\""
-    site 5 "writeLine(\"three\")"
+    slot 3 : 6
+    slot 4 : 1 owns
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 6
+    slot 8 : 1 owns
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 6
+    slot 12 : 1 owns
+    site 0 "writeLine(\"one\")"
+    site 1 "\"one\""
+    site 2 "writeLine(\"two\")"
+    site 3 "\"two\""
+    site 4 "writeLine(\"three\")"
+    site 5 "\"three\""
     L0:
       charge 1 entry
       charge 1 cond
@@ -78,41 +84,44 @@ module Defer
       brif s2 L2 L3
     L2:
       charge 1 stmt
+      s3 = call std::stdout() @0
       charge 2 copy
-      newtext s3 k9 @0
-      call std::writeLine(s3) @1
-      chargedyn release s3
-      release s3 @1
+      newtext s4 k9 @1
+      call std::writeLine(s3, s4) @0
+      chargedyn release s4
+      release s4 @0
       br L1
     L3:
       br L1
     L1:
       charge 1 cond
-      load s4 k10
-      eq s5 s0 s4
-      brif s5 L5 L6
+      load s5 k10
+      eq s6 s0 s5
+      brif s6 L5 L6
     L5:
       charge 1 stmt
+      s7 = call std::stdout() @2
       charge 2 copy
-      newtext s6 k11 @2
-      call std::writeLine(s6) @3
-      chargedyn release s6
-      release s6 @3
+      newtext s8 k11 @3
+      call std::writeLine(s7, s8) @2
+      chargedyn release s8
+      release s8 @2
       br L4
     L6:
       br L4
     L4:
       charge 1 cond
-      load s7 k12
-      eq s8 s0 s7
-      brif s8 L8 L9
+      load s9 k12
+      eq s10 s0 s9
+      brif s10 L8 L9
     L8:
       charge 1 stmt
+      s11 = call std::stdout() @4
       charge 2 copy
-      newtext s9 k13 @4
-      call std::writeLine(s9) @5
-      chargedyn release s9
-      release s9 @5
+      newtext s12 k13 @5
+      call std::writeLine(s11, s12) @4
+      chargedyn release s12
+      release s12 @4
       br L7
     L9:
       br L7

@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -63,24 +64,25 @@ module Budget
     L2:
       ret
   proc Budget::start params=0 result=2 places=0 defers=0
-    slot 0 : 1 owns
-    slot 1 : 2
+    slot 0 : 6
+    slot 1 : 1 owns
     slot 2 : 2
     slot 3 : 2
-    slot 4 : 3
-    slot 5 : 2
-    slot 6 : 3
-    slot 7 : 2
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 3
     slot 8 : 2
     slot 9 : 2
-    slot 10 : 3
-    slot 11 : 2
-    slot 12 : 3
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 2
+    slot 13 : 3
     region 0
       catch ::OutOfSteps -> L2
     site 0 "spin()"
-    site 1 "\"caught, and still running\""
-    site 2 "writeLine(\"caught, and still running\")"
+    site 1 "writeLine(\"caught, and still running\")"
+    site 2 "\"caught, and still running\""
     site 3 "7"
     site 4 "0"
     L0:
@@ -92,41 +94,42 @@ module Budget
       br L1
     L2:
       charge 1 stmt
+      s0 = call std::stdout() @1
       charge 3 copy
-      newtext s0 k9 @1
-      call std::writeLine(s0) @2
-      chargedyn release s0
-      release s0 @2
+      newtext s1 k9 @2
+      call std::writeLine(s0, s1) @1
+      chargedyn release s1
+      release s1 @1
       charge 1 stmt
-      load s2 k10
-      copy s1 s2
-      load s3 k0
-      le s4 s3 s1
-      brif s4 L3 L4
+      load s3 k10
+      copy s2 s3
+      load s4 k0
+      le s5 s4 s2
+      brif s5 L3 L4
     L3:
-      load s5 k11
-      le s6 s1 s5
-      brif s6 L5 L4
+      load s6 k11
+      le s7 s2 s6
+      brif s7 L5 L4
     L4:
       raise ::Overflow @3
     L5:
-      ret s1
+      ret s2
     L6:
       br L1
     L1:
       charge 1 stmt
-      load s8 k0
-      copy s7 s8
       load s9 k0
-      le s10 s9 s7
-      brif s10 L7 L8
+      copy s8 s9
+      load s10 k0
+      le s11 s10 s8
+      brif s11 L7 L8
     L7:
-      load s11 k11
-      le s12 s7 s11
-      brif s12 L9 L8
+      load s12 k11
+      le s13 s8 s12
+      brif s13 L9 L8
     L8:
       raise ::Overflow @4
     L9:
-      ret s7
+      ret s8
     L10:
       ret

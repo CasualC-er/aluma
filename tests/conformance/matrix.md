@@ -424,7 +424,29 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | an uncaught exception prints the [7.5] report to **standard error** and exits 1 | `tests/conformance/run-report` | tested |
 | the report names the procedure, the task, the failing expression and the call chain [7.5] | `tests/conformance/run-report` | tested |
 | the report record is captured at the raise, before any frame is popped (ir §6.3) | `tests/conformance/run-report` | tested |
-| output is buffered and reaches the file at a round boundary [8.3] | — | todo |
+| output is buffered and reaches the file at a round boundary [8.3], [9.3] | `tests/conformance/run-file-task-end` | tested |
+| buffers are written in the order the files were opened, not in table order [9.3] | `file::tests::buffers_are_written_in_the_order_the_files_were_opened` | tested |
+| `open` takes `ModeRead`, `ModeWrite` (truncate or create) or `ModeAppend` [9.3] | `tests/conformance/run-files` | tested |
+| `close` flushes buffered output [9.3] | `tests/conformance/run-files` | tested |
+| `stdin()`, `stdout()`, `stderr()` are this task's handles, and `write(s)` means `write(stdout(), s)` [9.3] | `tests/conformance/run-files` | tested |
+| a `File` is a handle and a generation, so a closed one stays distinguishable after its slot is reused (abi §11) | `tests/conformance/run-file-closed` | tested |
+| using a file after `close` raises `IOError`; using `nil` raises `NilReference` [9.3] | `tests/conformance/run-file-closed` | tested |
+| `readBytes(f, n)` answers up to `n` bytes, or `nil` at end of file [9.3] | `tests/conformance/run-file-bytes` | tested |
+| `writeBytes(f, a)` writes the elements of a `ref array of byte` [9.3] | `tests/conformance/run-file-bytes` | tested |
+| a `byte` is one byte as an array element and a word anywhere else [7.3], [8.4] | `tests/conformance/run-file-bytes` | tested |
+| text and byte operations on one file may be mixed [9.3] | `tests/conformance/run-file-bytes` | tested |
+| `exists`, `delete`, `rename`, `mkdir` work on paths, and `delete` of an absent path is `FileNotFound` [9.3] | `tests/conformance/run-file-paths` | tested |
+| `mkdir` of a path that exists already is `IOError` [9.3] | `tests/conformance/run-file-paths` | tested |
+| `list(path)` is sorted by code point, without `.` and `..` [9.3] | `tests/conformance/run-file-paths` | tested |
+| `open` of a missing file is `FileNotFound`, not `IOError` [9.3], [7.5] | `file::tests::a_missing_file_is_file_not_found` | tested |
+| a failed write reaches the next operation on that file, or `close`, once [9.3] | `file::tests::a_failed_write_is_owed_to_one_later_operation` | tested |
+| more open files than `--handles` allows raises `IOError`; a closed file does not count [9.3] | `file::tests::more_open_files_than_handles_allows_is_io_error` | tested |
+| a task's files are closed, in the order opened, when the task ends [9.3] | `file::tests::the_task_ending_flushes_and_closes_every_file` | tested |
+| a read with a time limit raises `Timeout` if nothing arrives [9.3] | `file::tests::readiness_tells_a_silent_source_from_one_with_a_byte_waiting` | partial (the raise rests on the readiness test; no corpus source stays open and silent) |
+| a negative time limit raises `NegativeSize` [9.3] | `tests/conformance/run-file-timeout` | tested |
+| a byte that crosses the boundary costs one step (A-014, [9.3]) | `file::tests::every_byte_written_costs_a_step` | tested |
+| the object table is bounded by `--memory`, not by `--handles` [8.4], [8.9] | `tests::the_object_table_is_bounded_by_memory_and_not_by_handles` | tested |
+| a deferred call to a `std` procedure the runtime supplies is declared, not just named (abi §12) | `tests/docs/guide/032-9-3-deferred-calls` | tested |
 | `write`, `writeLine`, `writeErr`, `writeErrLine` [9.2] | `tests/docs/guide/021-1-two-small-programs` | partial |
 | a `proc start` exits 0; an `int start` exits with its value [9.1] | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
 | a `return` outside 0 to 255 in `start` raises `Overflow` at the `return` [9.1] | — | todo |

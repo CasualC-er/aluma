@@ -26,6 +26,7 @@ types
   8 refarray 6
   9 taparray 5
   10 named IntList::List 1
+  11 File
 constants
   0 int 0
   1 int 1
@@ -172,19 +173,20 @@ module Modules
     slot 4 : 2
     slot 5 : 2
     slot 6 : 2
-    slot 7 : 6 owns
-    slot 8 : 2
+    slot 7 : 11
+    slot 8 : 6 owns
     slot 9 : 2
-    slot 10 : 7
-    slot 11 : 2
-    slot 12 : 7
+    slot 10 : 2
+    slot 11 : 7
+    slot 12 : 2
+    slot 13 : 7
     region 0
       catch IntList::Empty -> L2
     site 0 "IntList::push(l, 1)"
     site 1 "IntList::push(l, 2)"
     site 2 "IntList::pop(l)"
-    site 3 "\"empty\""
-    site 4 "writeLine(\"empty\")"
+    site 3 "writeLine(\"empty\")"
+    site 4 "\"empty\""
     site 5 "x"
     L0:
       charge 1 entry
@@ -206,25 +208,26 @@ module Modules
       br L1
     L2:
       charge 1 stmt
+      s7 = call std::stdout() @3
       charge 2 copy
-      newtext s7 k10 @3
-      call std::writeLine(s7) @4
-      chargedyn release s7
-      release s7 @4
+      newtext s8 k10 @4
+      call std::writeLine(s7, s8) @3
+      chargedyn release s8
+      release s8 @3
       br L1
     L1:
       charge 1 stmt
-      copy s8 s1
-      load s9 k0
-      le s10 s9 s8
-      brif s10 L3 L4
+      copy s9 s1
+      load s10 k0
+      le s11 s10 s9
+      brif s11 L3 L4
     L3:
-      load s11 k11
-      le s12 s8 s11
-      brif s12 L5 L4
+      load s12 k11
+      le s13 s9 s12
+      brif s13 L5 L4
     L4:
       raise ::Overflow @5
     L5:
-      ret s8
+      ret s9
     L6:
       ret

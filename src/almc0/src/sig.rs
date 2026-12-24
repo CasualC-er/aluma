@@ -311,10 +311,21 @@ fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
     // The primitives are interned first and their ids are stable (`types::build`), so a
     // lookup here cannot fail for a well-formed type graph; a `None` means the graph was
     // not built, and then there is nothing to register against.
-    let (Some(int), Some(ch), Some(bool_)) = (
+    let (Some(int), Some(ch), Some(bool_), Some(byte), Some(file)) = (
         types.interned("int"),
         types.interned("char"),
         types.interned("bool"),
+        types.interned("byte"),
+        types.interned("File"),
+    ) else {
+        return;
+    };
+    // [9.3]'s own types: `ref array of byte` for the byte operations and `ref array of
+    // String` for `list`. Both are interned by `types::build` whether or not the program
+    // writes them, for the reason `String` is.
+    let (Some(bytes), Some(strings)) = (
+        types.reference_to(byte, true),
+        types.reference_to(string, true),
     ) else {
         return;
     };
@@ -342,22 +353,127 @@ fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
             },
         )
     };
-    let ints = |name: &'static str| two(name, int, Some(int));
-    for (name, sig) in [
-        text("write"),
-        text("writeLine"),
-        text("writeErr"),
-        text("writeErrLine"),
-        // [9.2]: `readLine()` answers the next line "or `nil` at end of input", so its
-        // result is a `String` and a `nil` test is how a program sees the end.
+    // [9.3]'s `write(f, s)` and `writeLine(f, s)`. One signature, not two: "`write(s)`
+    // means `write(stdout(), s)`", so the short form is the compiler supplying the
+    // stream and not a second procedure.
+    let on_file = |name: &'static str| {
         (
-            "readLine",
+            name,
+            Sig {
+                params: vec![Param::Value(Some(file)), Param::Value(Some(string))],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec!["f".to_owned(), "text".to_owned()],
+            },
+        )
+    };
+    // `stdin()`, `stdout()`, `stderr()`: no parameters, a `File` each.
+    let stream = |name: &'static str| {
+        (
+            name,
             Sig {
                 params: vec![],
-                result: Some(string),
+                result: Some(file),
                 has_result: true,
                 span: at,
                 names: vec![],
+            },
+        )
+    };
+    // The path operations, which "work on paths, not on open files" [9.3].
+    let on_path = |name: &'static str, result: Option<TypeId>| {
+        (
+            name,
+            Sig {
+                params: vec![Param::Value(Some(string))],
+                result,
+                has_result: result.is_some(),
+                span: at,
+                names: vec!["path".to_owned()],
+            },
+        )
+    };
+    let ints = |name: &'static str| two(name, int, Some(int));
+    for (name, sig) in [
+        on_file("write"),
+        on_file("writeLine"),
+        text("writeErr"),
+        text("writeErrLine"),
+        // [9.2]: `readLine()` answers the next line "or `nil` at end of input", so its
+        // result is a `String` and a `nil` test is how a program sees the end. [9.3]
+        // gives it the `File` to read from, and `readLine()` "means `readLine(stdin())`".
+        (
+            "readLine",
+            Sig {
+                params: vec![Param::Value(Some(file))],
+                result: Some(string),
+                has_result: true,
+                span: at,
+                names: vec!["f".to_owned()],
+            },
+        ),
+        // `open(path, mode)` [9.3]. The mode is an `int` here because that is what
+        // reaches the runtime (abi §12): `ModeRead` and its two siblings are names the
+        // compiler recognises at the call site, the way it recognises a rounding mode
+        // [9.5], so no program ever writes an `int` in this position.
+        (
+            "open",
+            Sig {
+                params: vec![Param::Value(Some(string)), Param::Value(Some(int))],
+                result: Some(file),
+                has_result: true,
+                span: at,
+                names: vec!["path".to_owned(), "mode".to_owned()],
+            },
+        ),
+        (
+            "close",
+            Sig {
+                params: vec![Param::Value(Some(file))],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec!["f".to_owned()],
+            },
+        ),
+        stream("stdin"),
+        stream("stdout"),
+        stream("stderr"),
+        // `readBytes(f, n)`: "up to `n` bytes as a `ref array of byte`, or `nil` at end
+        // of file" [9.3].
+        (
+            "readBytes",
+            Sig {
+                params: vec![Param::Value(Some(file)), Param::Value(Some(int))],
+                result: Some(bytes),
+                has_result: true,
+                span: at,
+                names: vec!["f".to_owned(), "n".to_owned()],
+            },
+        ),
+        (
+            "writeBytes",
+            Sig {
+                params: vec![Param::Value(Some(file)), Param::Value(Some(bytes))],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec!["f".to_owned(), "a".to_owned()],
+            },
+        ),
+        on_path("exists", Some(bool_)),
+        on_path("delete", None),
+        on_path("mkdir", None),
+        on_path("list", Some(strings)),
+        (
+            "rename",
+            Sig {
+                params: vec![Param::Value(Some(string)), Param::Value(Some(string))],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec!["from".to_owned(), "to".to_owned()],
             },
         ),
         // [9.1]: "`args()` returns the command-line arguments as a `ref array of String`,

@@ -21,6 +21,7 @@ types
   3 bool
   4 refarray 1
   5 taparray 0
+  6 File
 constants
   0 int 0
   1 int 1
@@ -143,21 +144,22 @@ module Strings
     L12:
       ret
   proc Strings::start params=0 result=2 places=0 defers=0
-    slot 0 : 1 owns
-    slot 1 : 2
-    slot 2 : 1 owns
-    slot 3 : 2
-    slot 4 : 3
-    slot 5 : 2
+    slot 0 : 6
+    slot 1 : 1 owns
+    slot 2 : 2
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 3
     slot 6 : 2
     slot 7 : 2
     slot 8 : 2
     slot 9 : 2
-    slot 10 : 3
-    slot 11 : 2
-    slot 12 : 3
-    site 0 "\"tab:\\t| quote:\\\" | smile: \\u{1F600}\""
-    site 1 "writeLine(\"tab:\\t| quote:\\\" | smile: \\u{1F600}\")"
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 2
+    slot 13 : 3
+    site 0 "writeLine(\"tab:\\t| quote:\\\" | smile: \\u{1F600}\")"
+    site 1 "\"tab:\\t| quote:\\\" | smile: \\u{1F600}\""
     site 2 "\"a b c\""
     site 3 "countWords(\"a b c\")"
     site 4 "assert(countWords(\"a b c\") = 3)"
@@ -165,35 +167,36 @@ module Strings
     L0:
       charge 1 entry
       charge 1 stmt
+      s0 = call std::stdout() @0
       charge 3 copy
-      newtext s0 k11 @0
-      call std::writeLine(s0) @1
-      chargedyn release s0
-      release s0 @1
+      newtext s1 k11 @1
+      call std::writeLine(s0, s1) @0
+      chargedyn release s1
+      release s1 @0
       charge 1 stmt
       charge 2 copy
-      newtext s2 k12 @2
-      s1 = call Strings::countWords(s2) @3
-      load s3 k13
-      eq s4 s1 s3
-      call std::assert(s4) @4
-      chargedyn release s2
-      release s2 @4
+      newtext s3 k12 @2
+      s2 = call Strings::countWords(s3) @3
+      load s4 k13
+      eq s5 s2 s4
+      call std::assert(s5) @4
+      chargedyn release s3
+      release s3 @4
       charge 1 stmt
-      load s7 k14
-      load s8 k15
-      s6 = call std::band(s7, s8) @5
-      copy s5 s6
-      load s9 k0
-      le s10 s9 s5
-      brif s10 L1 L2
+      load s8 k14
+      load s9 k15
+      s7 = call std::band(s8, s9) @5
+      copy s6 s7
+      load s10 k0
+      le s11 s10 s6
+      brif s11 L1 L2
     L1:
-      load s11 k14
-      le s12 s5 s11
-      brif s12 L3 L2
+      load s12 k14
+      le s13 s6 s12
+      brif s13 L3 L2
     L2:
       raise ::Overflow @5
     L3:
-      ret s5
+      ret s6
     L4:
       ret

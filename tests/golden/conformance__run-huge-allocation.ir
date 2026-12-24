@@ -22,6 +22,7 @@ types
   4 refarray 1
   5 taparray 0
   6 refarray 2
+  7 File
 constants
   0 int 0
   1 int 1
@@ -88,29 +89,32 @@ module Huge
     slot 1 : 2
     slot 2 : 2
     slot 3 : 6 owns
-    slot 4 : 1 owns
+    slot 4 : 7
     slot 5 : 1 owns
-    slot 6 : 1 owns
-    slot 7 : 2
-    slot 8 : 2
-    slot 9 : 2
+    slot 6 : 7
+    slot 7 : 1 owns
+    slot 8 : 7
+    slot 9 : 1 owns
     slot 10 : 2
     slot 11 : 2
-    slot 12 : 3
+    slot 12 : 2
     slot 13 : 2
-    slot 14 : 3
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 3
     region 0
       catch ::OutOfMemory -> L2
       catch ::OutOfSteps -> L3
     site 0 "9223372036854775807"
     site 1 "new(array of int, k)"
     site 2 "a := new(array of int, k)"
-    site 3 "\"allocated\""
-    site 4 "writeLine(\"allocated\")"
-    site 5 "\"refused\""
-    site 6 "writeLine(\"refused\")"
-    site 7 "\"too expensive\""
-    site 8 "writeLine(\"too expensive\")"
+    site 3 "writeLine(\"allocated\")"
+    site 4 "\"allocated\""
+    site 5 "writeLine(\"refused\")"
+    site 6 "\"refused\""
+    site 7 "writeLine(\"too expensive\")"
+    site 8 "\"too expensive\""
     site 9 "spin(10000)"
     site 10 "0"
     L0:
@@ -128,46 +132,49 @@ module Huge
       chargedyn release s3
       release s3 @2
       charge 1 stmt
+      s4 = call std::stdout() @3
       charge 2 copy
-      newtext s4 k10 @3
-      call std::writeLine(s4) @4
-      chargedyn release s4
-      release s4 @4
+      newtext s5 k10 @4
+      call std::writeLine(s4, s5) @3
+      chargedyn release s5
+      release s5 @3
       tryleave 0
       br L1
     L2:
       charge 1 stmt
+      s6 = call std::stdout() @5
       charge 2 copy
-      newtext s5 k11 @5
-      call std::writeLine(s5) @6
-      chargedyn release s5
-      release s5 @6
+      newtext s7 k11 @6
+      call std::writeLine(s6, s7) @5
+      chargedyn release s7
+      release s7 @5
       br L1
     L3:
       charge 1 stmt
+      s8 = call std::stdout() @7
       charge 2 copy
-      newtext s6 k12 @7
-      call std::writeLine(s6) @8
-      chargedyn release s6
-      release s6 @8
+      newtext s9 k12 @8
+      call std::writeLine(s8, s9) @7
+      chargedyn release s9
+      release s9 @7
       br L1
     L1:
       charge 1 stmt
-      load s7 k13
-      s8 = call Huge::spin(s7) @9
+      load s10 k13
+      s11 = call Huge::spin(s10) @9
       charge 1 stmt
-      load s10 k0
-      copy s9 s10
-      load s11 k0
-      le s12 s11 s9
-      brif s12 L4 L5
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L4 L5
     L4:
-      load s13 k14
-      le s14 s9 s13
-      brif s14 L6 L5
+      load s16 k14
+      le s17 s12 s16
+      brif s17 L6 L5
     L5:
       raise ::Overflow @10
     L6:
-      ret s9
+      ret s12
     L7:
       ret

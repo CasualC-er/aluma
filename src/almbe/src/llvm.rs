@@ -592,6 +592,8 @@ struct Function<'p, 'e, 'a> {
     /// Place register → the type stored there, which `load` and `store` need and the IR
     /// does not carry: a place register's type is its base's field's or element's.
     place_tys: BTreeMap<u32, TypeId>,
+    /// Place registers that name one packed byte of an array, not a byte in a word.
+    packed: std::collections::BTreeSet<u32>,
     /// The task block, loaded once per procedure (abi §2). The handler dispatch reads
     /// `inflight` through it.
     task: Reg,
@@ -681,9 +683,27 @@ impl<'p, 'a> Function<'p, '_, 'a> {
         self.e.slot_type(self.slot_or_place_type(place)?)
     }
 
+    /// Is this place a byte packed into an array element rather than a byte in a word?
+    fn is_packed(&self, place: Place) -> bool {
+        matches!(place, Place::Computed(n) if self.packed.contains(&n))
+    }
+
     fn load(&mut self, place: Place) -> Result<(Reg, String), NotYet> {
         let ty = self.place_ty(place)?;
         let ptr = self.place_ptr(place)?;
+        if self.is_packed(place) {
+            // Widened on the way out, so that everything above this point sees the `i64`
+            // a `byte` is everywhere else -- which is also [7.3]'s rule for the value:
+            // "the operation is carried out on `int` values". Zero-extended, because a
+            // `byte` is unsigned.
+            // The narrow register first: LLVM numbers unnamed values in the order they
+            // are defined, and a `zext` written before its operand is an error.
+            let narrow = self.e.m.reg();
+            let wide = self.e.m.reg();
+            self.e.m.line(format!("{narrow} = load i8, ptr {ptr}"));
+            self.e.m.line(format!("{wide} = zext i8 {narrow} to i64"));
+            return Ok((wide, ty));
+        }
         let r = self.e.m.reg();
         self.e.m.line(format!("{r} = load {ty}, ptr {ptr}"));
         Ok((r, ty))
@@ -691,6 +711,17 @@ impl<'p, 'a> Function<'p, '_, 'a> {
 
     fn store(&mut self, place: Place, ty: &str, value: &str) -> Result<(), NotYet> {
         let ptr = self.place_ptr(place)?;
+        if self.is_packed(place) {
+            // Narrowed on the way in. Truncation cannot lose anything a program can
+            // reach: [7.3] makes "assigning the result to a `byte` raise `Overflow`
+            // outside 0 to 255", and `ByteCheck` has already run at the assignment.
+            let narrow = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{narrow} = trunc {ty} {value} to i8"));
+            self.e.m.line(format!("store i8 {narrow}, ptr {ptr}"));
+            return Ok(());
+        }
         self.e.m.line(format!("store {ty} {value}, ptr {ptr}"));
         Ok(())
     }
@@ -729,6 +760,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             words,
             places: BTreeMap::new(),
             place_tys: BTreeMap::new(),
+            packed: std::collections::BTreeSet::new(),
             task: Reg(0),
             regions,
             here: Vec::new(),
@@ -2188,6 +2220,17 @@ impl Function<'_, '_, '_> {
         ));
         self.places.insert(dst, place);
         self.place_tys.insert(dst, element);
+        // A `byte` is a word wherever it is *named* -- a variable, a parameter, a field,
+        // which [8.4] prices at "1 on its own or as a field" -- and a single byte only as
+        // an array element, which the same row prices at an eighth of a unit. So the
+        // width of a byte access depends on where the byte lives, and only the element
+        // case is packed. Without this an index into a `ref array of byte` loaded eight
+        // bytes where one was stored (`b[0]` of "ABC" read 4407873) and stored eight
+        // where one fit, writing seven bytes past the end of a three-byte object and
+        // corrupting the allocator's own bookkeeping.
+        if bytes == 1 {
+            self.packed.insert(dst);
+        }
         Ok(())
     }
 
@@ -2518,7 +2561,17 @@ impl Function<'_, '_, '_> {
         for index in (0..self.defers.len()).rev() {
             let d = &self.defers[index];
             let (recorded, args, argc) = (d.recorded, d.args, d.argc);
-            let callee = abi::mangle(&d.module, &d.name);
+            let (module, name) = (d.module.clone(), d.name.clone());
+            // Declared here as an ordinary call declares it (abi §12). `run_defers`
+            // mangled the name and called it without declaring anything, which was
+            // invisible only while nothing the runtime supplies could be deferred:
+            // `defer close(f)` [9.3] then emitted a call to `@alm.std.close` that the
+            // module never declared, and clang refused the program.
+            let callee = if module == alm_core::library::MODULE && !self.e.defines(&module, &name) {
+                self.e.library(&name)?
+            } else {
+                abi::mangle(&module, &name)
+            };
             let flag = self.e.m.reg();
             let built = self.e.m.reg();
             self.e.m.line(format!("{flag} = load i8, ptr {recorded}"));
