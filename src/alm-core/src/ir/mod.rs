@@ -20,6 +20,7 @@
 //!   moves an observable yield point.
 
 pub mod binary;
+pub mod regions;
 pub mod verify;
 
 use std::collections::BTreeMap;
@@ -82,6 +83,20 @@ pub enum IrType {
     Task,
     File,
     Listener,
+    /// A procedure parameter's type [7.2]: a code address and nothing else.
+    ///
+    /// Second-class, so it is not a place a program can assign to or store: it exists as
+    /// a frame slot only because a call through one names the slot it came in on. The
+    /// shape is here so that a call through it can be checked against the procedure whose
+    /// address was given, which is the one thing nothing else in the artifact knows. A
+    /// `None` parameter type is one the front end could not resolve and has reported;
+    /// it matches anything, as it does in the signature table.
+    Procedure {
+        params: Vec<Option<TypeId>>,
+        result: Option<TypeId>,
+        /// So that "no result" and "a result that did not resolve" stay apart.
+        has_result: bool,
+    },
     /// `type D is T;` — its own type [3.5], and a tag when `T` is a number [7.4]. Every
     /// layout question forwards to `underlying`: a tag changes what mixes with what,
     /// never a layout.
@@ -210,7 +225,9 @@ impl Types {
             | IrType::Publisher(_)
             | IrType::Task
             | IrType::File
-            | IrType::Listener => steps::SCALAR_UNITS,
+            | IrType::Listener
+            // A code address: one word, like every reference-shaped thing [8.4].
+            | IrType::Procedure { .. } => steps::SCALAR_UNITS,
             // "1, and after its owner has ended, 1 plus the units of its last version"
             // [8.4]. The second case is dynamic, so the static size is 1.
             IrType::View(_) => steps::SCALAR_UNITS,
@@ -268,6 +285,15 @@ impl Types {
         matches!(self.get(self.underlying(id)), IrType::Byte)
     }
 
+    /// Is this `int` or `byte` — a whole number, not a `fixed`?
+    ///
+    /// The question [7.4] asks of every mixed operand: "an `int` acts as a `fixed` of
+    /// scale 0 when mixed with fixed values", so a built-in with one of each has to tell
+    /// them apart before it can decide what to convert.
+    pub fn is_int_like(&self, id: TypeId) -> bool {
+        matches!(self.get(self.underlying(id)), IrType::Int | IrType::Byte)
+    }
+
     /// `true` for `tap R` and `tap array of T`: a non-owning reference [7.6].
     ///
     /// The distinction assignment turns on: a `tap` is copied, an owner is moved [3.5].
@@ -288,6 +314,28 @@ impl Types {
             IrType::Ref(_) | IrType::RefArray(_) => true,
             IrType::Record { fields, .. } => fields.iter().any(|f| self.owns_references(f.ty)),
             IrType::Array { element, .. } => self.owns_references(*element),
+            _ => false,
+        }
+    }
+
+    /// `true` if releasing this type has to give heap storage back -- which is
+    /// [`Self::owns_references`] **and** a `fixed`.
+    ///
+    /// A decimal is a value [7.4] but its limbs are an object (abi §11.1), so the word
+    /// holding it owns storage exactly as a `ref` does. The two questions were one for
+    /// as long as only frame slots asked them, because `release_owners` asks about a
+    /// `fixed` slot separately -- but a *member* has only its row to say so, and a
+    /// `fixed` field or element got `Plain`. A record with a `fixed` field then had a
+    /// kind-0 descriptor and leaked its decimal on every scope exit.
+    ///
+    /// Kept apart from `owns_references` rather than folded into it, because that one
+    /// also decides the IR's `owns`/`borrows` slot flags, which the verifier checks and
+    /// which `release_owners` would then act on twice for the same decimal.
+    pub fn owns_storage(&self, id: TypeId) -> bool {
+        match self.get(self.underlying(id)) {
+            IrType::Ref(_) | IrType::RefArray(_) | IrType::Fixed { .. } => true,
+            IrType::Record { fields, .. } => fields.iter().any(|f| self.owns_storage(f.ty)),
+            IrType::Array { element, .. } => self.owns_storage(*element),
             _ => false,
         }
     }
@@ -317,6 +365,25 @@ fn key_of(ty: &IrType) -> String {
         IrType::Task => "task".to_owned(),
         IrType::File => "File".to_owned(),
         IrType::Listener => "Listener".to_owned(),
+        IrType::Procedure {
+            params,
+            result,
+            has_result,
+        } => {
+            let inner = params
+                .iter()
+                .map(|p| match p {
+                    Some(t) => t.0.to_string(),
+                    None => "?".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            match (has_result, result) {
+                (true, Some(t)) => format!("proc({inner}): {}", t.0),
+                (true, None) => format!("proc({inner}): ?"),
+                (false, _) => format!("proc({inner})"),
+            }
+        }
         IrType::Named {
             module,
             name,
@@ -591,6 +658,14 @@ pub enum Instr {
     /// of its own scale and the destination's scale, so the assignment loses nothing
     /// more", and nothing in the operands says which case this is.
     ///
+    /// `mode` absent means this is a **rounding step**, which raises `LostPrecision`
+    /// unless the statement said `rounded`; a mode is what `divide(a, b, k, mode)` names
+    /// [9.5], and "a call with a mode rounds as the mode says, never raises
+    /// `LostPrecision`, and is not affected by `rounded`" [7.4]. The `/` operator never
+    /// carries one. The field is spelled exactly as [`Instr::Rescale`]'s, because the two
+    /// are the program's two rounding instructions and a reader of one should not have to
+    /// learn a second convention.
+    ///
     /// `rounded` says the statement said `rounded`, so digits are rounded half away from
     /// zero instead of raising.
     DecDiv {
@@ -598,6 +673,7 @@ pub enum Instr {
         left: Place,
         right: Place,
         scale: u32,
+        mode: Option<RoundMode>,
         rounded: bool,
         site: Site,
     },
@@ -676,6 +752,17 @@ pub enum Instr {
         callee: Place,
         args: Vec<Place>,
         site: Site,
+    },
+    /// The code address of a named procedure, in a place of `Procedure` type.
+    ///
+    /// The only way to make one [7.2]: "a procedure parameter ... can be passed to other
+    /// procedures. It cannot be assigned or stored", so an address is produced at the
+    /// argument that gives it and consumed by the call that receives it, and never
+    /// reaches a field, an element or a variable.
+    ProcOf {
+        dst: Place,
+        module: String,
+        name: String,
     },
     Ret {
         value: Option<Place>,
@@ -794,6 +881,36 @@ pub enum RoundMode {
 }
 
 impl RoundMode {
+    /// The mode as one byte of the artifact: 0 is "no mode", which [7.4] makes a
+    /// *rounding step*, and the six modes are 1 upward in the order [7.4] lists them.
+    /// Both rounding instructions encode their mode this way (`ir.md` §3.9).
+    pub const fn tag(mode: Option<Self>) -> u8 {
+        match mode {
+            None => 0,
+            Some(RoundMode::HalfAway) => 1,
+            Some(RoundMode::HalfEven) => 2,
+            Some(RoundMode::Down) => 3,
+            Some(RoundMode::Up) => 4,
+            Some(RoundMode::Floor) => 5,
+            Some(RoundMode::Ceiling) => 6,
+        }
+    }
+
+    /// The inverse of [`RoundMode::tag`]; `None` for a byte that names no mode, which
+    /// the reader reports rather than guessing at.
+    pub const fn from_tag(tag: u8) -> Option<Option<Self>> {
+        match tag {
+            0 => Some(None),
+            1 => Some(Some(RoundMode::HalfAway)),
+            2 => Some(Some(RoundMode::HalfEven)),
+            3 => Some(Some(RoundMode::Down)),
+            4 => Some(Some(RoundMode::Up)),
+            5 => Some(Some(RoundMode::Floor)),
+            6 => Some(Some(RoundMode::Ceiling)),
+            _ => None,
+        }
+    }
+
     /// The name as [9.5] writes it, which is also how the textual IR prints it.
     pub const fn name(self) -> &'static str {
         match self {
@@ -1094,7 +1211,7 @@ fn through_text(t: Through) -> &'static str {
     }
 }
 
-fn instr_text(i: &Instr) -> String {
+pub fn instr_text(i: &Instr) -> String {
     match i {
         Instr::Field {
             dst,
@@ -1175,14 +1292,19 @@ fn instr_text(i: &Instr) -> String {
             left,
             right,
             scale,
+            mode,
             rounded,
             site,
         } => format!(
-            "ddiv {} {} {} scale={scale}{} @{}",
+            "ddiv {} {} {} scale={scale} {} {} @{}",
             place_text(*dst),
             place_text(*left),
             place_text(*right),
-            if *rounded { " rounded" } else { "" },
+            mode.map_or("-", RoundMode::name),
+            // Spelled as `rescale` spells it, not as an optional word: the two rounding
+            // instructions carry the same two fields and a reader should not have to
+            // learn that a missing word means `exact` in one of them.
+            if *rounded { "rounded" } else { "exact" },
             site.0
         ),
         Instr::DecNeg { dst, src } => format!("dneg {} {}", place_text(*dst), place_text(*src)),
@@ -1256,6 +1378,9 @@ fn instr_text(i: &Instr) -> String {
             places_text(args),
             site.0
         ),
+        Instr::ProcOf { dst, module, name } => {
+            format!("procof {} {module}::{name}", place_text(*dst))
+        }
         Instr::CallP {
             dst,
             callee,

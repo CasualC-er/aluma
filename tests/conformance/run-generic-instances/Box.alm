@@ -1,0 +1,42 @@
+# One generic module, instantiated three ways by two importers [4.4].
+
+generic type T;
+
+exception Empty;
+
+type Cell is record
+  value: T;
+  link: ref Cell;
+end;
+
+type Box is record
+  top: ref Cell;
+  private size: int;
+end;
+
+proc push(b: Box, x: T)
+  var c: ref Cell;
+begin
+  c := new(Cell);
+  c.value := x;
+  c.link := b.top;
+  b.top := c;
+  b.size := b.size + 1;
+end;
+
+proc pop(b: Box): T
+  var x: T;
+begin
+  if b.top ~ nil then
+    raise Empty;
+  end;
+  x := b.top.value;
+  b.top := b.top.link;
+  b.size := b.size - 1;
+  return x;
+end;
+
+proc count(b: Box): int
+begin
+  return b.size;
+end;

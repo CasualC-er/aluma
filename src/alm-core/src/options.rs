@@ -416,6 +416,35 @@ const KNOWN_NAMES: &[&str] = &[
 mod tests {
     use super::*;
 
+    /// `tools/alm` has to know which options take a value, because it forwards the rest
+    /// to `almc0` and reads a bare word as the source file. That is this list, restated in
+    /// shell -- and a restated list drifts, which is how `--shared` came to stand for
+    /// `--shared-memory` and ten names came to be missing. So the shell is read here.
+    #[test]
+    fn the_driver_knows_every_option_that_takes_a_value() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/alm");
+        let script = std::fs::read_to_string(&path).expect("tools/alm");
+        let line = script
+            .lines()
+            .skip_while(|l| !l.contains("--max-digits"))
+            .take_while(|l| !l.contains("options=\"$options"))
+            .collect::<String>();
+        // The shell wraps the pattern over several lines with `\`, so a name can be split
+        // across the join; the backslashes and the indentation go before matching.
+        let line = line.replace(['\\', ' '], "");
+        for name in KNOWN_NAMES {
+            // `--strict-steps` is the only one that takes no value, so the driver passes
+            // it through with the plain `-*` arm.
+            if *name == "--strict-steps" {
+                continue;
+            }
+            assert!(
+                line.contains(&format!("{name}|")) || line.contains(&format!("{name})")),
+                "tools/alm does not list {name} among the options that take a value"
+            );
+        }
+    }
+
     #[test]
     fn defaults_match_the_spec_table() {
         let o = Options::default();

@@ -16,8 +16,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::regions::targets;
 use super::{
-    Block, Constant, DecOp, Instr, IrType, Label, Place, Procedure, Program, Through, TypeId, Types,
+    Block, Constant, DecOp, Instr, IrType, Place, Procedure, Program, Through, TypeId, Types,
 };
 use crate::exception::Predefined;
 use crate::steps;
@@ -123,6 +124,16 @@ impl<'a> Verifier<'a> {
                 IrType::Int | IrType::Bool | IrType::Char | IrType::Byte | IrType::Fixed { .. } => {
                 }
                 IrType::Task | IrType::File | IrType::Listener => {}
+                IrType::Procedure { params, result, .. } => {
+                    for (i, p) in params.iter().enumerate() {
+                        if let Some(t) = p {
+                            mentions(*t, &format!("parameter {i}"));
+                        }
+                    }
+                    if let Some(t) = result {
+                        mentions(*t, "the result");
+                    }
+                }
                 IrType::Record { fields, .. } => {
                     for f in fields {
                         mentions(f.ty, &format!("field `{}`", f.name));
@@ -357,7 +368,51 @@ impl<'a> Verifier<'a> {
         }
     }
 
+    /// Does the program define this procedure, or does the runtime supply it?
+    ///
+    /// A `std` procedure implemented in `almrt` is an ordinary Alúma procedure that
+    /// happens to be written in the host language (`abi.md` §12), so a call to one is a
+    /// call to something that will exist at link time. Its *arity* is still checked,
+    /// which is the part a mismatch would turn into a wrong-sized call frame.
+    /// The result type of a procedure the program defines, if it has one.
+    ///
+    /// `None` for a procedure with no result *and* for one this program does not define:
+    /// the runtime's own procedures (abi §12) are declared nowhere in the artifact, so
+    /// nothing here knows their shapes, and `defined_here` is what tells the two apart.
+    /// How many parameters a callee declares, and whether it has a result -- for either
+    /// kind of callee, since a `call` names both the same way (abi §5).
+    ///
+    /// Two separate half-answers were here before: an arity check that only looked at
+    /// runtime-supplied names, and a result check that only looked at ones the program
+    /// defines. Between them a user procedure could be called with the wrong number of
+    /// arguments and a `std` one with a result could be called with nowhere to put it --
+    /// the first desynchronises the callee's frame from the caller's arguments, and the
+    /// second is the store through a null `%out` the arm below exists to prevent.
+    fn signature_of(&self, module: &str, name: &str) -> Option<(usize, bool)> {
+        if module == crate::library::MODULE
+            && let Some(l) = crate::library::supplied(name)
+        {
+            return Some((l.params as usize, l.result));
+        }
+        let proc = self
+            .program
+            .modules
+            .iter()
+            .find(|m| m.name == module)?
+            .procedures
+            .iter()
+            .find(|p| p.name == name)?;
+        Some((proc.params as usize, proc.result.is_some()))
+    }
+
     fn has_procedure(&self, module: &str, name: &str) -> bool {
+        // Either kind of runtime symbol: a library procedure the runtime supplies, or
+        // one of the helpers the compiler alone emits (`library::EMITTED`). Both are
+        // ordinary procedures by the time they are called (abi §5), and neither has a
+        // body in the program.
+        if module == crate::library::MODULE && crate::library::supplied(name).is_some() {
+            return true;
+        }
         self.program.modules.iter().any(|m| {
             m.name == module
                 && (m.procedures.iter().any(|p| p.name == name)
@@ -419,10 +474,10 @@ impl<'a> Verifier<'a> {
                      borrows and is released by the caller [7.2]"
                 ));
             }
-            if slot.borrows && !types.owns_references(slot.ty) {
+            if slot.borrows && !types.owns_storage(slot.ty) {
                 pending.push(format!(
-                    "slot {i} is marked as borrowing but its type owns no reference; \
-                     the flag says `owns_references` and not `owns`"
+                    "slot {i} is marked as borrowing but its type owns no storage; \
+                     the flag says `owns_storage` and not `owns`"
                 ));
             }
             if slot.borrows && slot.owns {
@@ -433,7 +488,12 @@ impl<'a> Verifier<'a> {
                      object without owning it [7.2, 7.6]"
                 ));
             }
-            let owns = !slot.borrows && types.owns_references(slot.ty);
+            // `owns_storage` and not `owns_references`: a decimal's limbs are an object
+            // (abi §11.1), so the word holding one owns storage exactly as a `ref` does,
+            // and the slot map's job is to say "a release walk must look here". While the
+            // two were separate questions, a `fixed` slot was released by a special case
+            // in the backend and a `fixed` *field* was released by nobody.
+            let owns = !slot.borrows && types.owns_storage(slot.ty);
             if slot.owns != owns {
                 pending.push(format!(
                     "slot {i}'s slot map says owns={} but its type and its borrowing \
@@ -539,127 +599,14 @@ impl<'a> Verifier<'a> {
 
     /// §8.5: the open-region stack is the same on every path to a block.
     ///
-    /// A worklist over the blocks rather than a dominance computation: a block reached
-    /// twice with two different stacks is the error, and seeing it that way needs no
-    /// fixpoint.
+    /// Computed by [`super::regions`], which the *backend* also reads to decide where a
+    /// failure goes (`abi.md` §6.2). The check and the thing that depends on it are one
+    /// computation on purpose: two would come apart as a failure dispatching to the
+    /// wrong handler, which no test of either half alone would catch.
     fn region_stacks(&mut self, p: &Procedure, who: &str) {
-        if p.blocks.is_empty() {
-            return;
-        }
-        let index: BTreeMap<u32, usize> = p
-            .blocks
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.label.0, i))
-            .collect();
-        // A handler runs *outside* its own region: the region is left as the exception
-        // leaves it, so the handler's entry stack is the **enclosing** one — which for a
-        // nested `try` is not empty. Seeding every handler with an empty stack made a
-        // nested region report itself as a disagreement at the join.
-        //
-        // The enclosing stack of region `r` is the stack at its own `try.enter`, so a
-        // first walk that ignores handlers records it, and the real walk seeds from that.
-        let enclosing = self.enclosing_stacks(p, &index);
-        let mut starts: Vec<(usize, Vec<u32>)> = vec![(0, Vec::new())];
-        for (ri, r) in p.regions.iter().enumerate() {
-            let Some(outer) = enclosing.get(&(ri as u32)) else {
-                // Never entered on any path from the entry block. Its handlers are
-                // unreachable, so there is no stack to check them with.
-                continue;
-            };
-            for h in &r.handlers {
-                if let Some(&bi) = index.get(&h.to.0) {
-                    starts.push((bi, outer.clone()));
-                }
-            }
-        }
-        let mut known: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
-        let mut work = starts;
-        let mut pending = Vec::new();
-        while let Some((bi, stack)) = work.pop() {
-            match known.get(&bi) {
-                Some(seen) if *seen == stack => continue,
-                Some(seen) => {
-                    pending.push(format!(
-                        "block {bi} is reached with the open regions {seen:?} on one path and {stack:?} on another"
-                    ));
-                    continue;
-                }
-                None => {
-                    known.insert(bi, stack.clone());
-                }
-            }
-            let mut stack = stack;
-            for (ii, instr) in p.blocks[bi].instrs.iter().enumerate() {
-                match instr {
-                    Instr::TryEnter { region } => stack.push(*region),
-                    Instr::TryLeave { region } => match stack.pop() {
-                        Some(open) if open == *region => {}
-                        Some(open) => pending.push(format!(
-                            "block {bi}, instruction {ii} leaves region {region} while region {open} is the innermost open one"
-                        )),
-                        None => pending.push(format!(
-                            "block {bi}, instruction {ii} leaves region {region} with no region open"
-                        )),
-                    },
-                    _ => {}
-                }
-                for to in targets(instr) {
-                    if let Some(&next) = index.get(&to.0) {
-                        work.push((next, stack.clone()));
-                    }
-                }
-                if matches!(instr, Instr::Ret { .. }) && !stack.is_empty() {
-                    pending.push(format!(
-                        "block {bi}, instruction {ii} returns with regions {stack:?} still open"
-                    ));
-                }
-            }
-        }
-        for what in pending {
+        for what in super::regions::of(p).faults {
             self.fault(who, what);
         }
-    }
-
-    /// The open-region stack at each region's own `try.enter`.
-    ///
-    /// Walks only the ordinary edges, ignoring handlers, which is enough: a region is
-    /// entered on a normal path, and a handler runs with its own region already left.
-    fn enclosing_stacks(
-        &self,
-        p: &Procedure,
-        index: &BTreeMap<u32, usize>,
-    ) -> BTreeMap<u32, Vec<u32>> {
-        let mut out: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        let mut seen: BTreeSet<usize> = BTreeSet::new();
-        let mut work = vec![(0usize, Vec::new())];
-        while let Some((bi, stack)) = work.pop() {
-            if !seen.insert(bi) {
-                continue;
-            }
-            let Some(block) = p.blocks.get(bi) else {
-                continue;
-            };
-            let mut stack: Vec<u32> = stack;
-            for instr in &block.instrs {
-                match instr {
-                    Instr::TryEnter { region } => {
-                        out.entry(*region).or_insert_with(|| stack.clone());
-                        stack.push(*region);
-                    }
-                    Instr::TryLeave { .. } => {
-                        stack.pop();
-                    }
-                    _ => {}
-                }
-                for to in targets(instr) {
-                    if let Some(&next) = index.get(&to.0) {
-                        work.push((next, stack.clone()));
-                    }
-                }
-            }
-        }
-        out
     }
 
     // -- §8.2 and §8.4: the body ------------------------------------------
@@ -829,11 +776,126 @@ impl<'a> Verifier<'a> {
                         ));
                     }
                 }
-                Instr::Call { module, name, .. } => {
+                Instr::Call {
+                    dst,
+                    module,
+                    name,
+                    args,
+                    ..
+                } => {
+                    if let Some((params, _)) = self.signature_of(module, name)
+                        && args.len() != params
+                    {
+                        bad(format!(
+                            "calls {module}::{name} with {} arguments; it declares {params}",
+                            args.len()
+                        ));
+                    }
                     if !self.has_procedure(module, name) {
                         bad(format!(
                             "calls {module}::{name}, which the program does not define"
                         ));
+                    }
+                    // abi §5 gives the callee a pointer to the result place, and a callee
+                    // with a result stores through it on every path out. A call that names
+                    // no destination hands it a null pointer, so the two must agree: a
+                    // discarded result is a temporary, not an absent place (`void f(x)` on
+                    // a procedure that has one). Nothing checked this, and the way it
+                    // fails is a store to address zero inside the callee.
+                    match self.signature_of(module, name) {
+                        Some((_, true)) if dst.is_none() => {
+                            bad(format!(
+                                "calls {module}::{name}, which has a result, without a \
+                                 place to put it (abi §5)"
+                            ));
+                        }
+                        Some((_, false)) if dst.is_some() => {
+                            bad(format!(
+                                "puts a result somewhere, but {module}::{name} has none"
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                // A decimal result is a *fresh object*, and the old value of `dst` is
+                // released to make room for it (abi §11.1). The release happens while the
+                // operands are already in hand, so a `dst` that named an operand would
+                // free the storage the operation is about to read. Lowering has always
+                // used a fresh temporary; nothing said so, which made it a contract the
+                // backend relied on and no one checked.
+                Instr::Dec {
+                    dst, left, right, ..
+                }
+                | Instr::DecDiv {
+                    dst, left, right, ..
+                } => {
+                    if dst == left || dst == right {
+                        bad("a decimal operation puts its result in one of its own \
+                             operands; the operand is released before the operation reads \
+                             it (abi §11.1)"
+                            .to_owned());
+                    }
+                }
+                Instr::DecNeg { dst, src } | Instr::Rescale { dst, src, .. } => {
+                    if dst == src {
+                        bad(
+                            "a decimal operation puts its result in its own operand; the \
+                             operand is released before the operation reads it (abi §11.1)"
+                                .to_owned(),
+                        );
+                    }
+                }
+                Instr::ProcOf { module, name, .. } => {
+                    // The only producer of a code address [7.2], so this is the only
+                    // place the name can be checked: a `callp` names a place, and by then
+                    // nothing says which procedure put its address there.
+                    if !self.has_procedure(module, name) {
+                        bad(format!(
+                            "takes the address of {module}::{name}, which the program does \
+                             not define"
+                        ));
+                    }
+                }
+                Instr::CallP {
+                    dst, args, callee, ..
+                } => {
+                    let callee_shape = self.base_type(p, *callee, &defined).map(|id| {
+                        let types = &self.program.types;
+                        types.get(types.underlying(id)).clone()
+                    });
+                    // The shape is in the callee place's type, which is what the
+                    // `Procedure` type exists for: without it a call through a parameter
+                    // could pass any number of arguments to any procedure, and the first
+                    // sign of it would be a wrong answer or a crash.
+                    if let Some(ty) = callee_shape {
+                        if let IrType::Procedure {
+                            params, has_result, ..
+                        } = &ty
+                        {
+                            let has_result = *has_result;
+                            if params.len() != args.len() {
+                                bad(format!(
+                                    "calls through a procedure parameter of {} arguments \
+                                     with {}",
+                                    params.len(),
+                                    args.len()
+                                ));
+                            }
+                            if has_result != dst.is_some() {
+                                bad(if has_result {
+                                    "calls through a procedure parameter that has a \
+                                     result, without a place to put it (abi §5)"
+                                        .to_owned()
+                                } else {
+                                    "puts a result somewhere, but the procedure parameter \
+                                     called has none"
+                                        .to_owned()
+                                });
+                            }
+                        } else {
+                            bad("calls through a place that is not a procedure parameter"
+                                .to_owned());
+                        }
                     }
                 }
                 Instr::Raise { module, name, .. } => {
@@ -1053,8 +1115,12 @@ impl<'a> Verifier<'a> {
             return;
         };
         let wanted = match self.types_of().get(self.types_of().underlying(ty)) {
-            IrType::Ref(_) => Through::Ref,
-            IrType::Tap(_) => Through::Tap,
+            // Both forms of each, which is the whole point: `tap array of T` was missing
+            // and fell through to `Through::Ref`, so every selection through a tap array
+            // was rejected -- `s[i]` on a `tap array of char` is the commonest shape
+            // there is, and `lib/std`'s `join` is where it first appeared.
+            IrType::Ref(_) | IrType::RefArray(_) => Through::Ref,
+            IrType::Tap(_) | IrType::TapArray(_) => Through::Tap,
             // Selecting into a record or array held directly needs no dereference, and
             // `ref` is the free form, so that is what the lowering must use.
             _ => Through::Ref,
@@ -1137,16 +1203,6 @@ fn is_terminator(i: &Instr) -> bool {
     )
 }
 
-fn targets(i: &Instr) -> Vec<Label> {
-    match i {
-        Instr::Br { to } => vec![*to],
-        Instr::BrIf {
-            then_to, else_to, ..
-        } => vec![*then_to, *else_to],
-        _ => Vec::new(),
-    }
-}
-
 fn site_of(i: &Instr) -> Option<super::Site> {
     match i {
         Instr::Field { site, .. }
@@ -1196,6 +1252,10 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
             ..
         } => Some(steps::Event::TapReach),
         Instr::Borrow { .. } => Some(steps::Event::TapConvert),
+        // Taking a procedure's address is free: [8.4] charges entering a procedure, and
+        // the `callp` that consumes this is where that is charged, exactly as for a
+        // `call`. Naming one costs nothing because nothing happens.
+        Instr::ProcOf { .. } => None,
 
         // Priced at run time.
         Instr::Dec { op, .. } => Some(match op {
@@ -1325,7 +1385,7 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         | Instr::Borrow { src, .. } => {
             vec![(*src, "the source")]
         }
-        Instr::Nil { .. } => Vec::new(),
+        Instr::Nil { .. } | Instr::ProcOf { .. } => Vec::new(),
         Instr::Release { place, .. } => vec![(*place, "the place released")],
         Instr::Int { left, right, .. }
         | Instr::Dec { left, right, .. }
@@ -1396,7 +1456,7 @@ fn writes(i: &Instr) -> Vec<(Place, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ir::{Constants, Field, Handler, IntOp, Module, Region, Share, Site, Slot};
+    use crate::ir::{Constants, Field, Handler, IntOp, Label, Module, Region, Share, Site, Slot};
 
     /// `List::sum(head: tap Node): int` — a traversal, which is the shape that forced
     /// records to be nominal (`ir.md` §8.1): `Node` holds a `ref Node`.
@@ -1745,11 +1805,11 @@ mod tests {
         });
         assert_eq!(verify(&p), vec![]);
 
-        // And the flag is about `owns_references`, not about holding any reference: a
+        // And the flag is about `owns_storage`, not about holding any reference: a
         // `tap` owns nothing, so marking one as borrowing says nothing true.
         let mut p = sum();
         p.modules[0].procedures[0].slots[2].borrows = true;
-        rejects(&p, "owns no reference");
+        rejects(&p, "owns no storage");
     }
 
     #[test]
@@ -1997,10 +2057,21 @@ mod tests {
             scale: 2,
         });
         p.modules[0].procedures[0].slots[1].ty = fx;
+        // A decimal's limbs are an object, so the slot map says a release walk must look
+        // here -- `owns_storage`, not `owns_references` (abi §11.1).
+        p.modules[0].procedures[0].slots[1].owns = true;
+        // A separate destination, since a decimal operation may not write into an operand
+        // it is about to read: slot 5.
+        p.modules[0].procedures[0].slots.push(Slot {
+            ty: fx,
+            owns: true,
+            borrows: false,
+            parameter: false,
+        });
         let instrs = body(&mut p, 2);
         instrs[2] = Instr::Dec {
             op: DecOp::Mul,
-            dst: Place::Slot(1),
+            dst: Place::Slot(5),
             left: Place::Slot(1),
             right: Place::Slot(1),
             site: Site(1),
@@ -2036,10 +2107,21 @@ mod tests {
                 scale: 2,
             });
             p.modules[0].procedures[0].slots[1].ty = fx;
+            // A decimal's limbs are an object, so the slot map says a release walk must look
+            // here -- `owns_storage`, not `owns_references` (abi §11.1).
+            p.modules[0].procedures[0].slots[1].owns = true;
+            // A separate destination, since a decimal operation may not write into an operand
+            // it is about to read: slot 5.
+            p.modules[0].procedures[0].slots.push(Slot {
+                ty: fx,
+                owns: true,
+                borrows: false,
+                parameter: false,
+            });
             let instrs = body(&mut p, 2);
             instrs[2] = Instr::Dec {
                 op: DecOp::Mul,
-                dst: Place::Slot(1),
+                dst: Place::Slot(5),
                 left: Place::Slot(1),
                 right: Place::Slot(1),
                 site: Site(1),

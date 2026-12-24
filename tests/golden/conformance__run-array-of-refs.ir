@@ -1,0 +1,268 @@
+program main=Forest
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=75
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Forest::Tree { value:1@1, left:3@2 }
+  1 int
+  2 named Forest::Tree 0
+  3 ref 2
+  4 char
+  5 refarray 4
+  6 bool
+  7 refarray 5
+  8 taparray 4
+  9 refarray 3
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 4
+  10 int 255
+module std (elided: see conformance__std.ir)
+module Forest
+  proc Forest::start params=0 result=1 places=16 defers=0
+    slot 0 : 9 owns
+    slot 1 : 1
+    slot 2 : 1
+    slot 3 : 1
+    slot 4 : 9 owns
+    slot 5 : 1
+    slot 6 : 1
+    slot 7 : 6
+    slot 8 : 3 owns
+    slot 9 : 1
+    slot 10 : 1
+    slot 11 : 3 owns
+    slot 12 : 1
+    slot 13 : 1
+    slot 14 : 1
+    slot 15 : 1
+    slot 16 : 1
+    slot 17 : 1
+    slot 18 : 6
+    slot 19 : 1
+    slot 20 : 1
+    slot 21 : 1
+    slot 22 : 1
+    slot 23 : 5 owns
+    slot 24 : 9 owns
+    slot 25 : 1
+    slot 26 : 9 owns
+    slot 27 : 1
+    slot 28 : 1
+    slot 29 : 6
+    slot 30 : 3 owns
+    slot 31 : 3 owns
+    slot 32 : 1
+    slot 33 : 1
+    slot 34 : 5 owns
+    slot 35 : 1
+    slot 36 : 1
+    slot 37 : 1
+    slot 38 : 6
+    slot 39 : 1
+    slot 40 : 6
+    site 0 "new(array of ref Tree, 4)"
+    site 1 "trees := new(array of ref Tree, 4)"
+    site 2 "0"
+    site 3 "len(trees)"
+    site 4 "trees[i]"
+    site 5 "new(Tree)"
+    site 6 "trees[i] := new(Tree)"
+    site 7 "trees[i].value"
+    site 8 "i + 1"
+    site 9 "trees[i].left"
+    site 10 "trees[i].left := new(Tree)"
+    site 11 "trees[i].left.value"
+    site 12 "10"
+    site 13 "total + trees[i].value"
+    site 14 "total + trees[i].value + trees[i].left.value"
+    site 15 "intStr(total)"
+    site 16 "writeLine(intStr(total))"
+    site 17 "nil"
+    site 18 "trees := nil"
+    site 19 "intStr(len(trees))"
+    site 20 "writeLine(intStr(len(trees)))"
+    site 21 "total"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k9
+      charge 2 copy
+      newarray s4 3 s3 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s4
+      chargedyn release s4
+      release s4 @1
+      charge 1 stmt
+      load s5 k0
+      copy s1 s5
+      br L1
+    L1:
+      charge 1 cond
+      s6 = call std::len(s0) @3
+      lt s7 s1 s6
+      brif s7 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s0 s1 ref @4
+      charge 2 copy
+      new s8 2 @5
+      chargedyn release p0
+      release p0 @5
+      move p0 s8
+      chargedyn release s8
+      release s8 @6
+      charge 1 stmt
+      p1 = elem s0 s1 ref @7
+      p2 = field p1 0 ref @7
+      load s9 k1
+      iadd s10 s1 s9 @8
+      copy p2 s10
+      charge 1 stmt
+      p3 = elem s0 s1 ref @9
+      p4 = field p3 1 ref @9
+      charge 2 copy
+      new s11 2 @5
+      chargedyn release p4
+      release p4 @5
+      move p4 s11
+      chargedyn release s11
+      release s11 @10
+      charge 1 stmt
+      p5 = elem s0 s1 ref @11
+      p6 = field p5 1 ref @11
+      p7 = field p6 0 ref @11
+      load s12 k7
+      copy p7 s12
+      charge 1 stmt
+      load s13 k1
+      iadd s14 s1 s13 @8
+      copy s1 s14
+      br L1
+    L2:
+      charge 1 stmt
+      load s15 k0
+      copy s2 s15
+      charge 1 stmt
+      load s16 k0
+      copy s1 s16
+      br L4
+    L4:
+      charge 1 cond
+      s17 = call std::len(s0) @3
+      lt s18 s1 s17
+      brif s18 L6 L5
+    L6:
+      charge 1 stmt
+      p8 = elem s0 s1 ref @7
+      p9 = field p8 0 ref @7
+      iadd s19 s2 p9 @13
+      p10 = elem s0 s1 ref @11
+      p11 = field p10 1 ref @11
+      p12 = field p11 0 ref @11
+      iadd s20 s19 p12 @14
+      copy s2 s20
+      charge 1 stmt
+      load s21 k1
+      iadd s22 s1 s21 @8
+      copy s1 s22
+      br L4
+    L5:
+      charge 1 stmt
+      s23 = call std::intStr(s2) @15
+      call std::writeLine(s23) @16
+      chargedyn release s23
+      release s23 @16
+      charge 1 stmt
+      nil s24
+      chargedyn release s0
+      release s0 @17
+      move s0 s24
+      chargedyn release s24
+      release s24 @18
+      charge 1 stmt
+      load s25 k9
+      charge 2 copy
+      newarray s26 3 s25 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s26
+      chargedyn release s26
+      release s26 @1
+      charge 1 stmt
+      load s27 k0
+      copy s1 s27
+      br L7
+    L7:
+      charge 1 cond
+      s28 = call std::len(s0) @3
+      lt s29 s1 s28
+      brif s29 L9 L8
+    L9:
+      charge 1 stmt
+      p13 = elem s0 s1 ref @4
+      charge 2 copy
+      new s30 2 @5
+      chargedyn release p13
+      release p13 @5
+      move p13 s30
+      chargedyn release s30
+      release s30 @6
+      charge 1 stmt
+      p14 = elem s0 s1 ref @9
+      p15 = field p14 1 ref @9
+      charge 2 copy
+      new s31 2 @5
+      chargedyn release p15
+      release p15 @5
+      move p15 s31
+      chargedyn release s31
+      release s31 @10
+      charge 1 stmt
+      load s32 k1
+      iadd s33 s1 s32 @8
+      copy s1 s33
+      br L7
+    L8:
+      charge 1 stmt
+      s35 = call std::len(s0) @3
+      s34 = call std::intStr(s35) @19
+      call std::writeLine(s34) @20
+      chargedyn release s34
+      release s34 @20
+      charge 1 stmt
+      copy s36 s2
+      load s37 k0
+      le s38 s37 s36
+      brif s38 L10 L11
+    L10:
+      load s39 k10
+      le s40 s36 s39
+      brif s40 L12 L11
+    L11:
+      raise ::Overflow @21
+    L12:
+      ret s36
+    L13:
+      ret

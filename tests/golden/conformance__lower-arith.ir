@@ -1,0 +1,90 @@
+program main=Arith
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 2
+  10 int 3
+module std (elided: see conformance__std.ir)
+module Arith
+  proc Arith::add params=2 result=2 places=0 defers=0
+    slot 0 : 2 param
+    slot 1 : 2 param
+    slot 2 : 2
+    slot 3 : 2
+    site 0 "a + b"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      iadd s3 s0 s1 @0
+      copy s2 s3
+      ret s2
+    L1:
+      ret
+  proc Arith::start params=0 result=- places=0 defers=0
+    slot 0 : 2
+    slot 1 : 3
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 2
+    site 0 "2"
+    site 1 "add(n, 3)"
+    site 2 "n < 10"
+    site 3 "0 - n"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k9
+      copy s0 s2
+      charge 1 stmt
+      load s4 k10
+      s3 = call Arith::add(s0, s4) @1
+      copy s0 s3
+      charge 1 stmt
+      load s5 k7
+      lt s6 s0 s5
+      copy s1 s6
+      charge 1 cond
+      brif s1 L2 L3
+    L2:
+      charge 1 stmt
+      load s7 k0
+      isub s8 s7 s0 @3
+      copy s0 s8
+      br L1
+    L3:
+      br L1
+    L1:
+      ret

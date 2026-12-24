@@ -3,6 +3,8 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = GenericModules.alm
-exit = 0
+# The extractor defaults `exit` to 0; this program's `start` returns an `int`, and
+# [9.1] makes that value the exit status.
+exit = 31
 
 [stdout] ignore

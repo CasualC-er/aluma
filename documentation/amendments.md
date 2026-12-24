@@ -553,3 +553,50 @@ documents or `lib/` changed.
 **Implemented in.** `almc0::check::type_rules`, which every written type passes through —
 a `type` declaration, a `share`, a parameter, a result and a `var`. The verifier's
 `referents()` lost the arm that let the same shape through.
+
+## A-013 — The source of a move is emptied before the target is released
+
+**The rule as written.** [7.6]: "Assigning an owning `ref` to another owning `ref` moves
+the object, and the source becomes `nil`. If the target is not `nil`, the object it held is
+released first, before the move."
+
+**What the two sentences together say.** Read in order, the target's release comes first
+and the source is emptied as part of the move that follows. That order is wrong for the
+commonest statement there is in a language whose structures are owned chains:
+
+```
+s.top := s.top.link;
+```
+
+Releasing `s.top` first frees the cell the source is a field of — and, depth first, the
+whole rest of the list, since `link` owns the next cell. The move then reads freed storage
+and stores whatever is there. The reference's own generic-stack example in [4.4] is exactly
+this statement, so the rule as written contradicts the document's own worked example rather
+than some exotic program.
+
+**The ruling.** An owner-to-owner assignment happens in this order:
+
+1. the source's value is taken and the source becomes `nil`;
+2. the target's object, if any, is released, depth first in field and index order;
+3. the taken value is stored in the target.
+
+[7.6]'s sentence stands as written with respect to what a reader asks of it — the old
+object is released before the new value is in the target, and the source is still emptied —
+and the only thing fixed is where the emptying sits. Every step the reference requires still
+happens, and the invariant it exists to protect holds throughout: between (1) and (3) the
+object has no owner and exactly one name, which is the value being carried.
+
+**Why the invariant is not weakened.** Emptying first can never free something the old order
+would have kept: the source held an object, and a place that holds `nil` owns nothing, so
+step 2 releases a strict subset of what it released before — strictly less, by exactly the
+object being moved and what it owns, which is precisely the object the statement keeps.
+
+**What it costs.** A frame slot, in the only shape that needs one. The source is taken into
+an owning temporary before the release, and a temporary is needed only where the source can
+lie inside the released graph — a field or an element. A frame slot cannot: no heap object
+owns a frame, so `s.top := c` and `t.entries := bigger` lower exactly as they did and no
+golden snapshot of them changed. The temporary holds `nil` by the end of the statement,
+having been moved out of, so A-011's release of it frees nothing.
+
+**Implemented in.** `almc0::lower::store_scaled`, which is every assignment. `ir.md` §3.2
+states the order the two instructions are emitted in.

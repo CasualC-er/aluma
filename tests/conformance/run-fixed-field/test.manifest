@@ -1,0 +1,9 @@
+# name: a decimal field, a nested one and an overwritten variable all release
+# source: documentation/abi.md:11.1
+mode = run
+main = Money.alm
+options = --memory 4096
+exit = 0
+
+[stdout]
+survived

@@ -1,0 +1,23 @@
+# A loop that makes no progress, under `--strict-steps`: [8.4] says "a task whose
+# balance has reached zero or below raises `OutOfSteps` at the next step it is charged".
+#
+# What this case is really about is the *report*. A step charge carries no site
+# (ir §3.8), so the frame's site is whatever it last held -- and a frame that has
+# evaluated nothing holds 0, which is a perfectly good site index. Before `alm_enter`
+# set the sentinel, this program reported `evaluating: 0`, naming the literal `0` of
+# its own first statement. The report must name no expression rather than the wrong one.
+
+proc start(): int
+  var head: int;
+  var tail: int;
+begin
+  head := 0;
+  tail := 0;
+  while tail <= 4 do
+    if not head = tail then
+      head := (head + 2) mod 4;
+      tail := tail + 1;
+    end;
+  end;
+  return 0;
+end;

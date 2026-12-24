@@ -1,0 +1,16 @@
+# [7.5]'s own worked example of an uncaught exception's report.
+
+proc sum(a: int, b: int): int
+  var total: int;
+  var x: int;
+begin
+  total := a;
+  x := b;
+  total := total + x;
+  return total;
+end;
+
+proc average(a: int, b: int): int
+begin
+  return sum(a, b) div 2;
+end;

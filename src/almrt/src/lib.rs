@@ -1,1 +1,1237 @@
-pub fn placeholder() {}
+//! `almrt`: the runtime compiled programs link against.
+//!
+//! `documentation/abi.md` is normative for every layout and every symbol here, and
+//! `alm_core::abi` is its machine-readable half — this crate reads the offsets from
+//! there rather than restating them, so a change to the ABI cannot be half-applied.
+//!
+//! Phase 4 is the **sequential** runtime: one task, numbered rounds, no scheduler. The task
+//! block, the frame list, the step balance and the object table are all shaped for what
+//! comes later, but nothing here parks for anyone else's sake.
+//!
+//! Unsafe is unavoidable: this is the code that owns the representation compiled code
+//! addresses by offset. Each block says which part of `abi.md` makes it sound.
+
+use std::alloc::{Layout, alloc_zeroed, dealloc};
+use std::cell::UnsafeCell;
+#[cfg(not(test))]
+use std::io::Write;
+
+use alm_core::abi;
+
+mod dec;
+mod report;
+mod stdlib;
+mod text;
+
+/// The task block of `abi.md` §2.
+#[repr(C)]
+pub struct Task {
+    pub steps: i64,
+    pub frames: *mut u8,
+    pub live: i64,
+    pub limit: i64,
+    pub depth: i64,
+    pub number: i64,
+    pub flags: i64,
+    pub inflight: i32,
+    pad: i32,
+}
+
+// The offsets compiled code uses are `abi::task`'s. If these disagree, every load in
+// every generated program reads the wrong field, so they are checked at compile time
+// rather than tested.
+const _: () = {
+    assert!(size_of::<Task>() as u64 == abi::task::SIZE);
+    assert!(std::mem::offset_of!(Task, steps) as u64 == abi::task::STEPS);
+    assert!(std::mem::offset_of!(Task, frames) as u64 == abi::task::FRAMES);
+    assert!(std::mem::offset_of!(Task, live) as u64 == abi::task::LIVE);
+    assert!(std::mem::offset_of!(Task, limit) as u64 == abi::task::LIMIT);
+    assert!(std::mem::offset_of!(Task, depth) as u64 == abi::task::DEPTH);
+    assert!(std::mem::offset_of!(Task, number) as u64 == abi::task::NUMBER);
+    assert!(std::mem::offset_of!(Task, flags) as u64 == abi::task::FLAGS);
+    assert!(std::mem::offset_of!(Task, inflight) as u64 == abi::task::INFLIGHT);
+};
+
+/// A procedure descriptor, `abi.md` §4. Read, never written.
+#[repr(C)]
+pub struct Desc {
+    pub module: *const u8,
+    pub name: *const u8,
+    pub words: i32,
+    pub slots: i32,
+    pub slot_map: *const SlotEntry,
+    pub sites: *const *const u8,
+}
+
+/// One row of a slot map, `abi.md` §4.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SlotEntry {
+    pub word: i32,
+    pub kind: i32,
+}
+
+/// A frame header, `abi.md` §3. The slot words follow it.
+#[repr(C)]
+pub struct Frame {
+    pub prev: *mut Frame,
+    pub desc: *const Desc,
+    pub site: i32,
+    pad: i32,
+}
+
+const _: () = {
+    assert!(std::mem::offset_of!(Frame, prev) as u64 == abi::frame::PREV);
+    assert!(std::mem::offset_of!(Frame, desc) as u64 == abi::frame::DESC);
+    assert!(std::mem::offset_of!(Frame, site) as u64 == abi::frame::SITE);
+    assert!(size_of::<Frame>() as u64 == abi::frame::WORDS);
+};
+
+/// A type descriptor, `abi.md` §13.
+#[repr(C)]
+pub struct TypeDesc {
+    /// 0 holds no references, 1 a record with some, 2 an array whose elements have some.
+    pub kind: i32,
+    /// Bytes one element of a `ref array` occupies; 0 for a record.
+    pub element_bytes: i32,
+    /// What [8.4] prices the whole object at, for a record, where it is a constant. 0
+    /// for an array, where it depends on the length.
+    pub units: i32,
+    pub count: i32,
+    pub members: *const Member,
+}
+
+/// One row of a record descriptor's member table, `abi.md` §13.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Member {
+    pub word: i32,
+    /// `abi::SlotKind`, the same numbering a frame slot uses — and for the same reason:
+    /// releasing a borrow frees an object its owner still holds.
+    pub kind: i32,
+    pub ty: *const TypeDesc,
+}
+
+// The options section and the entry wrapper, which `almbe` emits into every program
+// (`abi.md` §9, §10).
+// Both symbols come from the compiled program, so neither exists when `almrt` is built
+// on its own as a test binary.
+#[cfg(not(test))]
+unsafe extern "C" {
+    #[link_name = "alm_options"]
+    static ALM_OPTIONS: [i64; abi::options::FIELDS.len()];
+    /// The declared exceptions' qualified names, for the report (`abi.md` §6.1).
+    ///
+    /// Zero-length because the real length is the program's: what is wanted is the
+    /// symbol's *address*, and a static of pointer type would instead read the first
+    /// pointer in the array and treat that as the base.
+    #[link_name = "alm_exceptions"]
+    pub(crate) static ALM_EXCEPTIONS: [*const u8; 0];
+    /// How many names `ALM_EXCEPTIONS` holds. Declared separately because a program that
+    /// declares none emits the count and no array.
+    #[link_name = "alm_exception_count"]
+    pub(crate) static ALM_EXCEPTION_COUNT: i64;
+    /// The program's `start`, in one signature whatever form [9.1] gave it (§10).
+    #[link_name = "alm_start"]
+    safe fn alm_start(code: *mut i64) -> i32;
+}
+
+/// Read one option by its index in `abi::options::FIELDS`.
+#[cfg(not(test))]
+fn option(field: &str) -> i64 {
+    let index = abi::options::FIELDS
+        .iter()
+        .position(|f| *f == field)
+        .expect("a field of the options section");
+    // Sound: the section is a constant of exactly this shape, emitted by `almbe` into
+    // the same program, and `index` is in range by construction.
+    unsafe { ALM_OPTIONS[index] }
+}
+
+/// In a test binary there is no compiled program and so no options section, so the
+/// defaults [8.9] states are used — the same values `almbe` would have baked in for a
+/// program compiled with no switches. The tests that need a *different* limit set it on
+/// the task block themselves, which is what `alm_init` would have done.
+#[cfg(test)]
+fn option(field: &str) -> i64 {
+    let index = abi::options::FIELDS
+        .iter()
+        .position(|f| *f == field)
+        .expect("a field of the options section");
+    abi::options::values(&alm_core::options::Options::default())[index] as i64
+}
+
+// -- The task ------------------------------------------------------------------
+
+/// One task, which is all of Phase 4: the scheduler is Phase 6.
+struct Cell(UnsafeCell<Task>);
+// Sound for as long as there is one thread, which the sequential runtime guarantees.
+// Phase 6 replaces this with a per-thread task and the guarantee becomes the scheduler's.
+unsafe impl Sync for Cell {}
+
+static TASK: Cell = Cell(UnsafeCell::new(Task {
+    steps: 0,
+    frames: std::ptr::null_mut(),
+    live: 0,
+    limit: 0,
+    depth: 0,
+    number: 1,
+    flags: 0,
+    inflight: -1,
+    pad: 0,
+}));
+
+/// The round number [8.3]: "Execution proceeds in numbered rounds, starting at 1."
+///
+/// Program-wide and not a field of the task block, because a round is a property of the
+/// *program*: [8.3] numbers the rounds once and every task shares them. Phase 6 adds
+/// tasks to the same counter rather than one counter per task.
+///
+/// Not an ABI symbol. Nothing in a compiled program reads it yet — `sleepRounds` [9.6]
+/// and the replay log [8.7], which [8.3] says "records that round number with every
+/// event", are Phase 6's, and an entry point with no caller is one the preamble would
+/// have to declare and `abi::sym::ALL` to list.
+struct Rounds(UnsafeCell<i64>);
+// Sound by the same single-thread invariant as `Cell`.
+unsafe impl Sync for Rounds {}
+
+/// [8.3]: "Execution proceeds in numbered rounds, **starting at 1**." Named so that the
+/// number is pinned by a test rather than by a literal nobody reads.
+const FIRST_ROUND: i64 = 1;
+
+static ROUND: Rounds = Rounds(UnsafeCell::new(FIRST_ROUND));
+
+/// The round now running. Starts at 1 and only ever increases.
+pub(crate) fn round() -> i64 {
+    unsafe { *ROUND.0.get() }
+}
+
+/// The task block. Sound by the single-thread invariant above.
+#[allow(clippy::mut_from_ref)]
+pub(crate) fn task() -> &'static mut Task {
+    unsafe { &mut *TASK.0.get() }
+}
+
+// -- The heap ------------------------------------------------------------------
+
+/// One entry of the object table, `abi.md` §11.
+///
+/// It outlives every object that occupies its handle, which is the whole point: a
+/// `StaleTap` has to be answerable *after* the object is gone, and the object's own
+/// storage is exactly what the next allocation reuses.
+#[derive(Clone, Copy)]
+struct Entry {
+    payload: *mut u8,
+    generation: u32,
+    /// Payload bytes, needed to free it again.
+    bytes: usize,
+    align: usize,
+}
+
+struct Objects(UnsafeCell<Vec<Entry>>);
+unsafe impl Sync for Objects {}
+static OBJECTS: Objects = Objects(UnsafeCell::new(Vec::new()));
+
+/// Handles of released objects, newest first (abi §11's `free`).
+///
+/// Reuse is not an optimisation here: without it a loop that allocates and releases
+/// grows the table without bound, which `--handles` [8.9] exists to bound, and the
+/// generation never has to separate anything because no handle ever has two occupants.
+struct Free(UnsafeCell<Vec<usize>>);
+unsafe impl Sync for Free {}
+static FREE: Free = Free(UnsafeCell::new(Vec::new()));
+
+#[allow(clippy::mut_from_ref)]
+fn free_handles() -> &'static mut Vec<usize> {
+    unsafe { &mut *FREE.0.get() }
+}
+
+#[allow(clippy::mut_from_ref)]
+fn objects() -> &'static mut Vec<Entry> {
+    unsafe { &mut *OBJECTS.0.get() }
+}
+
+/// The prefix every heap object carries: `{ i64 length, i64 handle }` (`abi.md` §11).
+const PREFIX: usize = abi::object::PREFIX as usize;
+
+/// An object's payload in **bytes** and its size in **units** (`abi.md` §13).
+///
+/// Two different questions, which the descriptor answers separately. The unit table
+/// prices the program and is normative for `OutOfMemory` [8.4]; bytes describe the
+/// machine (§3.1, §11). They diverge for `byte`, an eighth of a unit inside an array and
+/// one byte of storage.
+///
+/// # Safety
+/// `ty` is a type descriptor, or null.
+///
+/// **Saturating throughout.** `n` is the program's number, so every product here can
+/// overflow: `new(array of int, maxint)` wrapped `n * element` to a far smaller buffer,
+/// which is a heap overflow on the first index past it, and could wrap the unit count
+/// negative so that the limit check in `alm_new` passed trivially. Saturating instead
+/// makes both answers *too large*, which the limit check and the allocator then refuse --
+/// [8.5] wants `OutOfMemory` for a length this size, and refusing is how it says so.
+unsafe fn shape(ty: *const TypeDesc, n: i64) -> (usize, i64) {
+    // Negative lengths are refused in `alm_new` before this is called; clamping here as
+    // well keeps the casts below from wrapping if another caller ever appears.
+    let n = n.max(0);
+    let bytes = |per: usize| (n as usize).saturating_mul(per);
+    if ty.is_null() {
+        return (bytes(abi::WORD as usize), n.saturating_add(1));
+    }
+    let element = unsafe { (*ty).element_bytes } as usize;
+    if element == 0 {
+        // A record: its size is a property of the type, so the descriptor carries it and
+        // the length at the call site is 0.
+        let units = i64::from(unsafe { (*ty).units });
+        return (
+            (units.max(1) as usize - 1) * abi::WORD as usize,
+            units.max(1),
+        );
+    }
+    // [8.4] counts a `byte` as an eighth of a unit, rounded up, and `element_bytes == 1`
+    // is exactly the `byte` case [7.3].
+    let elements = n as u64;
+    let payload = if element == 1 {
+        elements.div_ceil(8)
+    } else {
+        // "`ref array of T`: 1 + n × size(T)" [8.4]. The element's unit count is in the
+        // descriptor because the length is not in the type; it used to be assumed 1,
+        // which priced an array of three-unit records as an array of words and put the
+        // runtime's live size at odds with the charge the compiler had already emitted.
+        let per = i64::from(unsafe { (*ty).units }).max(1) as u64;
+        elements.saturating_mul(per)
+    };
+    (
+        bytes(element),
+        i64::try_from(payload).unwrap_or(i64::MAX).saturating_add(1),
+    )
+}
+
+// -- Entry points (abi §7) -------------------------------------------------------
+
+/// `() -> ptr` — the current task block.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_task() -> *mut Task {
+    task()
+}
+
+/// `(ptr frame) -> i32` — push a frame, and enforce `--depth` [8.9].
+///
+/// The frame's storage joins the live size here and leaves it in `alm_leave`: [8.5.1]
+/// counts frames, which is why the descriptor carries a word count at all.
+/// # Safety
+/// `frame` is the caller's own zeroed frame with its descriptor stored (abi §3).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_enter(frame: *mut Frame) -> i32 {
+    let t = task();
+    // "No site yet" (abi §3), before anything can fail: 0 is a real site index, so a
+    // zeroed frame names whichever expression happens to be site 0, and a report that
+    // names the wrong expression is worse than one that names none. Set first, so a
+    // frame that fails the checks below is still readable if anything reaches it.
+    //
+    // Sound: `frame` is the caller's own `alloca`, zeroed, with its descriptor stored.
+    unsafe { (*frame).site = -1 };
+    if t.depth >= option("depth") {
+        raise(alm_core::Predefined::StackOverflow);
+        return abi::status::RAISED;
+    }
+    // Sound: `frame` is the caller's own `alloca`, already zeroed, with its descriptor
+    // stored (abi §3).
+    let words = unsafe { (*(*frame).desc).words } as i64;
+    if t.live + words > t.limit {
+        raise(alm_core::Predefined::OutOfMemory);
+        return abi::status::RAISED;
+    }
+    unsafe {
+        (*frame).prev = t.frames.cast();
+    }
+    t.frames = frame.cast();
+    t.depth += 1;
+    t.live += words;
+    abi::status::OK
+}
+
+/// `(ptr frame) -> void` — pop a frame and uncount its storage.
+///
+/// It does **not** release what the frame owns: generated code does that, on every exit
+/// path, because [5.1] runs the deferred calls first and this entry point has no way to.
+/// # Safety
+/// `frame` is the frame this task most recently entered (abi §3).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_leave(frame: *mut Frame) {
+    let t = task();
+    let words = unsafe { (*(*frame).desc).words } as i64;
+    t.frames = unsafe { (*frame).prev }.cast();
+    t.depth -= 1;
+    t.live -= words;
+}
+
+/// `(i64 steps) -> i32` — subtract, then test [8.4]. A **status**, not a park flag.
+///
+/// Subtract *unconditionally* and test afterwards: "an operation cannot be interrupted:
+/// if it costs more than the budget left, it completes and the balance goes negative".
+/// The balance is signed for the same reason — an unsigned one would wrap into an
+/// enormous positive budget at exactly the moment the task should stop.
+///
+/// A spent budget is handled here and not by the caller. Parking is "not an interruption
+/// point" [8.4]: the task simply does not run until a refresh, which is nothing generated
+/// code can observe or needs to branch on. `--strict-steps` is the case that *is*
+/// observable — "a task whose balance has reached zero or below raises `OutOfSteps` at
+/// the next step it is charged" — and that is what the status carries.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_charge(steps: i64) -> i32 {
+    let t = task();
+    // A charge is never negative: every row of [8.4] is a cost. Clamped rather than
+    // trusted, because this is the trust boundary -- a negative amount *grants* budget,
+    // and the one that got here came from a run-time price whose arithmetic had wrapped,
+    // which turned a refused allocation into an enormous budget and `--strict-steps` into
+    // no limit at all. The emitted arithmetic saturates now; this is the net under it.
+    t.steps = t.steps.saturating_sub(steps.max(0));
+    if t.steps > 0 {
+        return abi::status::OK;
+    }
+    if t.flags & abi::task::FLAG_STRICT_STEPS as i64 != 0 {
+        raise(alm_core::Predefined::OutOfSteps);
+        // "its balance is then set to `N` so that handlers and deferred calls can run"
+        // [8.4] — without which the handler's own first charge would raise again, and a
+        // program could never catch `OutOfSteps` at all.
+        t.steps = option("steps");
+        return abi::status::RAISED;
+    }
+    park();
+    abi::status::OK
+}
+
+/// `(i64 steps) -> void` — spend the budget without raising or parking (abi §7).
+///
+/// The charges of a frame's teardown: the frame-unwind row, the deferred calls and the
+/// owner releases. [8.4]'s "an operation cannot be interrupted" covers the exit, so the
+/// balance goes negative and the task stops at its next ordinary charge -- in the caller,
+/// or in whatever runs after the handler.
+///
+/// A separate entry point and not `alm_charge` with the status ignored, because ignoring
+/// the status is not enough: under `--strict-steps` the charge *raises*, which overwrites
+/// the exception in flight. A program that raised `IndexRange` reported `OutOfSteps`
+/// against the right expression, and its deferred calls ran twice.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_charge_quiet(steps: i64) {
+    let t = task();
+    t.steps = t.steps.saturating_sub(steps.max(0));
+}
+
+/// `() -> void` — park until a round refreshes the budget [8.4].
+///
+/// Generated code no longer calls this: a charge parks itself, since parking is not
+/// something the caller can see. It stays an entry point because `sync()` and the
+/// blocking calls of [8.3] are explicit yields in the program text, and they are Phase
+/// 6's to emit.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_yield() {
+    park();
+}
+
+/// Advance the round and refresh the budget [8.4].
+///
+/// With one task and no scheduler there is nobody to park for, so the round simply
+/// advances — but it may have to advance more than once. [8.4]: "At the start of every
+/// round each live task's budget is increased by `N`, capped at `N` ... with a full
+/// budget `N`, an operation costing 2.5 `N` leaves -1.5 `N`; the next round's refresh
+/// gives -0.5 `N` and the task stays idle; the round after that it runs with 0.5 `N`."
+///
+/// So the refresh **adds** `N` and caps, and a still-negative balance means another
+/// round. Assigning `N` outright would hand a task that overspent by ten budgets a full
+/// one at the next boundary, and the debt [8.4] says "is kept without a bound" would
+/// never be paid.
+pub(crate) fn park() {
+    let t = task();
+    // `--steps` is at least 1 [8.9], but a runtime that divides by what an option says
+    // is a runtime that hangs if the option ever changes, so the floor is taken here.
+    let n = option("steps").max(1);
+    // A round boundary is where buffered output reaches the file [8.3].
+    text::flush();
+    // How many boundaries this park crosses, computed rather than looped: the cap cannot
+    // bind while the balance is negative, so after `k` refreshes it is `steps + k * n`,
+    // and the task is idle until that is positive.
+    //
+    // At least one, always. A balance that is already positive means a *voluntary* yield
+    // -- `sync()` [8.3], or a read blocking below -- and [8.3] says it "stops the caller
+    // for the rest of the round. It stays runnable and resumes in the next round". The
+    // round still ends, so the refresh still happens: [8.4] increases every live task's
+    // budget "at the start of every round", not only a spent one's.
+    let crossed = if t.steps <= 0 {
+        t.steps.saturating_neg() / n + 1
+    } else {
+        1
+    };
+    t.steps = t.steps.saturating_add(crossed.saturating_mul(n)).min(n);
+    // Derived from the debt rather than counted by the loop, so the round number is a
+    // function of the program and not of how often the runtime happens to look.
+    unsafe { *ROUND.0.get() = round().saturating_add(crossed) };
+}
+
+/// `(ptr type, i64 n) -> ptr` — allocate, counting it into the live size [8.5.1].
+///
+/// Answers null when the allocation would pass the limit, having raised `OutOfMemory`:
+/// its result is the object, so it has no status to return, and the caller branches on
+/// the null (abi §11).
+///
+/// # Safety
+/// `ty` is a type descriptor for the object being allocated, or null for an array of
+/// words, and `n` is its length — 0 for a record, whose size the descriptor states.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_new(ty: *const TypeDesc, n: i64) -> *mut u8 {
+    if n < 0 {
+        raise(alm_core::Predefined::NegativeSize);
+        return std::ptr::null_mut();
+    }
+    let (payload, cost) = unsafe { shape(ty, n) };
+    let t = task();
+    // Saturating: `cost` can be `i64::MAX` for a length `shape` had to clamp, and a sum
+    // that wrapped would compare as *under* the limit -- the one case this check exists
+    // to catch.
+    if t.live.saturating_add(cost) > t.limit {
+        raise(alm_core::Predefined::OutOfMemory);
+        return std::ptr::null_mut();
+    }
+    let align = 8;
+    // `from_size_align` refuses a size that rounding up to the alignment would overflow,
+    // and `checked_add` the prefix before it: a layout this large is `OutOfMemory` [8.5],
+    // not a panic. `expect` here aborted the process on `new(array of int, maxint)`.
+    let layout = PREFIX
+        .checked_add(payload)
+        .and_then(|bytes| Layout::from_size_align(bytes, align).ok());
+    let Some(layout) = layout else {
+        raise(alm_core::Predefined::OutOfMemory);
+        return std::ptr::null_mut();
+    };
+    let bytes = layout.size();
+    // **Zeroed**, not merely allocated. Nothing initializes a fresh object: the compiler
+    // emits the allocation and then the program's own assignments, so an `int` field
+    // reads 0 and a `ref` field reads `nil` only because the storage came back zeroed
+    // ([7.6], abi §11). Plain `alloc` is wrong here in a way that stays hidden until the
+    // allocator reuses storage whose stale bytes are not zero -- a stale word in a `ref`
+    // field is then released as if it were an object.
+    // Sound: a non-zero size, a power-of-two alignment, and the result is checked.
+    let base = unsafe { alloc_zeroed(layout) };
+    if base.is_null() {
+        raise(alm_core::Predefined::OutOfMemory);
+        return std::ptr::null_mut();
+    }
+    let table = objects();
+    // A released handle before a fresh one, so the table is bounded by the objects live
+    // at once rather than by the objects ever allocated (abi §11). The generation moves
+    // on at the *release*, so the entry already names a generation no live tap holds.
+    let handle = match free_handles().pop() {
+        Some(h) => {
+            table[h] = Entry {
+                payload: unsafe { base.add(PREFIX) },
+                generation: table[h].generation,
+                bytes,
+                align,
+            };
+            h
+        }
+        None => {
+            if table.len() as i64 >= option("handles") {
+                // Sound: the storage was allocated and nothing else has it yet.
+                unsafe { dealloc(base, layout) };
+                raise(alm_core::Predefined::OutOfMemory);
+                return std::ptr::null_mut();
+            }
+            table.push(Entry {
+                payload: unsafe { base.add(PREFIX) },
+                // Generation 1, so that 0 is never a valid tap of anything.
+                generation: 1,
+                bytes,
+                align,
+            });
+            table.len() - 1
+        }
+    };
+    // The prefix: length first, because the bounds check of [7.3] reads it on every
+    // index, then the handle, so that taking a tap from a `ref` is one load (abi §11).
+    unsafe {
+        base.cast::<i64>().write(n);
+        base.add(8).cast::<i64>().write(handle as i64);
+    }
+    t.live += cost;
+    unsafe { base.add(PREFIX) }
+}
+
+/// `(ptr place, ptr type) -> i64` — release a graph, returning the objects freed [8.4].
+///
+/// The count is the return value because [8.4] prices a release per object and that
+/// number does not exist until the walk is done (abi §13). Releasing `nil` frees nothing
+/// and costs nothing, which is what makes release idempotent (ir §3.4).
+/// # Safety
+/// `place` is a place holding a reference of the type `ty` describes, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -> i64 {
+    if place.is_null() {
+        return 0;
+    }
+    let payload = unsafe { *place };
+    if payload.is_null() {
+        return 0;
+    }
+    let mut freed = 0;
+    // An array whose elements hold references: one row describes the element, and every
+    // element is walked by it (abi §13 kind 2). The length is in the object's own prefix,
+    // which is the only place it is — the descriptor describes the type and the type does
+    // not carry it.
+    if !ty.is_null() && unsafe { (*ty).kind } == 2 {
+        let row = unsafe { (*ty).members.read() };
+        let stride = unsafe { (*ty).count }.max(1) as usize * abi::WORD as usize;
+        let length = unsafe { payload.sub(PREFIX).cast::<i64>().read() };
+        for i in 0..length.max(0) as usize {
+            let at = unsafe { payload.add(i * stride) };
+            match row.kind {
+                k if k == abi::SlotKind::Owns as i32 => {
+                    freed += unsafe { alm_release(at.cast::<*mut u8>(), row.ty) };
+                }
+                k if k == abi::SlotKind::Aggregate as i32 => {
+                    freed += unsafe { release_inline(at, row.ty) };
+                }
+                _ => {}
+            }
+        }
+    }
+    // Depth first, in field order [7.6], and **before** the object itself: the fields
+    // live in the storage that is about to be given back.
+    if !ty.is_null() && unsafe { (*ty).kind } == 1 {
+        let count = unsafe { (*ty).count } as usize;
+        let members = unsafe { (*ty).members };
+        for i in 0..count {
+            let m = unsafe { members.add(i).read() };
+            let at = unsafe { payload.add(m.word as usize * abi::WORD as usize) };
+            match m.kind {
+                k if k == abi::SlotKind::Owns as i32 => {
+                    freed += unsafe { alm_release(at.cast::<*mut u8>(), m.ty) };
+                }
+                // An inline record or array that holds references: walked in place, so
+                // its own storage is not freed — it is part of this object's.
+                k if k == abi::SlotKind::Aggregate as i32 => {
+                    freed += unsafe { release_inline(at, m.ty) };
+                }
+                // Kind 0 holds nothing; kind 2 is a borrow or a tap and is **never**
+                // released [7.2], [7.6].
+                _ => {}
+            }
+        }
+    }
+    let base = unsafe { payload.sub(PREFIX) };
+    let length = unsafe { base.cast::<i64>().read() };
+    let handle = unsafe { base.add(8).cast::<i64>().read() } as usize;
+
+    let table = objects();
+    // No entry for this handle means the prefix did not come from `alm_new` -- the word
+    // being released was not a reference to a live object at all. Nothing can make that
+    // right: freeing is impossible without the layout the entry holds, and carrying on
+    // would return a plausible count and uncount storage that was never counted, so the
+    // live size would quietly drift from what is actually held. It is a fault in the
+    // runtime or in generated code, so it says so and stops rather than continuing with
+    // accounting it knows to be wrong.
+    let Some(entry) = table.get_mut(handle) else {
+        panic!("alm_release: handle {handle} is not a live object (abi §11)");
+    };
+    // The generation moves on before the storage is reused, which is what makes a
+    // later tap dereference answer `StaleTap` instead of reading a new object.
+    // Never back to 0: 0 is the tap of `nil` and must not become a valid one.
+    entry.generation = match entry.generation.wrapping_add(1) {
+        0 => 1,
+        g => g,
+    };
+    entry.payload = std::ptr::null_mut();
+    let layout = Layout::from_size_align(entry.bytes, entry.align).expect("the layout it had");
+    unsafe { dealloc(base, layout) };
+    free_handles().push(handle);
+    task().live -= unsafe { shape(ty, length) }.1;
+    unsafe { *place = std::ptr::null_mut() };
+    freed + 1
+}
+
+/// Walk an aggregate that lives *inside* another object: free what it owns, but not
+/// itself, because its storage belongs to the object being released.
+///
+/// # Safety
+/// `at` is the aggregate's storage and `ty` describes it.
+unsafe fn release_inline(at: *mut u8, ty: *const TypeDesc) -> i64 {
+    if ty.is_null() || unsafe { (*ty).kind } != 1 {
+        return 0;
+    }
+    let count = unsafe { (*ty).count } as usize;
+    let members = unsafe { (*ty).members };
+    let mut freed = 0;
+    for i in 0..count {
+        let m = unsafe { members.add(i).read() };
+        let field = unsafe { at.add(m.word as usize * abi::WORD as usize) };
+        match m.kind {
+            k if k == abi::SlotKind::Owns as i32 => {
+                freed += unsafe { alm_release(field.cast::<*mut u8>(), m.ty) };
+            }
+            k if k == abi::SlotKind::Aggregate as i32 => {
+                freed += unsafe { release_inline(field, m.ty) };
+            }
+            _ => {}
+        }
+    }
+    freed
+}
+
+/// `(ptr place, ptr type) -> i64` — release the references inside storage the caller
+/// holds, without freeing the storage (abi §7).
+///
+/// Slot kind 3: a local, a field or an element whose type is a record or a fixed-length
+/// array that holds owning references. The storage is the frame's or the enclosing
+/// object's, so there is no object header in front of it and `alm_release` -- which reads
+/// one -- would walk whatever happened to lie there. Generated code calls this at a
+/// return; the frame walk of abi §12.2 reaches the same slots by the same rule when an
+/// exception leaves instead.
+///
+/// # Safety
+/// `place` is the aggregate's storage and `ty` describes it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_release_inline(place: *mut u8, ty: *const TypeDesc) -> i64 {
+    unsafe { release_inline(place, ty) }
+}
+
+/// `(ptr payload) -> i64` — the tap word for a reference (abi §11).
+///
+/// `(handle << 32) | generation`. The handle comes out of the object's own prefix, which
+/// is why it is there: a `ref` is a bare payload pointer and has no other way to name its
+/// object. A tap of `nil` is 0, and 0 is not a valid tap of anything — generation 0 is
+/// never issued.
+///
+/// # Safety
+/// `payload` is a reference to a live object, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_tap(payload: *const u8) -> i64 {
+    if payload.is_null() {
+        return 0;
+    }
+    let handle = unsafe {
+        payload
+            .offset(abi::object::HANDLE as isize)
+            .cast::<i64>()
+            .read()
+    };
+    let generation = objects()
+        .get(handle as usize)
+        .map_or(0, |e| i64::from(e.generation));
+    (handle << abi::object::GENERATION_BITS) | generation
+}
+
+/// `(i64 tap) -> ptr` — the payload a tap names, or null having raised `StaleTap` [7.6].
+///
+/// Null is the answer for a `nil` tap too, and that is not a conflation: reaching through
+/// `nil` is `NilReference` and reaching through a stale tap is `StaleTap`, so the caller
+/// tells the two apart by whether the tap word was 0 and asks this only the second
+/// question. No status, for the same reason `alm_new` has none: the result is the object.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_deref(tap: i64) -> *mut u8 {
+    if tap == 0 {
+        return std::ptr::null_mut();
+    }
+    let handle = (tap >> abi::object::GENERATION_BITS) as usize;
+    let generation = (tap & ((1 << abi::object::GENERATION_BITS) - 1)) as u32;
+    match objects().get(handle) {
+        // A live object of the generation the tap was taken at. A handle is reused, so
+        // the generation is what separates its occupants; the null test catches the
+        // window where it has been released and not yet reissued.
+        Some(e) if e.generation == generation && !e.payload.is_null() => e.payload,
+        _ => {
+            raise(alm_core::Predefined::StaleTap);
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// `(i32 exception, ptr module, ptr name) -> void` (abi §7).
+/// # Safety
+/// `module` and `name` are NUL-terminated program data, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_raise(exception: i32, _module: *const u8, _name: *const u8) {
+    report::capture(exception);
+    task().inflight = exception;
+}
+
+/// `() -> void` — write the [7.5] report for the in-flight exception.
+#[unsafe(no_mangle)]
+pub extern "C" fn alm_report() {
+    report::write();
+}
+
+/// Raise a predefined exception from inside the runtime.
+pub(crate) fn raise(which: alm_core::Predefined) {
+    // Sound: two nulls, which `alm_raise` documents as allowed.
+    unsafe { alm_raise(which.index() as i32, std::ptr::null(), std::ptr::null()) };
+}
+
+// -- main ----------------------------------------------------------------------
+
+/// The program's entry point. `almrt` owns it (abi §10).
+///
+/// Not compiled under `cfg(test)`: this crate's own test binary needs Rust's `main`,
+/// and two entry symbols is a link error. The staticlib the programs link against is
+/// built without `cfg(test)`, so it always has this one.
+///
+/// # Safety
+/// Called by the C runtime with the usual `argc`/`argv`.
+#[cfg(not(test))]
+#[unsafe(no_mangle)]
+pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
+    // Kept, for `args()` [9.1]. Taken from the C runtime's own arguments rather than
+    // from `std::env`, because this is the program's `main` and nothing has run Rust's
+    // start-up: what `std::env::args` would answer depends on an initializer that a
+    // staticlib may or may not get linked in, and a silently empty argument list is the
+    // worst available failure here.
+    stdlib::keep_arguments(argc, argv);
+
+    let t = task();
+    t.steps = option("steps");
+    t.limit = option("memory");
+    if option("strict_steps") != 0 {
+        t.flags |= abi::task::FLAG_STRICT_STEPS as i64;
+    }
+
+    let mut code: i64 = 0;
+    let status = alm_start(&mut code);
+    text::flush();
+    if status != abi::status::OK {
+        report::write();
+        let _ = std::io::stderr().flush();
+        return 1;
+    }
+    // [9.1]: "A `proc` form exits with status 0, and an `int` form exits with the value
+    // it returns, which must be in 0 to 255". The range is checked at the `return`, so
+    // by here it holds.
+    code as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The runtime's state — the task block, the object table, the free list — is one
+    /// global set, because a program has one of each. Rust's harness runs tests in
+    /// parallel, so each of these takes the lock first; without it they allocate into
+    /// each other's tables and the failure is a segfault in whichever got there second.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Hold the runtime for the duration of one test, poisoning and all: a test that
+    /// panicked has already reported, and blocking the rest behind it would turn one
+    /// failure into five.
+    pub(crate) fn alone() -> std::sync::MutexGuard<'static, ()> {
+        ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A descriptor or member table in a `static`, which needs `Sync` it cannot derive:
+    /// it holds a raw pointer. Sound here for the same reason the task block is — these
+    /// are immutable program data, read and never written.
+    struct Shared<T>(T);
+    unsafe impl<T> Sync for Shared<T> {}
+
+    /// `Node is record value: int; tail: ref Node; end` — the descriptor `almbe` emits
+    /// for it, built here by hand so the walk can be tested without a compiler.
+    ///
+    /// Self-referential, as a list is: the member's type is the record's own
+    /// descriptor, which is why `descriptor_of` reserves its name before its members.
+    fn node_descriptor() -> &'static TypeDesc {
+        static MEMBERS: Shared<[Member; 2]> = Shared([
+            Member {
+                word: 0,
+                kind: abi::SlotKind::Plain as i32,
+                ty: std::ptr::null(),
+            },
+            Member {
+                word: 1,
+                kind: abi::SlotKind::Owns as i32,
+                ty: &NODE.0,
+            },
+        ]);
+        static NODE: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 1,
+            element_bytes: 0,
+            // One word of header, two fields.
+            units: 3,
+            count: 2,
+            members: MEMBERS.0.as_ptr(),
+        });
+        &NODE.0
+    }
+
+    /// Releasing the head of a chain frees the whole chain, and says how many [8.4].
+    ///
+    /// The count is the point: [8.4] prices a release per object, so a walk that stops
+    /// at the head would both leak the tail and charge the program too little.
+    #[test]
+    fn releasing_a_record_frees_what_it_owns_depth_first() {
+        let _held = alone();
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 1024;
+        let base = t.live;
+
+        // A chain of three, linked head to tail.
+        let mut nodes = [std::ptr::null_mut::<u8>(); 3];
+        for n in &mut nodes {
+            *n = unsafe { alm_new(ty, 0) };
+            assert!(!n.is_null(), "the limit is generous enough");
+        }
+        assert_eq!(task().live, base + 9, "three nodes of three units each");
+        for i in 0..2 {
+            unsafe {
+                nodes[i]
+                    .add(abi::WORD as usize)
+                    .cast::<*mut u8>()
+                    .write(nodes[i + 1])
+            };
+        }
+
+        let mut head = nodes[0];
+        let freed = unsafe { alm_release(&mut head, ty) };
+        assert_eq!(freed, 3, "the head and the two it reaches");
+        assert_eq!(task().live, base, "the live size is back where it started");
+        assert!(head.is_null(), "release empties its place (ir \u{a7}3.4)");
+
+        // And it is idempotent, which is what lets a statement-end release reach a
+        // place an earlier path through the same block already emptied.
+        assert_eq!(unsafe { alm_release(&mut head, ty) }, 0);
+    }
+
+    /// A fresh object comes back zeroed, so an `int` field reads 0 and a `ref` field
+    /// reads `nil` [7.6].
+    ///
+    /// Nothing else initializes one: the compiler emits the allocation and then the
+    /// program's own assignments, so `new(Tree)` followed by `t.left := new(Tree)`
+    /// releases whatever `left` holds **before** storing, and what it holds is whatever
+    /// the allocator handed back. The reuse is deliberate (abi §11), so the storage is
+    /// a released object's, and a stale word there is released as if it were an object:
+    /// the first symptom is a misaligned dereference deep in a walk, with no hint that
+    /// the allocation was the cause.
+    ///
+    /// A batch, not one object: the system allocator decides which block to hand back,
+    /// so a single allocate-release-allocate need not reuse anything. Thirty-two of the
+    /// same shape, all released and all taken again, do -- the test asserts that it saw
+    /// reuse, so it cannot pass by never having tried.
+    #[test]
+    fn a_fresh_object_is_zeroed() {
+        let _held = alone();
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 4096;
+        const N: usize = 32;
+        const WORDS: usize = 2;
+
+        let mut first = [std::ptr::null_mut::<u8>(); N];
+        for p in &mut first {
+            *p = unsafe { alm_new(ty, 0) };
+            assert!(!p.is_null(), "the limit is generous enough");
+            // A pattern in every word, the reference field included. `0x1` is the value
+            // that turned up in practice: small enough to be mistaken for a pointer, odd
+            // enough to fault the moment a walk adds a field offset to it.
+            for w in 0..WORDS {
+                unsafe { p.add(w * abi::WORD as usize).cast::<i64>().write(1) };
+            }
+        }
+        // Kept, because `alm_release` empties the place it is given (ir §3.4) and the
+        // addresses are what tells reuse from a fresh block further along.
+        let were = first;
+        // Emptied before the release, because `tail` holds 1 and not an object: the
+        // pattern is what a later allocation must not see, not a graph to walk.
+        for p in &mut first {
+            unsafe { p.add(abi::WORD as usize).cast::<i64>().write(0) };
+            unsafe { alm_release(p, ty) };
+        }
+
+        let mut again = [std::ptr::null_mut::<u8>(); N];
+        for (i, p) in again.iter_mut().enumerate() {
+            *p = unsafe { alm_new(ty, 0) };
+            assert!(!p.is_null(), "the limit is generous enough");
+            for w in 0..WORDS {
+                let got = unsafe { p.add(w * abi::WORD as usize).cast::<i64>().read() };
+                assert_eq!(got, 0, "word {w} of fresh object {i}");
+            }
+        }
+        let reused = again.iter().filter(|p| were.contains(p)).count();
+        assert!(
+            reused > 0,
+            "at least one block came back, so zeroing was exercised"
+        );
+        for p in &mut again {
+            unsafe { alm_release(p, ty) };
+        }
+    }
+
+    /// A borrowing member is never released: freeing it would free an object its owner
+    /// still holds, which is the worst single mistake available here (abi §4, [7.6]).
+    #[test]
+    fn a_borrowing_member_is_not_released() {
+        let _held = alone();
+        static MEMBERS: Shared<[Member; 1]> = Shared([Member {
+            word: 0,
+            kind: abi::SlotKind::Borrows as i32,
+            ty: &PLAIN.0,
+        }]);
+        static PLAIN: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 0,
+            units: 1,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        static HOLDER: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 1,
+            element_bytes: 0,
+            units: 2,
+            count: 1,
+            members: MEMBERS.0.as_ptr(),
+        });
+
+        let t = task();
+        t.limit = 1024;
+        let base = t.live;
+        let borrowed = unsafe { alm_new(&PLAIN.0, 0) };
+        let holder = unsafe { alm_new(&HOLDER.0, 0) };
+        assert!(!borrowed.is_null() && !holder.is_null(), "both allocated");
+        unsafe { holder.cast::<*mut u8>().write(borrowed) };
+
+        let mut place = holder;
+        assert_eq!(
+            unsafe { alm_release(&mut place, &HOLDER.0) },
+            1,
+            "the holder alone"
+        );
+        assert_eq!(
+            task().live,
+            base + 1,
+            "what it borrowed is still live, and still the owner's"
+        );
+
+        let mut owner = borrowed;
+        assert_eq!(unsafe { alm_release(&mut owner, &PLAIN.0) }, 1);
+        assert_eq!(task().live, base);
+    }
+
+    /// A handle is reused once its object is released, and the generation is what tells
+    /// a tap that the occupant changed (abi §11).
+    ///
+    /// Without reuse the table grows by one per allocation ever made, which is what
+    /// `--handles` [8.9] exists to bound — and no handle ever has two occupants, so the
+    /// generation is never what answers the question.
+    #[test]
+    fn a_released_handle_is_reused_and_its_generation_moves_on() {
+        let _held = alone();
+        let ty: *const TypeDesc = node_descriptor();
+        let t = task();
+        t.limit = 1024;
+
+        let first = unsafe { alm_new(ty, 0) };
+        assert!(!first.is_null());
+        let before = unsafe { alm_tap(first) };
+        let handle = before >> abi::object::GENERATION_BITS;
+
+        let mut place = first;
+        assert_eq!(unsafe { alm_release(&mut place, ty) }, 1);
+
+        let second = unsafe { alm_new(ty, 0) };
+        let after = unsafe { alm_tap(second) };
+        assert_eq!(
+            after >> abi::object::GENERATION_BITS,
+            handle,
+            "the released handle came back"
+        );
+        assert_ne!(before, after, "and names a different occupant");
+
+        // The older tap is stale, and nothing but the generation says so: the handle is
+        // occupied again and its payload is not null.
+        assert!(alm_deref(before).is_null(), "the old tap is stale");
+        assert_eq!(
+            task().inflight,
+            alm_core::Predefined::StaleTap.index() as i32
+        );
+        assert_eq!(alm_deref(after), second, "the new one is not");
+
+        task().inflight = -1;
+        let mut place = second;
+        assert_eq!(unsafe { alm_release(&mut place, ty) }, 1);
+    }
+
+    /// A tap of `nil` is 0, and 0 dereferences to null without raising: that is
+    /// `NilReference`'s question, not `StaleTap`'s (abi §11).
+    #[test]
+    fn the_tap_of_nil_is_zero_and_raises_nothing() {
+        let _held = alone();
+        task().inflight = -1;
+        assert_eq!(unsafe { alm_tap(std::ptr::null()) }, 0);
+        assert!(alm_deref(0).is_null());
+        assert_eq!(task().inflight, -1, "no exception for a nil tap");
+    }
+
+    /// [8.4] counts a `byte` as an eighth of a unit, rounded up; a word element as one.
+    #[test]
+    fn an_arrays_shape_follows_the_unit_table() {
+        let _held = alone();
+        static BYTES: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 1,
+            units: 0,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        static WORDS: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 4,
+            units: 0,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        // 1000 bytes: 1000 bytes of storage, and 1 + 125 units.
+        assert_eq!(unsafe { shape(&BYTES.0, 1000) }, (1000, 126));
+        // Not a multiple of eight: rounded up, so no length is free.
+        assert_eq!(unsafe { shape(&BYTES.0, 1) }, (1, 2));
+        // A `char` is four bytes of storage and a whole unit.
+        assert_eq!(unsafe { shape(&WORDS.0, 10) }, (40, 11));
+        // An element worth more than a unit: "`ref array of T`: 1 + n × size(T)" [8.4].
+        // The descriptor carries the element's units because the length is not in the
+        // type; assuming 1 priced an array of three-unit records as an array of words
+        // and put the live size at odds with the charge the compiler had emitted.
+        static RECORDS: Shared<TypeDesc> = Shared(TypeDesc {
+            kind: 0,
+            element_bytes: 24,
+            units: 3,
+            count: 0,
+            members: std::ptr::null(),
+        });
+        assert_eq!(unsafe { shape(&RECORDS.0, 4) }, (96, 13));
+    }
+
+    /// Releasing a `ref array` whose elements own references frees every element, by the
+    /// descriptor's one-row element table (abi §13 kind 2).
+    ///
+    /// The length is read from the object's own prefix, which is the only place it is:
+    /// the descriptor describes the *type*, and the type does not carry a length. The
+    /// count is the assertion, for the reason [8.4] gives — a walk that frees the array
+    /// and not its elements both leaks and charges the program too little, and nothing
+    /// about the program's answer says so.
+    #[test]
+    fn releasing_an_array_of_owners_frees_every_element() {
+        let _held = alone();
+        // Leaked rather than `static`, because the element row names the node
+        // descriptor, which a `static` initializer cannot: a program's descriptors are
+        // immutable data `almbe` emits as globals, and this builds the same thing at
+        // run time. Leaked, not stack, so the pointers outlive the call.
+        let node: *const TypeDesc = node_descriptor();
+        let element: &'static [Member; 1] = Box::leak(Box::new([Member {
+            word: 0,
+            kind: abi::SlotKind::Owns as i32,
+            ty: node,
+        }]));
+        // `ref array of ref Node`: one word an element, one unit an element -- the
+        // objects the elements reach are counted when they are allocated, not here.
+        let array_ty: &'static TypeDesc = Box::leak(Box::new(TypeDesc {
+            kind: 2,
+            element_bytes: abi::WORD as i32,
+            units: 1,
+            count: 1,
+            members: element.as_ptr(),
+        }));
+
+        let t = task();
+        t.limit = 1024;
+        let base = t.live;
+
+        const N: i64 = 3;
+        let array = unsafe { alm_new(array_ty, N) };
+        assert!(!array.is_null(), "the limit is generous enough");
+        for i in 0..N as usize {
+            let child = unsafe { alm_new(node, 0) };
+            assert!(!child.is_null());
+            unsafe {
+                array
+                    .add(i * abi::WORD as usize)
+                    .cast::<*mut u8>()
+                    .write(child)
+            };
+        }
+        assert_eq!(
+            task().live,
+            base + 4 + 9,
+            "the array is 1 + 3 units, each node 3"
+        );
+
+        let mut place = array;
+        let freed = unsafe { alm_release(&mut place, array_ty) };
+        assert_eq!(freed, 4, "the array and the three it reaches");
+        assert_eq!(task().live, base, "the live size is back where it started");
+        assert!(place.is_null(), "release empties its place (ir §3.4)");
+    }
+
+    // -- Rounds [8.3] ----------------------------------------------------------
+
+    /// The round counter is program-wide and monotone, and the harness runs these in one
+    /// process, so a test reads it before and after rather than against an absolute.
+    /// `FIRST_ROUND` is what pins the "starting at 1" itself.
+    #[test]
+    fn the_first_round_is_numbered_one() {
+        assert_eq!(FIRST_ROUND, 1, "[8.3]: rounds start at 1");
+        let _held = alone();
+        assert!(round() >= FIRST_ROUND, "the round never goes backwards");
+    }
+
+    /// `sync()` "stops the caller for the rest of the round. It stays runnable and
+    /// resumes in the next round" [8.3] — so a yield with budget to spare still ends a
+    /// round, and the refresh caps the balance at `N` rather than adding to it.
+    #[test]
+    fn a_yield_with_budget_to_spare_advances_exactly_one_round() {
+        let _held = alone();
+        let n = option("steps").max(1);
+        let t = task();
+        t.steps = n / 2;
+        let before = round();
+        park();
+        assert_eq!(round(), before + 1, "one boundary crossed");
+        assert_eq!(t.steps, n, "the refresh adds `N` and caps at `N` [8.4]");
+    }
+
+    /// [8.4]'s own worked example, counted in rounds: "with a full budget `N`, an
+    /// operation costing 2.5 `N` leaves -1.5 `N`; the next round's refresh gives -0.5 `N`
+    /// and the task stays idle; the round after that it runs with 0.5 `N`."
+    ///
+    /// Two boundaries, not one and not three. A runtime that assigned `N` outright would
+    /// advance one round and forgive the debt; one that looped a refresh per call would
+    /// advance by however often something happened to call it.
+    #[test]
+    fn a_debt_of_one_and_a_half_budgets_costs_two_rounds() {
+        let _held = alone();
+        let n = option("steps").max(1);
+        let t = task();
+        t.steps = n - 5 * n / 2;
+        let before = round();
+        park();
+        assert_eq!(
+            round(),
+            before + 2,
+            "the task is idle through one whole round"
+        );
+        assert_eq!(t.steps, n / 2, "and runs with half a budget");
+    }
+
+    /// A debt of many budgets is paid one round at a time and never forgiven [8.4]: the
+    /// rounds crossed are the rounds the task spends idle, so the number is the debt.
+    #[test]
+    fn a_large_debt_costs_proportionally_many_rounds() {
+        let _held = alone();
+        let n = option("steps").max(1);
+        let t = task();
+        t.steps = -10 * n;
+        let before = round();
+        park();
+        assert_eq!(
+            round(),
+            before + 11,
+            "ten budgets of debt, then one to run in"
+        );
+        assert_eq!(t.steps, n, "the eleventh refresh is the one it runs on");
+    }
+}

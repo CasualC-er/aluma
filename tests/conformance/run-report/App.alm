@@ -1,0 +1,9 @@
+import Stats;
+
+proc start(): int
+  var n: int;
+begin
+  n := Stats::average(9223372036854775807, 9223372036854775807);
+  writeLine("unreachable");
+  return 0;
+end;

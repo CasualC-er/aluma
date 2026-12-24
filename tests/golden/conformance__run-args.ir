@@ -1,0 +1,159 @@
+program main=Arguments
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "shared"
+  10 int 255
+module std (elided: see conformance__std.ir)
+module Arguments
+  proc Arguments::start params=0 result=2 places=2 defers=0
+    slot 0 : 4 owns
+    slot 1 : 4 owns
+    slot 2 : 2
+    slot 3 : 4 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 4 owns
+    slot 10 : 3
+    slot 11 : 1 owns
+    slot 12 : 1 owns
+    slot 13 : 2
+    slot 14 : 4 owns
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 3
+    site 0 "args()"
+    site 1 "a := args()"
+    site 2 "0"
+    site 3 "len(a)"
+    site 4 "a[i]"
+    site 5 "writeLine(a[i])"
+    site 6 "i + 1"
+    site 7 "b := args()"
+    site 8 "\"shared\""
+    site 9 "writeLine(\"shared\")"
+    site 10 "len(b)"
+    site 11 "intStr(len(b))"
+    site 12 "writeLine(intStr(len(b)))"
+    site 13 "nil"
+    site 14 "a := nil"
+    site 15 "b[0]"
+    site 16 "writeLine(b[0])"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s3 = call std::args() @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      load s4 k0
+      copy s2 s4
+      br L1
+    L1:
+      charge 1 cond
+      s5 = call std::len(s0) @3
+      lt s6 s2 s5
+      brif s6 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s0 s2 ref @4
+      call std::writeLine(p0) @5
+      charge 1 stmt
+      load s7 k1
+      iadd s8 s2 s7 @6
+      copy s2 s8
+      br L1
+    L2:
+      charge 1 stmt
+      s9 = call std::args() @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s9
+      chargedyn release s9
+      release s9 @7
+      charge 1 cond
+      same s10 s1 s0
+      brif s10 L5 L6
+    L5:
+      charge 1 stmt
+      charge 2 copy
+      newtext s11 k9 @8
+      call std::writeLine(s11) @9
+      chargedyn release s11
+      release s11 @9
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      s13 = call std::len(s1) @10
+      s12 = call std::intStr(s13) @11
+      call std::writeLine(s12) @12
+      chargedyn release s12
+      release s12 @12
+      charge 1 stmt
+      nil s14
+      chargedyn release s0
+      release s0 @13
+      move s0 s14
+      chargedyn release s14
+      release s14 @14
+      charge 1 stmt
+      load s15 k0
+      p1 = elem s1 s15 ref @15
+      call std::writeLine(p1) @16
+      charge 1 stmt
+      s17 = call std::len(s1) @10
+      copy s16 s17
+      load s18 k0
+      le s19 s18 s16
+      brif s19 L7 L8
+    L7:
+      load s20 k10
+      le s21 s16 s20
+      brif s21 L9 L8
+    L8:
+      raise ::Overflow @10
+    L9:
+      ret s16
+    L10:
+      ret

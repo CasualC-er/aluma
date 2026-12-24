@@ -1,0 +1,46 @@
+# [7.2]: "A procedure parameter is called like any procedure and can be passed to other
+# procedures. It cannot be assigned or stored."
+
+proc twice(n: int): int
+begin
+  return n * 2;
+end;
+
+proc negate(n: int): int
+begin
+  return _n;
+end;
+
+proc shout(text: String)
+begin
+  writeLine(text);
+end;
+
+# A parameter passed *on* to another procedure, which is the case that needs the address
+# to travel rather than be made afresh.
+proc apply(f: proc(int): int, x: int): int
+begin
+  return f(x);
+end;
+
+proc twiceOver(f: proc(int): int, x: int): int
+begin
+  return apply(f, apply(f, x));
+end;
+
+# A procedure parameter with no result: the call is a statement, and `callp` must be given
+# no place to put one.
+proc announce(say: proc(String), text: String)
+begin
+  say(text);
+end;
+
+proc start(): int
+  var total: int;
+begin
+  total := apply(twice, 21);
+  total := total + twiceOver(twice, 1);
+  total := total + apply(negate, 4);
+  announce(shout, "parameters");
+  return total;
+end;

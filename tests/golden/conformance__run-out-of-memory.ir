@@ -1,0 +1,73 @@
+program main=Chain
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=9
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Chain::Node { value:1@1, tail:3@2 }
+  1 int
+  2 named Chain::Node 0
+  3 ref 2
+  4 char
+  5 refarray 4
+  6 bool
+  7 refarray 5
+  8 taparray 4
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
+module Chain
+  proc Chain::start params=0 result=- places=2 defers=0
+    slot 0 : 3 owns
+    slot 1 : 3 owns
+    slot 2 : 1
+    slot 3 : 3 owns
+    site 0 "new(Node)"
+    site 1 "head := new(Node)"
+    site 2 "head.value"
+    site 3 "1"
+    site 4 "head.tail"
+    site 5 "head.tail := new(Node)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s1 2 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s1
+      chargedyn release s1
+      release s1 @1
+      charge 1 stmt
+      p0 = field s0 0 ref @2
+      load s2 k1
+      copy p0 s2
+      charge 1 stmt
+      p1 = field s0 1 ref @4
+      charge 2 copy
+      new s3 2 @0
+      chargedyn release p1
+      release p1 @0
+      move p1 s3
+      chargedyn release s3
+      release s3 @5
+      ret

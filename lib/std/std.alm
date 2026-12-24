@@ -1,0 +1,349 @@
+# `std`: the parts of the standard library written in Alúma [9.4].
+#
+# The rest of `std` is in the runtime, because it has to reach a file descriptor, parse,
+# or draw a random number (abi §12). Nothing here needs any of that: these are "ordinary
+# library code over `String`", and every result is a new string [9.4].
+#
+# `String` and the runtime-supplied names (`len`, `ord`, `chr`, `new`) are available
+# without an import: `std` is imported by every module automatically and cannot be
+# declared [4.1], and this file *is* that module.
+
+# -- the three of [9] ------------------------------------------------------------
+
+proc concat(a: String, b: String): String
+  var r: String;
+  var i: int;
+begin
+  r := new(array of char, len(a) + len(b));
+  i := 0;
+  while i < len(a) do
+    r[i] := a[i];
+    i := i + 1;
+  end;
+  i := 0;
+  while i < len(b) do
+    r[len(a) + i] := b[i];
+    i := i + 1;
+  end;
+  return r;
+end;
+
+proc stringcmp(a: String, b: String): int
+  var i: int;
+begin
+  i := 0;
+  while (i < len(a)) and (i < len(b)) do
+    if a[i] < b[i] then
+      return _1;
+    elsif b[i] < a[i] then
+      return 1;
+    end;
+    i := i + 1;
+  end;
+  if len(a) < len(b) then
+    return _1;
+  elsif len(b) < len(a) then
+    return 1;
+  end;
+  return 0;
+end;
+
+proc stringEqual(a: String, b: String): bool
+  var i: int;
+begin
+  # The length first, so that two strings of different lengths are rejected without
+  # reading either: [9] defines this as "the same length and characters".
+  if not (len(a) = len(b)) then
+    return false;
+  end;
+  i := 0;
+  while i < len(a) do
+    if not (a[i] = b[i]) then
+      return false;
+    end;
+    i := i + 1;
+  end;
+  return true;
+end;
+
+# -- [9.4] -----------------------------------------------------------------------
+
+proc substring(s: String, start: int, n: int): String
+  var r: String;
+  var take: int;
+  var i: int;
+begin
+  # "`start` outside 0 to `len(s)` raises `IndexRange`" — `len(s)` itself is inside the
+  # range, and gives the empty string. A `nil` `s` raises `NilReference` at `len`.
+  if (start < 0) or (start > len(s)) then
+    raise IndexRange;
+  end;
+  if n < 0 then
+    raise NegativeSize;
+  end;
+  # "at most `n` of them": the tail is shorter than `n` whenever `start + n` passes the
+  # end, and that is not an error.
+  # Written as a subtraction, not `start + take > len(s)`: `start` is inside the range
+  # and `take` can be any non-negative `int`, so the sum overflows and raises for a large
+  # `n` -- which contradicts the line above, since a tail shorter than `n` "is not an
+  # error". `len(s) - start` cannot overflow, `start` being in 0 to `len(s)`.
+  take := n;
+  if take > len(s) - start then
+    take := len(s) - start;
+  end;
+  r := new(array of char, take);
+  i := 0;
+  while i < take do
+    r[i] := s[start + i];
+    i := i + 1;
+  end;
+  return r;
+end;
+
+proc find(s: String, t: String, from: int): int
+  var at: int;
+  var i: int;
+  var same: bool;
+begin
+  if (from < 0) or (from > len(s)) then
+    raise IndexRange;
+  end;
+  # "an empty `t` is found at `from`" — including when `from` is `len(s)`.
+  if len(t) = 0 then
+    return from;
+  end;
+  at := from;
+  while at + len(t) <= len(s) do
+    same := true;
+    i := 0;
+    while (i < len(t)) and same do
+      if not (s[at + i] = t[i]) then
+        same := false;
+      end;
+      i := i + 1;
+    end;
+    if same then
+      return at;
+    end;
+    at := at + 1;
+  end;
+  return _1;
+end;
+
+proc startsWith(s: String, t: String): bool
+  var i: int;
+begin
+  if len(t) > len(s) then
+    return false;
+  end;
+  i := 0;
+  while i < len(t) do
+    if not (s[i] = t[i]) then
+      return false;
+    end;
+    i := i + 1;
+  end;
+  return true;
+end;
+
+proc endsWith(s: String, t: String): bool
+  var i: int;
+  var base: int;
+begin
+  if len(t) > len(s) then
+    return false;
+  end;
+  base := len(s) - len(t);
+  i := 0;
+  while i < len(t) do
+    if not (s[base + i] = t[i]) then
+      return false;
+    end;
+    i := i + 1;
+  end;
+  return true;
+end;
+
+proc join(parts: ref array of String, sep: String): String
+  var total: int;
+  var r: String;
+  var at: int;
+  var i: int;
+  var j: int;
+  # A `tap`, not a `String`: `String` is `ref array of char`, which **owns**, and
+  # owner-to-owner assignment moves and empties its source [7.6] -- so `part := parts[i]`
+  # would take the caller's element out of the array. A tap names it without owning it,
+  # which is what reading an element is.
+  var part: tap array of char;
+begin
+  # Sized in one pass before anything is copied, so the result is allocated once: a
+  # repeated `concat` would allocate and release a string per part, and [8.4] charges
+  # every one of them.
+  total := 0;
+  i := 0;
+  while i < len(parts) do
+    total := total + len(parts[i]);
+    i := i + 1;
+  end;
+  if len(parts) > 0 then
+    total := total + (len(parts) - 1) * len(sep);
+  end;
+
+  r := new(array of char, total);
+  at := 0;
+  i := 0;
+  while i < len(parts) do
+    if i > 0 then
+      j := 0;
+      while j < len(sep) do
+        r[at] := sep[j];
+        at := at + 1;
+        j := j + 1;
+      end;
+    end;
+    part := parts[i];
+    j := 0;
+    while j < len(part) do
+      r[at] := part[j];
+      at := at + 1;
+      j := j + 1;
+    end;
+    i := i + 1;
+  end;
+  return r;
+end;
+
+proc split(s: String, sep: String): ref array of String
+  var pieces: int;
+  var r: ref array of String;
+  var at: int;
+  var hit: int;
+  var which: int;
+begin
+  if len(sep) = 0 then
+    raise FormatError;
+  end;
+  # Counted first, for the same reason `join` sizes first: the array is allocated once.
+  # "always with at least one element", so the count starts at one.
+  pieces := 1;
+  at := 0;
+  while at <= len(s) - len(sep) do
+    if startsWith(substring(s, at, len(sep)), sep) then
+      pieces := pieces + 1;
+      at := at + len(sep);
+    else
+      at := at + 1;
+    end;
+  end;
+
+  r := new(array of String, pieces);
+  which := 0;
+  at := 0;
+  hit := at;
+  while hit <= len(s) - len(sep) do
+    if startsWith(substring(s, hit, len(sep)), sep) then
+      r[which] := substring(s, at, hit - at);
+      which := which + 1;
+      hit := hit + len(sep);
+      at := hit;
+    else
+      hit := hit + 1;
+    end;
+  end;
+  r[which] := substring(s, at, len(s) - at);
+  return r;
+end;
+
+proc repeat(s: String, n: int): String
+  var r: String;
+  var i: int;
+  var j: int;
+  var at: int;
+begin
+  if n < 0 then
+    raise NegativeSize;
+  end;
+  r := new(array of char, len(s) * n);
+  at := 0;
+  i := 0;
+  while i < n do
+    j := 0;
+    while j < len(s) do
+      r[at] := s[j];
+      at := at + 1;
+      j := j + 1;
+    end;
+    i := i + 1;
+  end;
+  return r;
+end;
+
+proc padLeft(s: String, width: int, c: char): String
+  var r: String;
+  var fill: int;
+  var i: int;
+begin
+  # "a copy of `s` if it is already long enough": a *copy*, because every result of
+  # [9.4] is a new string and a caller may release it.
+  fill := width - len(s);
+  if fill < 0 then
+    fill := 0;
+  end;
+  r := new(array of char, len(s) + fill);
+  i := 0;
+  while i < fill do
+    r[i] := c;
+    i := i + 1;
+  end;
+  i := 0;
+  while i < len(s) do
+    r[fill + i] := s[i];
+    i := i + 1;
+  end;
+  return r;
+end;
+
+proc padRight(s: String, width: int, c: char): String
+  var r: String;
+  var fill: int;
+  var i: int;
+begin
+  fill := width - len(s);
+  if fill < 0 then
+    fill := 0;
+  end;
+  r := new(array of char, len(s) + fill);
+  i := 0;
+  while i < len(s) do
+    r[i] := s[i];
+    i := i + 1;
+  end;
+  i := 0;
+  while i < fill do
+    r[len(s) + i] := c;
+    i := i + 1;
+  end;
+  return r;
+end;
+
+proc isSpace(c: char): bool
+begin
+  # "space, tab, line feed and carriage return" [9.4], and nothing else: not every
+  # Unicode space, which the section does not mention and `trim` must not remove.
+  return (ord(c) = 32) or (ord(c) = 9) or (ord(c) = 10) or (ord(c) = 13);
+end;
+
+proc trim(s: String): String
+  var first: int;
+  var last: int;
+begin
+  first := 0;
+  while (first < len(s)) and isSpace(s[first]) do
+    first := first + 1;
+  end;
+  last := len(s);
+  while (last > first) and isSpace(s[last - 1]) do
+    last := last - 1;
+  end;
+  return substring(s, first, last - first);
+end;

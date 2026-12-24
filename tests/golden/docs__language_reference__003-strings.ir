@@ -1,0 +1,259 @@
+program main=Strings
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 named Strings::String 1
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
+module Strings
+  proc Strings::concat params=2 result=6 places=4 defers=0
+    slot 0 : 6 param
+    slot 1 : 6 param
+    slot 2 : 6 owns
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 1 owns
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 3
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 6 owns
+    site 0 "len(a)"
+    site 1 "len(b)"
+    site 2 "len(a) + len(b)"
+    site 3 "new(array of char, len(a) + len(b))"
+    site 4 "r := new(array of char, len(a) + len(b))"
+    site 5 "0"
+    site 6 "r[i]"
+    site 7 "a[i]"
+    site 8 "i + 1"
+    site 9 "r[len(a) + i]"
+    site 10 "len(a) + i"
+    site 11 "b[i]"
+    site 12 "r"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s4 = call std::len(s0) @0
+      s5 = call std::len(s1) @1
+      iadd s6 s4 s5 @2
+      chargedyn copy s6
+      newarray s7 0 s6 @3
+      chargedyn release s2
+      release s2 @3
+      move s2 s7
+      chargedyn release s7
+      release s7 @4
+      charge 1 stmt
+      load s8 k0
+      copy s3 s8
+      br L1
+    L1:
+      charge 1 cond
+      s9 = call std::len(s0) @0
+      lt s10 s3 s9
+      brif s10 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s2 s3 ref @6
+      p1 = elem s0 s3 ref @7
+      copy p0 p1
+      charge 1 stmt
+      load s11 k1
+      iadd s12 s3 s11 @8
+      copy s3 s12
+      br L1
+    L2:
+      charge 1 stmt
+      load s13 k0
+      copy s3 s13
+      br L4
+    L4:
+      charge 1 cond
+      s14 = call std::len(s1) @1
+      lt s15 s3 s14
+      brif s15 L6 L5
+    L6:
+      charge 1 stmt
+      s16 = call std::len(s0) @0
+      iadd s17 s16 s3 @10
+      p2 = elem s2 s17 ref @9
+      p3 = elem s1 s3 ref @11
+      copy p2 p3
+      charge 1 stmt
+      load s18 k1
+      iadd s19 s3 s18 @8
+      copy s3 s19
+      br L4
+    L5:
+      charge 1 stmt
+      chargedyn release s20
+      release s20 @12
+      move s20 s2
+      ret s20
+    L7:
+      ret
+  proc Strings::stringcmp params=2 result=2 places=4 defers=0
+    slot 0 : 6 param
+    slot 1 : 6 param
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 3
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 3
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 3
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 3
+    slot 25 : 2
+    slot 26 : 2
+    slot 27 : 2
+    slot 28 : 2
+    site 0 "0"
+    site 1 "len(a)"
+    site 2 "len(b)"
+    site 3 "a[i]"
+    site 4 "b[i]"
+    site 5 "_1"
+    site 6 "1"
+    site 7 "i + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      copy s2 s3
+      br L1
+    L1:
+      charge 1 cond
+      s5 = call std::len(s0) @1
+      lt s6 s2 s5
+      copy s4 s6
+      brif s4 L3 L4
+    L3:
+      s7 = call std::len(s1) @2
+      lt s8 s2 s7
+      copy s4 s8
+      br L4
+    L4:
+      brif s4 L5 L2
+    L5:
+      charge 1 cond
+      p0 = elem s0 s2 ref @3
+      p1 = elem s1 s2 ref @4
+      lt s9 p0 p1
+      brif s9 L7 L8
+    L7:
+      charge 1 stmt
+      load s11 k2
+      copy s10 s11
+      ret s10
+    L9:
+      br L6
+    L8:
+      charge 1 cond
+      p2 = elem s1 s2 ref @4
+      p3 = elem s0 s2 ref @3
+      lt s12 p2 p3
+      brif s12 L10 L11
+    L10:
+      charge 1 stmt
+      load s14 k1
+      copy s13 s14
+      ret s13
+    L12:
+      br L6
+    L11:
+      br L6
+    L6:
+      charge 1 stmt
+      load s15 k1
+      iadd s16 s2 s15 @7
+      copy s2 s16
+      br L1
+    L2:
+      charge 1 cond
+      s17 = call std::len(s0) @1
+      s18 = call std::len(s1) @2
+      lt s19 s17 s18
+      brif s19 L14 L15
+    L14:
+      charge 1 stmt
+      load s21 k2
+      copy s20 s21
+      ret s20
+    L16:
+      br L13
+    L15:
+      charge 1 cond
+      s22 = call std::len(s1) @2
+      s23 = call std::len(s0) @1
+      lt s24 s22 s23
+      brif s24 L17 L18
+    L17:
+      charge 1 stmt
+      load s26 k1
+      copy s25 s26
+      ret s25
+    L19:
+      br L13
+    L18:
+      br L13
+    L13:
+      charge 1 stmt
+      load s28 k0
+      copy s27 s28
+      ret s27
+    L20:
+      ret

@@ -1,0 +1,4 @@
+# name: try, catch and a bare raise, as status and branch
+# source: documentation/abi.md:6.2
+mode = compile-ok
+main = Handlers.alm

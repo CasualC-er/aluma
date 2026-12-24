@@ -1,0 +1,9 @@
+# name: the int row of 7.3
+# source: documentation/language_reference.md:7.3
+mode = run
+main = Integers.alm
+# Five failures caught, which is also the exit status [9.1].
+exit = 5
+
+[stdout]
+5

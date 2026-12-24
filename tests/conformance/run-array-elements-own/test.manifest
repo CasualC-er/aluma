@@ -1,0 +1,9 @@
+# name: an array whose elements own storage is allocated and released per element
+# source: documentation/abi.md:13
+mode = run
+main = Elements.alm
+options = --memory 4096
+exit = 0
+
+[stdout]
+survived

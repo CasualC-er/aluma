@@ -1,0 +1,183 @@
+program main=SharedData
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 refarray 2
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 1000
+  10 int 3
+  11 text "read-only"
+  12 int 12
+  13 int 255
+module std (elided: see conformance__std.ir)
+module Tables
+  share Squares : 6
+    proc Tables::(initialization of Tables::Squares) params=0 result=6 places=0 defers=0
+      slot 0 : 6 owns
+      slot 1 : 6 owns
+      slot 2 : 2
+      site 0 "squares(1000)"
+      L0:
+        charge 1 entry
+        charge 1 stmt
+        load s2 k9
+        s1 = call Tables::squares(s2) @0
+        chargedyn release s0
+        release s0 @0
+        move s0 s1
+        chargedyn release s1
+        release s1 @0
+        ret s0
+      L1:
+        ret
+  proc Tables::squares params=1 result=6 places=1 defers=0
+    slot 0 : 2 param
+    slot 1 : 6 owns
+    slot 2 : 2
+    slot 3 : 6 owns
+    slot 4 : 2
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 6 owns
+    site 0 "new(array of int, n)"
+    site 1 "a := new(array of int, n)"
+    site 2 "0"
+    site 3 "a[i]"
+    site 4 "i * i"
+    site 5 "i + 1"
+    site 6 "a"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      chargedyn copy s0
+      newarray s3 2 s0 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      load s4 k0
+      copy s2 s4
+      br L1
+    L1:
+      charge 1 cond
+      lt s5 s2 s0
+      brif s5 L3 L2
+    L3:
+      charge 1 stmt
+      p0 = elem s1 s2 ref @3
+      imul s6 s2 s2 @4
+      copy p0 s6
+      charge 1 stmt
+      load s7 k1
+      iadd s8 s2 s7 @5
+      copy s2 s8
+      br L1
+    L2:
+      charge 1 stmt
+      chargedyn release s9
+      release s9 @6
+      move s9 s1
+      ret s9
+    L4:
+      ret
+  proc Tables::square params=1 result=2 places=2 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
+    site 0 "Squares[i]"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = shared Tables 0
+      p1 = elem p0 s0 ref @0
+      copy s1 p1
+      ret s1
+    L1:
+      ret
+module SharedData
+  proc SharedData::start params=0 result=2 places=2 defers=0
+    slot 0 : 2
+    slot 1 : 2
+    slot 2 : 1 owns
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 3
+    region 0
+      catch ::ReadOnly -> L2
+    site 0 "Tables::Squares[3]"
+    site 1 "0"
+    site 2 "\"read-only\""
+    site 3 "writeLine(\"read-only\")"
+    site 4 "Tables::square(12)"
+    L0:
+      charge 1 entry
+      tryenter 0
+      charge 1 stmt
+      p0 = shared Tables 0
+      load s0 k10
+      p1 = elem p0 s0 ref @0
+      load s1 k0
+      copy p1 s1
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      charge 2 copy
+      newtext s2 k11 @2
+      call std::writeLine(s2) @3
+      chargedyn release s2
+      release s2 @3
+      br L1
+    L1:
+      charge 1 stmt
+      load s5 k12
+      s4 = call Tables::square(s5) @4
+      copy s3 s4
+      load s6 k0
+      le s7 s6 s3
+      brif s7 L3 L4
+    L3:
+      load s8 k13
+      le s9 s3 s8
+      brif s9 L5 L4
+    L4:
+      raise ::Overflow @4
+    L5:
+      ret s3
+    L6:
+      ret

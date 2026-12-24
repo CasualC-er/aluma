@@ -651,7 +651,7 @@ mod tests {
         std::fs::write(dir.join("Main.alm"), source).expect("writable");
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = crate::load::load(&dir.join("Main.alm"), &[], &mut sources, &mut diags);
+        let loaded = crate::load::load(&dir.join("Main.alm"), &[], None, &mut sources, &mut diags);
         assert!(
             !diags.has_errors(),
             "the test source must parse: {:?}",
@@ -858,7 +858,7 @@ mod tests {
         std::fs::write(dir.join("Limits.alm"), "const Max is 50;\n").expect("writable");
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = crate::load::load(&dir.join("Main.alm"), &[], &mut sources, &mut diags);
+        let loaded = crate::load::load(&dir.join("Main.alm"), &[], None, &mut sources, &mut diags);
         assert!(!diags.has_errors());
         let consts = evaluate(&loaded, &mut diags);
         let _ = std::fs::remove_dir_all(&dir);

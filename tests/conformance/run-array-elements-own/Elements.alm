@@ -1,0 +1,52 @@
+# A `ref array of T` whose *elements* own storage is kind 2 of abi §13: one descriptor
+# row describes the element and the release walk applies it to every one of them.
+#
+# Whether a descriptor describes an array is a property of the type `new` names, not of
+# what that type points at -- and deciding it second made `ref array of R` and `ref R`
+# indistinguishable, since both arrive as a `ref`. An array of records then got a
+# single-object descriptor: `alm_new` sized one record instead of n, and the release walk
+# read element 0 as if it were the whole object. For an element that owns a reference
+# that is a misaligned dereference; for `ref array of fixed` it is a leak per element.
+
+type Node is record value: int; end;
+type Holder is record head: ref Node; end;
+
+proc records()
+  var a: ref array of Holder;
+  var i: int;
+begin
+  a := new(array of Holder, 4);
+  i := 0;
+  while i < 4 do
+    a[i].head := new(Node);
+    a[i].head.value := i;
+    i := i + 1;
+  end;
+end;
+
+proc decimals()
+  var a: ref array of fixed(20, 2);
+  var i: int;
+begin
+  a := new(array of fixed(20, 2), 4);
+  i := 0;
+  while i < 4 do
+    a[i] := 1v25;
+    i := i + 1;
+  end;
+end;
+
+proc start(): int
+  var i: int;
+begin
+  # Enough rounds that a leak of one element per call passes `--memory` well before the
+  # end, and enough elements that a one-object allocation is overrun on the first write.
+  i := 0;
+  while i < 300 do
+    records();
+    decimals();
+    i := i + 1;
+  end;
+  writeLine("survived");
+  return 0;
+end;

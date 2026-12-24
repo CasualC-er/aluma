@@ -1,0 +1,14 @@
+# name: an allocation past the memory limit raises OutOfMemory
+# source: documentation/language_reference.md:8.5
+mode = run
+main = Chain.alm
+# A node is three units — one of header, two of fields — and the frame takes the rest of
+# the nine, so the second one does not fit.
+options = --memory 9
+exit = 1
+
+[stdout] exact
+
+[stderr]
+uncaught OutOfMemory in Chain::start (task 1)
+  evaluating: new(Node)

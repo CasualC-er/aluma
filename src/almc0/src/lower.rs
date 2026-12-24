@@ -62,6 +62,14 @@ pub fn lower(
         record_names: record_names(types),
         shares: share_names(loaded),
         declared_exceptions: declared_exceptions(loaded),
+        main: loaded.modules[loaded.main].name.clone(),
+        generic_modules: loaded
+            .modules
+            .iter()
+            .filter(|m| m.program.as_ref().is_some_and(|p| !p.generics.is_empty()))
+            .map(|m| m.name.clone())
+            .collect(),
+        instance: None,
         at: first_span(loaded),
         failed: false,
     };
@@ -73,6 +81,10 @@ pub fn lower(
     let mut modules = Vec::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
+        // A generic module is emitted once per instance, below, and never as itself.
+        if !program.generics.is_empty() {
+            continue;
+        }
         let mut procedures = Vec::new();
         let mut exceptions = Vec::new();
         let mut shares = Vec::new();
@@ -80,13 +92,13 @@ pub fn lower(
             l.at = decl.span;
             match &decl.kind {
                 DeclKind::Proc { .. } => {
-                    if let Some(p) = l.procedure(&m.name, decl) {
+                    if let Some(p) = l.procedure(&m.name, &m.name, decl) {
                         procedures.push(p);
                     }
                 }
                 DeclKind::Exception { name, .. } => exceptions.push(name.text.clone()),
                 DeclKind::Share { name, ty, value } => {
-                    if let Some(share) = l.share(&m.name, name, ty, value) {
+                    if let Some(share) = l.share(&m.name, &m.name, name, ty, value) {
                         shares.push(share);
                     }
                 }
@@ -100,6 +112,48 @@ pub fn lower(
             exceptions,
         });
     }
+
+    // One copy of each generic module per instance [4.4]. The source module is the same
+    // every time; what changes is the name it is emitted under and the arguments put into
+    // every type it mentions.
+    for n in 0..types.instances.len() {
+        let Some(entry) = types.instances.get(n).cloned() else {
+            continue;
+        };
+        let Some(m) = loaded.modules.iter().find(|m| m.name == entry.generic) else {
+            continue;
+        };
+        let Some(program) = &m.program else { continue };
+        l.instance = Some(n);
+        let emitted = types.instances.module_name(n);
+        let mut procedures = Vec::new();
+        let mut exceptions = Vec::new();
+        let mut shares = Vec::new();
+        for decl in &program.decls {
+            l.at = decl.span;
+            match &decl.kind {
+                DeclKind::Proc { .. } => {
+                    if let Some(p) = l.procedure(&m.name, &emitted, decl) {
+                        procedures.push(p);
+                    }
+                }
+                DeclKind::Exception { name, .. } => exceptions.push(name.text.clone()),
+                DeclKind::Share { name, ty, value } => {
+                    if let Some(share) = l.share(&m.name, &emitted, name, ty, value) {
+                        shares.push(share);
+                    }
+                }
+                _ => {}
+            }
+        }
+        modules.push(ir::Module {
+            name: emitted,
+            shares,
+            procedures,
+            exceptions,
+        });
+    }
+    l.instance = None;
 
     if l.failed {
         // The invariant this enforces: lowering never refuses in silence. Thirteen sites
@@ -215,6 +269,18 @@ struct Lowering<'a, 'd> {
     shares: BTreeMap<String, Vec<String>>,
     /// `(module, name)` of every exception the program declares [4.1].
     declared_exceptions: std::collections::BTreeSet<(String, String)>,
+    /// The main module's name, so that `start`'s `return` can be told from any other
+    /// [9.1]. Only the main module may declare `start`, which the loader checks.
+    main: String,
+    /// The generic modules of the program [4.4]. They are not emitted: "the types,
+    /// exceptions, shared values and procedures of an instance exist once per instance",
+    /// so what is emitted is one copy per instance, and the module itself would be a copy
+    /// with its parameters still in it.
+    generic_modules: std::collections::BTreeSet<String>,
+    /// The instance being emitted, if one is [4.4]. Every type read out of the checker's
+    /// facts is substituted through it: the module was checked once, with its parameters
+    /// opaque, so its facts name the parameters and not the arguments.
+    instance: Option<usize>,
     /// The declaration being lowered, for the two refusals that have no span of their
     /// own: a type is interned by id, and an id carries no position.
     at: Span,
@@ -270,7 +336,9 @@ impl Lowering<'_, '_> {
         // table's order is a function of the program text (ADR-008).
         for i in 0..self.types.len() {
             let id = TypeId(i as u32);
-            if matches!(self.types.kind(id), TypeKind::Record { .. }) {
+            if let TypeKind::Record { module, .. } = self.types.kind(id)
+                && !self.generic_modules.contains(module)
+            {
                 let (module, name) = self.record_name(id);
                 let ir_id = self.ir_types.declare_record(&module, &name);
                 self.translated.insert(id, ir_id);
@@ -279,9 +347,12 @@ impl Lowering<'_, '_> {
         // And now their fields, which may refer back to any of them.
         for i in 0..self.types.len() {
             let id = TypeId(i as u32);
-            let TypeKind::Record { fields, .. } = self.types.kind(id) else {
+            let TypeKind::Record { fields, module } = self.types.kind(id) else {
                 continue;
             };
+            if self.generic_modules.contains(module) {
+                continue;
+            }
             let fields = fields.clone();
             let mut out = Vec::with_capacity(fields.len());
             let mut offset = 1; // Past the header word [8.4].
@@ -309,6 +380,33 @@ impl Lowering<'_, '_> {
         .resolve(ty)
     }
 
+    /// The IR type of a written `proc(...)` parameter [7.2].
+    ///
+    /// Not an `almc0` type: a procedure is not a type of the language -- it cannot be
+    /// declared, named or written anywhere but a parameter list -- so the type graph has
+    /// no entry for one and this interns the IR's directly. An unresolvable parameter
+    /// type stays `None`, as it does in the signature table: it has been reported, and
+    /// `None` matches anything rather than producing a second error at every call.
+    fn procedure_type(&mut self, module: &str, ty: &ParamType) -> Option<ir::TypeId> {
+        let ParamType::Proc { params, result, .. } = ty else {
+            return None;
+        };
+        let params: Vec<Option<ir::TypeId>> = params
+            .iter()
+            .map(|t| self.written(module, t).map(|id| self.ty(id)))
+            .collect();
+        let has_result = result.is_some();
+        let result = result
+            .as_ref()
+            .and_then(|t| self.written(module, t))
+            .map(|id| self.ty(id));
+        Some(self.ir_types.intern(ir::IrType::Procedure {
+            params,
+            result,
+            has_result,
+        }))
+    }
+
     fn record_name(&self, id: TypeId) -> (String, String) {
         self.record_names.get(&id).cloned().unwrap_or_else(|| {
             // A record with no `Named` above it cannot be written in Alúma: [3.3] has
@@ -324,6 +422,13 @@ impl Lowering<'_, '_> {
 
     /// Translate an `almc0` type to an IR type.
     fn ty(&mut self, id: TypeId) -> ir::TypeId {
+        // The generic module was checked once [4.4], so its facts name its parameters.
+        // This is where the instance's arguments go in, and it is the only place: every
+        // type the IR holds comes through here.
+        let id = match self.instance {
+            Some(n) => self.types.substituted(n, id).unwrap_or(id),
+            None => id,
+        };
         if let Some(got) = self.translated.get(&id) {
             return *got;
         }
@@ -462,7 +567,14 @@ impl Lowering<'_, '_> {
 /// The frame being built, and the block being filled.
 struct Body<'a, 'b, 'd> {
     low: &'a mut Lowering<'b, 'd>,
+    /// The name the module is emitted under, which an instance's is not its file's
+    /// [4.4]. Every name that reaches the IR, and every lookup in a table keyed by the
+    /// emitted program -- the signature table -- takes this one.
     module: String,
+    /// The module the source is in. Every lookup against the *source* -- a written type,
+    /// a declared exception, an instance alias -- takes this one, because a generic
+    /// module is checked once and its names are its own.
+    source: String,
     name: String,
     slots: Vec<ir::Slot>,
     params: u32,
@@ -507,7 +619,7 @@ struct Body<'a, 'b, 'd> {
 }
 
 impl Lowering<'_, '_> {
-    fn procedure(&mut self, module: &str, decl: &Decl) -> Option<ir::Procedure> {
+    fn procedure(&mut self, source: &str, module: &str, decl: &Decl) -> Option<ir::Procedure> {
         let DeclKind::Proc {
             name, params, body, ..
         } = &decl.kind
@@ -519,12 +631,23 @@ impl Lowering<'_, '_> {
         let mut named = BTreeMap::new();
         for p in params {
             let ParamType::Value(t) = &p.ty else {
-                // A procedure parameter is second-class [7.2]: it is a code address, not
-                // a place, so it is not a frame slot and `callp` reaches it another way.
-                self.not_yet(p.name.span, "a procedure parameter");
-                return None;
+                // A procedure parameter is second-class [7.2]: a code address, which this
+                // slot holds so that the `callp` consuming it has a place to name. It owns
+                // nothing and borrows nothing -- there is no object -- so the frame's
+                // release walk passes over it (abi §4, kind 0).
+                let ty = self.procedure_type(source, &p.ty)?;
+                named.insert(p.name.text.clone(), slots.len() as u32);
+                slots.push(ir::Slot {
+                    ty,
+                    owns: false,
+                    borrows: false,
+                    parameter: true,
+                });
+                continue;
             };
-            let Some(id) = self.written(module, t) else {
+            // The *source* module: a parameter's type is written in the generic module's
+            // own names, and `T` is a name only there [4.4].
+            let Some(id) = self.written(source, t) else {
                 self.gave_up(
                     p.name.span,
                     "the type of this parameter is not in the type graph",
@@ -538,13 +661,13 @@ impl Lowering<'_, '_> {
                 // A parameter borrows: the caller releases it [7.2]. The flag is set
                 // only where there is an owning reference to borrow.
                 owns: false,
-                borrows: self.ir_types.owns_references(ty),
+                borrows: self.ir_types.owns_storage(ty),
                 parameter: true,
             });
         }
         let params = slots.len() as u32;
         for v in &body.vars {
-            let Some(id) = self.written(module, &v.ty) else {
+            let Some(id) = self.written(source, &v.ty) else {
                 self.gave_up(
                     v.name.span,
                     "the type of this variable is not in the type graph",
@@ -555,7 +678,7 @@ impl Lowering<'_, '_> {
             named.insert(v.name.text.clone(), slots.len() as u32);
             slots.push(ir::Slot {
                 ty,
-                owns: self.ir_types.owns_references(ty),
+                owns: self.ir_types.owns_storage(ty),
                 borrows: false,
                 parameter: false,
             });
@@ -571,6 +694,7 @@ impl Lowering<'_, '_> {
         let mut b = Body {
             low: self,
             module: module.to_owned(),
+            source: source.to_owned(),
             name: name.text.clone(),
             slots,
             params,
@@ -643,12 +767,13 @@ impl Lowering<'_, '_> {
     /// budget, the memory limit and the shared-region limit all apply to it separately.
     fn share(
         &mut self,
+        source: &str,
         module: &str,
         name: &crate::ast::Ident,
         ty: &crate::ast::Type,
         value: &Expr,
     ) -> Option<ir::Share> {
-        let Some(id) = self.written(module, ty) else {
+        let Some(id) = self.written(source, ty) else {
             self.gave_up(
                 name.span,
                 "the type of this `share` is not in the type graph",
@@ -659,6 +784,7 @@ impl Lowering<'_, '_> {
         let mut b = Body {
             low: self,
             module: module.to_owned(),
+            source: source.to_owned(),
             // Not a procedure name a call could reach: [4.2] makes a share a value, not
             // a procedure, and the report prints this form rather than a qualified name.
             name: format!("(initialization of {module}::{})", name.text),
@@ -789,14 +915,14 @@ impl Body<'_, '_, '_> {
         self.slots.push(ir::Slot {
             ty,
             owns: false,
-            borrows: self.low.ir_types.owns_references(ty),
+            borrows: self.low.ir_types.owns_storage(ty),
             parameter: false,
         });
         ir::Place::Slot(i)
     }
 
     fn temp(&mut self, ty: ir::TypeId) -> ir::Place {
-        let owns = self.low.ir_types.owns_references(ty);
+        let owns = self.low.ir_types.owns_storage(ty);
         let i = self.slots.len() as u32;
         self.slots.push(ir::Slot {
             ty,
@@ -1014,8 +1140,28 @@ impl Body<'_, '_, '_> {
             from
         };
         let site = self.site(at);
-        let owns = self.low.ir_types.owns_references(ty);
+        let owns = self.low.ir_types.owns_storage(ty);
         if owns {
+            // A-013: a source that lies *inside* an object is emptied before the target is
+            // released, because the target's release may reach it. `s.top := s.top.link`
+            // is the case, and it is the commonest way to walk a chain there is: releasing
+            // `s.top` first frees the cell the source is a field of, and the rest of the
+            // list with it, and the move then reads freed storage.
+            //
+            // Which sources can lie inside the object: a computed place is the end of a
+            // `field`/`elem` chain, so it can. A frame slot cannot -- no heap object owns
+            // a frame -- which is why `s.top := c` needs none of this and keeps the shape
+            // the snapshots have.
+            let from = if matches!(from, ir::Place::Computed(_)) {
+                let held = self.temp(ty);
+                self.push(ir::Instr::Move {
+                    dst: held,
+                    src: from,
+                });
+                held
+            } else {
+                from
+            };
             // "If the target is not `nil`, the object it held is released first, before
             // the move" [7.6]. Unconditionally emitted: whether it is `nil` is a run-time
             // question, and `release` on `nil` is a no-op.
@@ -1066,6 +1212,7 @@ impl Body<'_, '_, '_> {
                 };
                 self.store(out, p, want, e.span);
                 self.release_temps(mark, e.span);
+                self.exit_status_range(out, ty, e.span);
                 Some(out)
             }
         };
@@ -1077,6 +1224,87 @@ impl Body<'_, '_, '_> {
         // call a `nil` it was recorded with a live object for.
         let after = self.fresh_label();
         self.end_block(ir::Instr::Ret { value }, after);
+    }
+
+    /// `start(): int` returns the program's exit status, which [9.1] requires to be 0
+    /// to 255, "otherwise the `return` raises `Overflow`".
+    ///
+    /// Emitted here and not in `almbe`'s `alm_start` wrapper (abi §10) because [9.1]
+    /// says *the `return`* raises: the report has to name that expression [7.5], and a
+    /// check after the call would both name the wrong one and have no frame of its own
+    /// to be reported from.
+    ///
+    /// Two comparisons and two branches, with no charge: [8.4] prices the condition of
+    /// an `if` or a `while`, and this is neither — it is a check on an operation, like
+    /// the overflow test on `+`, which the step table does not price separately.
+    fn exit_status_range(&mut self, out: ir::Place, ty: ir::TypeId, at: Span) {
+        if self.name != "start" || self.module != self.low.main {
+            return;
+        }
+        if self.low.ir_types.get(self.low.ir_types.underlying(ty)) != &ir::IrType::Int {
+            return;
+        }
+        let site = self.site(at);
+        let bool_ = self.low.ir_types.intern(ir::IrType::Bool);
+        let zero = self.low.constants.intern(ir::Constant::Int(0));
+        let max = self.low.constants.intern(ir::Constant::Int(255));
+
+        let low_ok = self.fresh_label();
+        let bad = self.fresh_label();
+        let ok = self.fresh_label();
+
+        let floor = self.temp(ty);
+        let in_range = self.temp(bool_);
+        self.push(ir::Instr::Load {
+            dst: floor,
+            constant: zero,
+        });
+        self.push(ir::Instr::Compare {
+            op: ir::CmpOp::Le,
+            dst: in_range,
+            left: floor,
+            right: out,
+        });
+        self.end_block(
+            ir::Instr::BrIf {
+                cond: in_range,
+                then_to: low_ok,
+                else_to: bad,
+            },
+            low_ok,
+        );
+
+        let ceiling = self.temp(ty);
+        let under = self.temp(bool_);
+        self.push(ir::Instr::Load {
+            dst: ceiling,
+            constant: max,
+        });
+        self.push(ir::Instr::Compare {
+            op: ir::CmpOp::Le,
+            dst: under,
+            left: out,
+            right: ceiling,
+        });
+        self.end_block(
+            ir::Instr::BrIf {
+                cond: under,
+                then_to: ok,
+                else_to: bad,
+            },
+            bad,
+        );
+
+        // `raise` ends its block: control cannot continue past it, it goes to a handler
+        // or out of the frame (ir §3.6), so there is no branch to the normal path here.
+        self.end_block(
+            ir::Instr::Raise {
+                module: String::new(),
+                name: alm_core::Predefined::Overflow.name().to_owned(),
+                site,
+            },
+            ok,
+        );
     }
 
     fn if_stmt(&mut self, arms: &[(Expr, Vec<Stmt>)], otherwise: Option<&[Stmt]>) {
@@ -1479,6 +1707,21 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// The `ref` form of a `tap` type: `tap T` to `ref T`, `tap array of T` to
+    /// `ref array of T`. `None` when it is not a tap at all.
+    ///
+    /// The two forms reach the same thing and differ only in whether the reference owns
+    /// and what a dereference costs [7.6], [8.4], which is why one converts to the other
+    /// at a call and nowhere else.
+    fn reference_form(&mut self, ty: ir::TypeId) -> Option<ir::TypeId> {
+        let made = match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
+            ir::IrType::Tap(t) => ir::IrType::Ref(*t),
+            ir::IrType::TapArray(t) => ir::IrType::RefArray(*t),
+            _ => return None,
+        };
+        Some(self.low.ir_types.intern(made))
+    }
+
     /// What a reference reaches, or the type itself when it is not one.
     fn referent(&self, ty: ir::TypeId) -> ir::TypeId {
         match self.low.ir_types.get(self.low.ir_types.underlying(ty)) {
@@ -1676,7 +1919,21 @@ impl Body<'_, '_, '_> {
                 Some(p)
             }
             ExprKind::Call { call, selectors } if selectors.is_empty() => {
-                let ty = self.low.expr_ty(e, want)?;
+                // A numeric built-in first: [9] has the compiler check these, and the
+                // result's *scale* is often not the destination's — `divide(a, b, 3)`
+                // into a scale-2 variable rounds at the assignment — so the temporary it
+                // goes into has to be typed here rather than from `want`.
+                if let Some(result) = self.builtin(call, want) {
+                    return result;
+                }
+                // `expr_ty` answers `None` for a callee with no signature — a library
+                // name, or a built-in — and says nothing about it, so `?` alone refused
+                // the program in silence. `result_type` makes the report, and is also
+                // what the selector arm below already uses.
+                let ty = match self.low.expr_ty(e, want) {
+                    Some(ty) => ty,
+                    None => self.result_type(call)?,
+                };
                 let out = self.temp(ty);
                 self.call(call, Some(out))?;
                 Some(out)
@@ -1685,7 +1942,12 @@ impl Body<'_, '_, '_> {
                 // With selectors, `want` describes the *selected* value, so the result
                 // temporary has to come from the callee's declared result type instead —
                 // the one place lowering reads a signature for a type rather than for an
-                // arity.
+                // arity. A built-in has no signature either, and gives its own place.
+                if let Some(result) = self.builtin(call, None) {
+                    let out = result?;
+                    let ty = self.type_of_place(out)?;
+                    return self.walk_selectors(out, ty, selectors, e.span);
+                }
                 let result = self.result_type(call)?;
                 let out = self.temp(result);
                 self.call(call, Some(out))?;
@@ -1891,6 +2153,8 @@ impl Body<'_, '_, '_> {
             left: l,
             right: r,
             scale,
+            // The `/` operator never names a mode; only `divide(a, b, k, mode)` does.
+            mode: None,
             rounded: self.rounded,
             site,
         });
@@ -1900,11 +2164,7 @@ impl Body<'_, '_, '_> {
     /// Lower a call, with `dst` the place its result goes into.
     /// The declared result type of a call's callee.
     fn result_type(&mut self, call: &Call) -> Option<ir::TypeId> {
-        let module = call
-            .callee
-            .module
-            .as_ref()
-            .map_or_else(|| self.module.clone(), |m| m.text.clone());
+        let module = self.home_of(call);
         let result = self
             .low
             .facts
@@ -1923,9 +2183,501 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    // -- [9.5] The polymorphic numeric built-ins ---------------------------
+
+    /// The compiler-checked numeric names of [9.5] and [9.2], if this call is one.
+    ///
+    /// [9] makes them "polymorphic built-ins checked by the compiler", which is also why
+    /// lowering owns them: `divide(a, b, k)` has a result scale that is in neither of its
+    /// operands, `min` on `fixed` gives "the larger scale of its operands", and `scaleOf`
+    /// is "a constant `int`". None of those is a shape a signature can state, so none of
+    /// them can be lowered as an ordinary call to a declared procedure.
+    ///
+    /// `None` means "not one of these"; `Some(None)` means it is and the program was
+    /// refused, with the refusal already reported.
+    fn builtin(&mut self, call: &Call, want: Option<ir::TypeId>) -> Option<Option<ir::Place>> {
+        if self.home_of(call) != alm_core::library::MODULE {
+            return None;
+        }
+        let name = call.callee.name.text.as_str();
+        const NUMERIC: [&str; 15] = [
+            "abs",
+            "min",
+            "max",
+            "sign",
+            "power",
+            "floor",
+            "ceiling",
+            "truncate",
+            "units",
+            "fromUnits",
+            "divide",
+            "rescale",
+            "scaleOf",
+            "fixedStr",
+            "strFixed",
+        ];
+        if !NUMERIC.contains(&name) {
+            return None;
+        }
+        Some(self.numeric(call, name, want))
+    }
+
+    fn numeric(&mut self, call: &Call, name: &str, want: Option<ir::TypeId>) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        match name {
+            // "the scale of the `fixed` expression `x`, as a constant `int`" [9.5]. A
+            // constant expression, so the argument is **not** evaluated: it is read for
+            // its type and nothing else (amendment A-004).
+            "scaleOf" => {
+                let ty = self.low.expr_ty(&call.args[0], None)?;
+                let scale = self.scale_of(ty)?;
+                let k = self
+                    .low
+                    .constants
+                    .intern(ir::Constant::Int(i64::from(scale)));
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                self.constant(k, Some(int))
+            }
+            // "the quotient of `a` and `b` as a `fixed` of scale `k`, rounded once"
+            // [9.5]. The one built-in that is already an instruction: `ddiv` carries the
+            // scale for exactly this reason.
+            "divide" => {
+                let k = self.folded(&call.args[2])?;
+                let mode = self.mode_arg(call, 3)?;
+                let l = self.fixed_arg(&call.args[0])?;
+                let r = self.fixed_arg(&call.args[1])?;
+                let scale = self.step_scale(k, mode);
+                let ty = self.fixed_result(want, scale)?;
+                let out = self.temp(ty);
+                self.charge_fixed_op(steps::Event::FixedMulDiv, l, r);
+                self.push(ir::Instr::DecDiv {
+                    dst: out,
+                    left: l,
+                    right: r,
+                    scale,
+                    mode,
+                    rounded: self.rounded,
+                    site,
+                });
+                Some(out)
+            }
+            // "`x` as a `fixed` of scale `k`" [9.5], which is what the one rounding
+            // instruction does.
+            "rescale" => {
+                let k = self.folded(&call.args[1])?;
+                let mode = self.mode_arg(call, 2)?;
+                let src = self.fixed_arg(&call.args[0])?;
+                let scale = self.step_scale(k, mode);
+                let ty = self.fixed_result(want, scale)?;
+                let out = self.temp(ty);
+                self.push(ir::Instr::Rescale {
+                    dst: out,
+                    src,
+                    scale,
+                    mode,
+                    rounded: self.rounded,
+                    site,
+                });
+                Some(out)
+            }
+            // "the exact `fixed` of scale `k` (a constant) whose value is `n` divided by
+            // 10 to the power `k`" [9.5]: the coefficient is `n` and the scale is `k`,
+            // so nothing is computed and nothing can be lost.
+            "fromUnits" => {
+                let k = self.folded(&call.args[1])?;
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                let n = self.value(&call.args[0], Some(int))?;
+                let scale = self.int_const(k)?;
+                let ty = self.fixed_result(want, k)?;
+                self.emitted("fixed$fromUnits", &[n, scale], ty, site)
+            }
+            // "`b` to the power `e`" [9.5].
+            "power" => self.power(call, site),
+            // "on `int` or `fixed`. For `fixed` the result has the larger scale of its
+            // operands. `abs` of the smallest `int` raises `Overflow`" [9.5].
+            "abs" => {
+                let arg = &call.args[0];
+                if self.is_int_expr(arg) {
+                    let int = self.low.ir_types.intern(ir::IrType::Int);
+                    let x = self.value(arg, Some(int))?;
+                    return self.emitted("int$abs", &[x], int, site);
+                }
+                let x = self.fixed_arg(arg)?;
+                let scale = self.place_scale(x)?;
+                let ty = self.fixed_result(want, scale)?;
+                self.emitted("fixed$abs", &[x], ty, site)
+            }
+            "min" | "max" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) && self.is_int_expr(&call.args[1]) {
+                    let a = self.value(&call.args[0], Some(int))?;
+                    let b = self.value(&call.args[1], Some(int))?;
+                    let helper = if name == "min" { "int$min" } else { "int$max" };
+                    return self.emitted(helper, &[a, b], int, site);
+                }
+                let a = self.fixed_arg(&call.args[0])?;
+                let b = self.fixed_arg(&call.args[1])?;
+                // "the larger scale of its operands": the chosen value is rescaled to it,
+                // which is exact in that direction and so loses nothing.
+                let scale = self.place_scale(a)?.max(self.place_scale(b)?);
+                let k = self.int_const(scale)?;
+                let ty = self.fixed_result(want, scale)?;
+                let helper = if name == "min" {
+                    "fixed$min"
+                } else {
+                    "fixed$max"
+                };
+                self.emitted(helper, &[a, b, k], ty, site)
+            }
+            // "-1, 0 or 1, by the sign of the `int` or `fixed` `x`" [9.5].
+            "sign" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) {
+                    let x = self.value(&call.args[0], Some(int))?;
+                    return self.emitted("int$sign", &[x], int, site);
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                self.emitted("fixed$sign", &[x], int, site)
+            }
+            // "the `int` count of the smallest units of the `fixed` `x`" [9.5].
+            "units" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) {
+                    // An `int` is scale 0, so its smallest unit is itself.
+                    return self.value(&call.args[0], Some(int));
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                self.emitted("fixed$units", &[x], int, site)
+            }
+            // "the `int` nearest to `x` rounding toward minus infinity, toward plus
+            // infinity, or toward zero" [9.5]. One procedure and a direction: they differ
+            // in nothing else, and three symbols would be three places to get it wrong.
+            "floor" | "ceiling" | "truncate" => {
+                let int = self.low.ir_types.intern(ir::IrType::Int);
+                if self.is_int_expr(&call.args[0]) {
+                    // Every one of the three is the identity on an `int`: it is already
+                    // the nearest `int` to itself, whichever way the rounding goes.
+                    return self.value(&call.args[0], Some(int));
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                let mode = match name {
+                    "floor" => ir::RoundMode::Floor,
+                    "ceiling" => ir::RoundMode::Ceiling,
+                    _ => ir::RoundMode::Down,
+                };
+                let m = self.int_const(u32::from(ir::RoundMode::tag(Some(mode))))?;
+                self.emitted("fixed$whole", &[x, m], int, site)
+            }
+            // "the decimal text of a `fixed` value with all its scale digits" [9.2].
+            "fixedStr" => {
+                let text = self.string_type()?;
+                if self.is_int_expr(&call.args[0]) {
+                    // A scale-0 value has no fractional digits to write, which is what
+                    // `intStr` already produces [9.2].
+                    let int = self.low.ir_types.intern(ir::IrType::Int);
+                    let x = self.value(&call.args[0], Some(int))?;
+                    return self.library_call("intStr", &[x], text, site);
+                }
+                let x = self.fixed_arg(&call.args[0])?;
+                self.emitted("fixed$str", &[x], text, site)
+            }
+            // "the number written in `s` as an exact `fixed` of scale `k`" [9.2], and
+            // one of [7.4]'s rounding steps.
+            "strFixed" => {
+                let k = self.folded(&call.args[1])?;
+                let text = self.string_type()?;
+                let s = self.value(&call.args[0], Some(text))?;
+                let scale = self.step_scale(k, None);
+                let target = self.int_const(scale)?;
+                let flag = self.int_const(u32::from(self.rounded))?;
+                let ty = self.fixed_result(want, scale)?;
+                self.emitted("fixed$parse", &[s, target, flag], ty, site)
+            }
+            other => {
+                self.low.not_yet(call.span, &format!("a call to `{other}`"));
+                None
+            }
+        }
+    }
+
+    /// `power(b, e)` [9.5].
+    ///
+    /// Two different operations under one name. On an `int` the exponent is any `int`,
+    /// so the work is a loop the runtime owns; [8.4] prices `int` arithmetic as free and
+    /// has no row for it, so the call is all there is to charge. On a `fixed` the
+    /// exponent "must be a constant expression" and "the result is exact, its scale is
+    /// the scale of `b` times `e`" — so it unrolls into `e - 1` multiplications, each one
+    /// charged by [8.4]'s limb-count row. A runtime loop would do that arithmetic
+    /// uncharged, and `power(b, 1000)` would cost one step.
+    fn power(&mut self, call: &Call, site: ir::Site) -> Option<ir::Place> {
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        if self.is_int_expr(&call.args[0]) {
+            let b = self.value(&call.args[0], Some(int))?;
+            let e = self.value(&call.args[1], Some(int))?;
+            return self.emitted("int$power", &[b, e], int, site);
+        }
+        let e = self.folded(&call.args[1])?;
+        let b = self.fixed_arg(&call.args[0])?;
+        if e == 0 {
+            // "`power(b, 0)` is the `int` 1" [9.5] — an `int`, not a `fixed`, whatever
+            // the base's scale is. The base is still evaluated: it is an argument of a
+            // call, and evaluating it may raise.
+            let one = self.low.constants.intern(ir::Constant::Int(1));
+            return self.constant(one, Some(int));
+        }
+        let unit = self.place_scale(b)?;
+        let base_ty = self.type_of_place(b)?;
+        let mut acc = b;
+        for n in 2..=e {
+            let ty = self.rescaled(base_ty, Some(unit * n));
+            let out = self.temp(ty);
+            self.charge_fixed_op(steps::Event::FixedMulDiv, acc, b);
+            self.push(ir::Instr::Dec {
+                op: ir::DecOp::Mul,
+                dst: out,
+                left: acc,
+                right: b,
+                site,
+            });
+            acc = out;
+        }
+        // The result carries its own scale — `unit * e`, which the checker has already
+        // held to this compiler's digit limit — and the assignment rescales from it.
+        Some(acc)
+    }
+
+    /// An argument that must be a `fixed` by the time the runtime sees it.
+    ///
+    /// "An `int` acts as a `fixed` of scale 0 when mixed with fixed values" [7.4], and a
+    /// decimal in the heap is a decimal (abi §11.1): an `int` operand has to become one.
+    /// `fromUnits(n, 0)` is exactly that value — the coefficient `n` at scale 0 — so the
+    /// conversion is the same procedure and not a second one.
+    fn fixed_arg(&mut self, e: &Expr) -> Option<ir::Place> {
+        if self.is_int_expr(e) {
+            let int = self.low.ir_types.intern(ir::IrType::Int);
+            let n = self.value(e, Some(int))?;
+            let ty = self.low.ir_types.intern(ir::IrType::Fixed {
+                precision: 1,
+                scale: 0,
+            });
+            let site = self.site(e.span);
+            let zero = self.int_const(0)?;
+            // The conversion itself is free: [8.4] has no row for it, because it is not
+            // an operation the program wrote.
+            return self.emitted("fixed$fromUnits", &[n, zero], ty, site);
+        }
+        let want = self.low.expr_ty(e, None);
+        self.value(e, want)
+    }
+
+    /// Is this argument an `int` rather than a `fixed`?
+    ///
+    /// Read from the checker's record, because [7.4] makes the two mix: `min(1, 2v5)`
+    /// has one of each, and only the recorded type of each argument says which.
+    fn is_int_expr(&mut self, e: &Expr) -> bool {
+        self.low
+            .expr_ty(e, None)
+            .is_some_and(|t| self.low.ir_types.is_int_like(t))
+    }
+
+    /// The scale a rounding step rounds to, under [7.4]'s single rounding.
+    ///
+    /// A step with a named mode is not a rounding step at all — "a call with a mode
+    /// rounds as the mode says, never raises `LostPrecision`, and is not affected by
+    /// `rounded`" — so single rounding does not reach it and its scale is its own.
+    fn step_scale(&self, own: u32, mode: Option<ir::RoundMode>) -> u32 {
+        match self.single_scale {
+            Some(destination) if mode.is_none() => own.min(destination),
+            _ => own,
+        }
+    }
+
+    /// The type of a `fixed` result of a given scale.
+    ///
+    /// The destination's precision where there is one, since [7.4] gives an intermediate
+    /// no declared precision of its own and the destination is the only bound in sight.
+    fn fixed_result(&mut self, want: Option<ir::TypeId>, scale: u32) -> Option<ir::TypeId> {
+        let ty = match want {
+            Some(w) if self.scale_of(w).is_some() && !self.low.ir_types.is_int_like(w) => w,
+            _ => self.low.ir_types.intern(ir::IrType::Fixed {
+                precision: scale.max(1),
+                scale,
+            }),
+        };
+        Some(self.rescaled(ty, Some(scale)))
+    }
+
+    /// A constant `int` in a place of its own, for an argument the source does not write.
+    fn int_const(&mut self, n: u32) -> Option<ir::Place> {
+        let k = self.low.constants.intern(ir::Constant::Int(i64::from(n)));
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        self.constant(k, Some(int))
+    }
+
+    /// The value the checker folded for a constant-expression argument.
+    ///
+    /// Never folded again here: see [`crate::check::Facts::folded`].
+    fn folded(&mut self, e: &Expr) -> Option<u32> {
+        match self.low.facts.folded.get(&e.span).copied() {
+            Some(n) if n >= 0 => u32::try_from(n).ok(),
+            _ => {
+                self.low
+                    .not_yet(e.span, "a constant the checker did not fold");
+                None
+            }
+        }
+    }
+
+    /// The rounding mode argument at `at`, if the call has one.
+    ///
+    /// `Some(None)` is "no mode", which [7.4] makes the call a rounding step. The scope
+    /// rule is repeated here for the reason `home_of` repeats it: a module may declare
+    /// its own `RoundUp` and hide the library's [4.1], and the *name* is what decides.
+    fn mode_arg(&mut self, call: &Call, at: usize) -> Option<Option<ir::RoundMode>> {
+        let Some(e) = call.args.get(at) else {
+            return Some(None);
+        };
+        let ExprKind::Designator(d) = &e.kind else {
+            self.low
+                .not_yet(e.span, "a rounding mode that is not a name");
+            return None;
+        };
+        let text = d.base.name.text.as_str();
+        let mode = match text {
+            "RoundHalfAway" => ir::RoundMode::HalfAway,
+            "RoundHalfEven" => ir::RoundMode::HalfEven,
+            "RoundDown" => ir::RoundMode::Down,
+            "RoundUp" => ir::RoundMode::Up,
+            "RoundFloor" => ir::RoundMode::Floor,
+            "RoundCeiling" => ir::RoundMode::Ceiling,
+            other => {
+                self.low
+                    .not_yet(e.span, &format!("`{other}` as a rounding mode"));
+                return None;
+            }
+        };
+        Some(Some(mode))
+    }
+
+    /// Emit a call to one of the runtime helpers the compiler alone names.
+    fn emitted(
+        &mut self,
+        name: &str,
+        args: &[ir::Place],
+        ty: ir::TypeId,
+        site: ir::Site,
+    ) -> Option<ir::Place> {
+        debug_assert!(
+            alm_core::library::EMITTED.iter().any(|l| l.name == name),
+            "{name} is not one of the emitted helpers"
+        );
+        self.library_call(name, args, ty, site)
+    }
+
+    /// Emit a call to a `std` procedure, with the arguments lowering chose.
+    fn library_call(
+        &mut self,
+        name: &str,
+        args: &[ir::Place],
+        ty: ir::TypeId,
+        site: ir::Site,
+    ) -> Option<ir::Place> {
+        let out = self.temp(ty);
+        self.push(ir::Instr::Call {
+            dst: Some(out),
+            module: alm_core::library::MODULE.to_owned(),
+            name: name.to_owned(),
+            args: args.to_vec(),
+            site,
+        });
+        Some(out)
+    }
+
+    /// The slot a call's callee is a procedure parameter of [7.2], if it is one.
+    ///
+    /// A procedure parameter shadows everything else, as a local does [4.1], and the
+    /// checker applies the same order — so a name that is one is never also a procedure
+    /// of the module.
+    fn procedure_parameter(&self, call: &Call) -> Option<u32> {
+        if call.callee.module.is_some() {
+            return None;
+        }
+        let slot = self.named.get(&call.callee.name.text).copied()?;
+        matches!(
+            self.low.ir_types.get(self.slots[slot as usize].ty),
+            ir::IrType::Procedure { .. }
+        )
+        .then_some(slot)
+    }
+
     fn call(&mut self, call: &Call, dst: Option<ir::Place>) -> Option<()> {
+        // Through a procedure parameter: the callee is an address in a slot, not a name
+        // [7.2], so there is no signature table entry and no module to resolve.
+        if let Some(slot) = self.procedure_parameter(call) {
+            let ir::IrType::Procedure {
+                params,
+                result,
+                has_result,
+            } = self.low.ir_types.get(self.slots[slot as usize].ty).clone()
+            else {
+                return None;
+            };
+            let mut args = Vec::with_capacity(call.args.len());
+            for (i, a) in call.args.iter().enumerate() {
+                let want = params.get(i).copied().flatten();
+                args.push(self.value(a, want)?);
+            }
+            // A discarded result still needs somewhere to go. abi §5 hands the callee a
+            // pointer to the result place and the callee stores through it on every path
+            // out, so `void f(x)` on a `proc(...): T` parameter has to pass a temporary
+            // and not a null -- the ordinary-call path does this, and this one did not,
+            // which made the verifier reject a program [6] allows.
+            let dst = match dst {
+                Some(place) => Some(place),
+                None if has_result => Some(self.temp(result?)),
+                None => None,
+            };
+            let site = self.site(call.span);
+            self.push(ir::Instr::CallP {
+                dst,
+                callee: ir::Place::Slot(slot),
+                args,
+                site,
+            });
+            return Some(());
+        }
+        // A built-in produces a value rather than calling a procedure, so in statement
+        // position — `void min(a, b)` [6] — it is lowered and the value discarded.
+        if let Some(result) = self.builtin(call, None) {
+            let src = result?;
+            if let Some(dst) = dst {
+                let want = self.type_of_place(dst);
+                self.store(dst, src, want, call.span);
+            }
+            return Some(());
+        }
         let (module, name, args) = self.callee_and_args(call)?;
         let site = self.site(call.span);
+        // `void f(x)` on a procedure that *has* a result still needs somewhere to put it:
+        // abi §5 gives the callee a pointer to the result place and the callee stores
+        // through it unconditionally, so a discarded result has to be a temporary and not
+        // a null pointer. An owning one is released at the end of the statement (A-011),
+        // which is what [6] says happens to a discarded owning result anyway.
+        let dst = match dst {
+            Some(place) => Some(place),
+            None => self
+                .low
+                .facts
+                .sigs
+                .get(&module, &name)
+                .filter(|sig| sig.has_result)
+                .and_then(|sig| sig.result)
+                .map(|id| {
+                    let ty = self.low.ty(id);
+                    self.temp(ty)
+                }),
+        };
         self.push(ir::Instr::Call {
             dst,
             module,
@@ -1936,46 +2688,153 @@ impl Body<'_, '_, '_> {
         Some(())
     }
 
+    /// Which module a call reaches [4.1].
+    ///
+    /// The same scope rule the checker applies: `std::name` always reaches the library,
+    /// another qualification is that module's, and an unqualified name reaches the
+    /// library only if nothing in this module hides it. Lowering has to repeat it
+    /// because the *name* is what the emitted call carries, and `std::writeLine` and a
+    /// module's own `writeLine` are two different symbols.
+    fn home_of(&self, call: &Call) -> String {
+        if let Some(m) = call.callee.module.as_ref() {
+            return self.emitted_module(&m.text);
+        }
+        let name = &call.callee.name.text;
+        let hidden = self.named.contains_key(name)
+            || self
+                .low
+                .facts
+                .sigs
+                .get(&self.emitted_self(), name)
+                .is_some();
+        // A signature, a runtime-supplied name with none, or one of [9]'s polymorphic
+        // built-ins: `len` is polymorphic over "any array" and so has no signature to
+        // find, and the numeric built-ins of [9.5] have result types no signature can
+        // state. All three reach the library, and all three can be hidden by a module's
+        // own declaration except where [4.1] says otherwise.
+        let in_library = self
+            .low
+            .facts
+            .sigs
+            .get(alm_core::library::MODULE, name)
+            .is_some()
+            || alm_core::library::in_runtime(name).is_some()
+            || crate::library::lookup(name)
+                .is_some_and(|l| l.builtin && l.kind == crate::library::LibraryKind::Procedure);
+        if !hidden && in_library {
+            return alm_core::library::MODULE.to_owned();
+        }
+        self.emitted_self()
+    }
+
+    /// The name the module being lowered is emitted under.
+    ///
+    /// Not `self.module`, which is the module the *source* is in: while an instance is
+    /// being emitted those differ, and every name that goes into the IR takes this one
+    /// [4.4].
+    fn emitted_self(&self) -> String {
+        self.module.clone()
+    }
+
+    /// The instance an alias names, in the copy being emitted.
+    ///
+    /// A generic module that instantiates another one with its own parameters names a
+    /// different instance in each of its copies [4.4], which is why the binding under the
+    /// emitted name is tried first; the fallback is for an alias written in a plain
+    /// module, where the two names are the same.
+    fn alias_instance(&self, written: &str) -> Option<usize> {
+        let scope = self.emitted_self();
+        self.low
+            .types
+            .instances
+            .of_alias(&scope, written)
+            .or_else(|| self.low.types.instances.of_alias(&self.source, written))
+    }
+
+    /// The module a written name belongs to in the **IR**: an instance alias resolves to
+    /// the instance, whose procedures and exceptions exist once per instance [4.4].
+    fn emitted_module(&self, written: &str) -> String {
+        if let Some(n) = self.alias_instance(written) {
+            return self.low.types.instances.module_name(n);
+        }
+        if written == self.module {
+            return self.emitted_self();
+        }
+        written.to_owned()
+    }
+
     /// The callee's module-qualified name and its arguments, as places.
     ///
     /// Shared with `defer`, because [5.1] says "a deferred call is an ordinary call":
     /// its arguments are evaluated and bound by exactly the same rules, and the record
     /// differs from a call only in when it runs.
     fn callee_and_args(&mut self, call: &Call) -> Option<(String, String, Vec<ir::Place>)> {
-        let module = call
-            .callee
-            .module
-            .as_ref()
-            .map_or_else(|| self.module.clone(), |m| m.text.clone());
+        let module = self.home_of(call);
+        debug_assert!(
+            self.procedure_parameter(call).is_none(),
+            "a call through a procedure parameter is lowered by `call`, not here"
+        );
         let name = call.callee.name.text.clone();
         if self.low.facts.sigs.get(&module, &name).is_none() {
-            // A library name, or a built-in: both arrive with Phase 4 and Phase 6, and
-            // lowering one as an ordinary call would emit a call to nothing.
-            self.low.not_yet(call.span, &format!("a call to `{name}`"));
-            return None;
+            // A polymorphic built-in the runtime supplies: `len` [9] is the one whose
+            // parameter no signature can state — "any array" — so the checker owns its
+            // rules and there is nothing in `sigs` to read. The call is still an ordinary
+            // call (abi §12), and every argument is a pointer to a place whatever its
+            // type, so no declared parameter type is needed to lower one.
+            let supplied = module == alm_core::library::MODULE
+                && alm_core::library::in_runtime(&name)
+                    .is_some_and(|l| l.params as usize == call.args.len());
+            if !supplied {
+                // A library name, or a built-in: both arrive with Phase 4 and Phase 6,
+                // and lowering one as an ordinary call would emit a call to nothing.
+                self.low.not_yet(call.span, &format!("a call to `{name}`"));
+                return None;
+            }
         }
-        let params: Vec<Option<crate::types::TypeId>> = self
+        let declared: Vec<crate::sig::Param> = self
             .low
             .facts
             .sigs
             .get(&module, &name)
-            .map(|s| {
-                s.params
-                    .iter()
-                    .map(|p| match p {
-                        crate::sig::Param::Value(t) => *t,
-                        crate::sig::Param::Proc { .. } => None,
-                    })
-                    .collect()
-            })
+            .map(|s| s.params.clone())
             .unwrap_or_default();
         let mut args = Vec::with_capacity(call.args.len());
         for (i, a) in call.args.iter().enumerate() {
-            let want = params.get(i).copied().flatten().map(|t| self.low.ty(t));
+            // A procedure parameter takes the *name* of a procedure, not a value [7.2]:
+            // the argument is an address, which is made here and nowhere else.
+            if let Some(crate::sig::Param::Proc {
+                params: want,
+                result,
+                has_result,
+            }) = declared.get(i).cloned()
+            {
+                args.push(self.procedure_argument(a, &want, result, has_result)?);
+                continue;
+            }
+            let want = match declared.get(i) {
+                Some(crate::sig::Param::Value(t)) => t.map(|t| self.low.ty(t)),
+                _ => None,
+            };
             // "An argument that is not a variable is evaluated into a temporary, and the
             // temporary is what is aliased" [7.2] — which `value` already does, since a
             // designator gives its own place and everything else a fresh slot.
             let mut place = self.value(a, want)?;
+
+            // No parameter type at all means one of [9]'s polymorphic built-ins, whose
+            // signature no table can state -- `len` is "the length of any array". None of
+            // them takes a `tap`: every runtime-supplied procedure takes a reference (abi
+            // §5, §12), so a `tap` argument to one still has to be converted, and with no
+            // `want` to compare against, nothing did. `len(part)` on a `tap array of char`
+            // handed `alm.std.len` the tap word -- a handle and a generation -- as if it
+            // were a payload pointer, and the program read wild memory.
+            let want = match want {
+                Some(w) => Some(w),
+                None => self
+                    .type_of_place(place)
+                    .filter(|got| self.low.ir_types.is_tap(*got))
+                    .and_then(|got| self.reference_form(got)),
+            };
+
             // But an alias is only possible when the two are the *same* storage. A
             // `tap` parameter given a `ref` argument is not: taking a tap is an
             // assignment [7.6], and the tap is a different value from the owner. So the
@@ -2018,7 +2877,80 @@ impl Body<'_, '_, '_> {
             }
             args.push(place);
         }
-        Some((module, name, args))
+        // A `generic proc` parameter is a call to whatever that instance was given
+        // [4.4]: "a procedure parameter is called like any procedure", and the procedure
+        // it is, is the argument. Every other callee is already the emitted name, since
+        // that is what the signature table was keyed by above.
+        match self.bound_procedure(call, &name) {
+            Some((m, n)) => Some((m, n, args)),
+            None => Some((module, name, args)),
+        }
+    }
+
+    /// The address of the procedure an argument names, for a `proc(...)` parameter [7.2].
+    ///
+    /// The argument is a bare name — the checker has already required that and matched
+    /// its signature — and it may itself be a procedure parameter of *this* procedure,
+    /// which [7.2] allows to be "passed to other procedures": then the address is already
+    /// in a slot and is passed on rather than made again.
+    fn procedure_argument(
+        &mut self,
+        arg: &Expr,
+        params: &[Option<crate::types::TypeId>],
+        result: Option<crate::types::TypeId>,
+        has_result: bool,
+    ) -> Option<ir::Place> {
+        let ExprKind::Designator(d) = &arg.kind else {
+            self.low
+                .not_yet(arg.span, "a procedure argument that is not a name");
+            return None;
+        };
+        if d.base.module.is_none()
+            && let Some(slot) = self.named.get(&d.base.name.text).copied()
+            && matches!(
+                self.low.ir_types.get(self.slots[slot as usize].ty),
+                ir::IrType::Procedure { .. }
+            )
+        {
+            return Some(ir::Place::Slot(slot));
+        }
+        let mut ps = Vec::with_capacity(params.len());
+        for p in params {
+            ps.push(p.map(|t| self.low.ty(t)));
+        }
+        let r = result.map(|t| self.low.ty(t));
+        let ty = self.low.ir_types.intern(ir::IrType::Procedure {
+            params: ps,
+            result: r,
+            has_result,
+        });
+        let dst = self.temp(ty);
+        let module = self.emitted_module(
+            d.base
+                .module
+                .as_ref()
+                .map_or(self.source.as_str(), |m| m.text.as_str()),
+        );
+        self.push(ir::Instr::ProcOf {
+            dst,
+            module,
+            name: d.base.name.text.clone(),
+        });
+        Some(dst)
+    }
+
+    /// The procedure a `generic proc` parameter stands for in the instance being
+    /// emitted, if this call names one [4.4].
+    fn bound_procedure(&self, call: &Call, name: &str) -> Option<(String, String)> {
+        if call.callee.module.is_some() {
+            return None;
+        }
+        let entry = self.low.types.instances.get(self.low.instance?)?;
+        match entry.bind.get(name)? {
+            crate::instance::Argument::Proc(module, name) => Some((module.clone(), name.clone())),
+            // A type or a constant parameter: not a callee, and the checker said so.
+            _ => None,
+        }
     }
 }
 
@@ -2160,14 +3092,16 @@ impl Body<'_, '_, '_> {
     fn exception_name(&self, q: &crate::ast::QIdent) -> (String, String) {
         let name = q.name.text.clone();
         if let Some(m) = &q.module {
-            return (m.text.clone(), name);
+            return (self.emitted_module(&m.text), name);
         }
         if self
             .low
             .declared_exceptions
-            .contains(&(self.module.clone(), name.clone()))
+            .contains(&(self.source.clone(), name.clone()))
         {
-            return (self.module.clone(), name);
+            // "Different arguments give different instances, with different types and
+            // exceptions" [4.4]: the exception belongs to the copy being emitted.
+            return (self.emitted_self(), name);
         }
         (String::new(), name)
     }

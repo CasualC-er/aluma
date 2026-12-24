@@ -1,0 +1,21 @@
+# A handler for OutOfSteps can only run if the balance is refreshed when it is raised.
+
+proc spin()
+  var i: int;
+begin
+  i := 0;
+  while true do
+    i := i + 1;
+  end;
+end;
+
+proc start(): int
+begin
+  try
+    spin();
+  catch OutOfSteps do
+    writeLine("caught, and still running");
+    return 7;
+  end;
+  return 0;
+end;

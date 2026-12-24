@@ -665,6 +665,42 @@ impl Decimal {
     /// `from_digits(d.unscaled_digits(), d.scale(), d.is_negative())` is `d` again. The
     /// artifact stores a `fixed` constant in exactly this form, so a folded constant and
     /// a literal reach the IR the same way [7.4].
+    /// The magnitude in **base-10^18 limbs**, least significant first (ADR-007).
+    ///
+    /// The radix a *stored* `fixed` uses, and the one [8.4] prices by: "one unit per 18
+    /// digits". `alm_core`'s own arithmetic is base 10^9 so that every limb product fits
+    /// a `u64` — the ADR calls that a different thing, the unbounded intermediate — and
+    /// this is where the two meet. Two 10^9 limbs make one 10^18 limb exactly, so the
+    /// conversion is a repacking and not a base change.
+    pub fn to_limbs18(&self) -> Vec<u64> {
+        let mut out = Vec::with_capacity(self.limbs.len().div_ceil(2));
+        for pair in self.limbs.chunks(2) {
+            let low = pair[0];
+            let high = pair.get(1).copied().unwrap_or(0);
+            out.push(low + high * BASE);
+        }
+        out
+    }
+
+    /// The inverse of `to_limbs18`.
+    ///
+    /// A limb at or above 10^18 cannot come from `to_limbs18`; it is taken modulo the
+    /// base rather than rejected, because the only caller is a runtime reading storage it
+    /// wrote itself, and a `Result` there would be an error no program can produce.
+    pub fn from_limbs18(limbs: &[u64], scale: u32, negative: bool) -> Decimal {
+        let mut nine = Vec::with_capacity(limbs.len() * 2);
+        for limb in limbs {
+            nine.push(limb % BASE);
+            nine.push((limb / BASE) % BASE);
+        }
+        Decimal {
+            negative,
+            limbs: nine,
+            scale,
+        }
+        .normalized()
+    }
+
     pub fn unscaled_digits(&self) -> String {
         let digits = Decimal::to_digits(&self.limbs);
         digits.iter().map(|d| (d + b'0') as char).collect()
@@ -1170,5 +1206,40 @@ mod tests {
             .divide(&Decimal::from_i64(2), 2, Rounding::HalfAway)
             .unwrap();
         assert_eq!(q.to_text(), "3.75");
+    }
+
+    /// Two 10^9 limbs make one 10^18 limb, so the repacking is exact both ways
+    /// (ADR-007). The round trip is the property that matters: the runtime stores the
+    /// 10^18 form and `alm-core` computes in the 10^9 one, so a value that did not
+    /// survive the trip would be a value the runtime quietly changed.
+    #[test]
+    fn the_limb_repacking_is_exact_both_ways() {
+        for text in [
+            "0",
+            "1",
+            "-1",
+            "999999999",
+            "1000000000",
+            "999999999999999999",
+            "1000000000000000000",
+            "123456789012345678901234567890",
+            "-0.000000000000000000001",
+            "12.50",
+        ] {
+            let d = Decimal::parse(text).expect("a number");
+            let back = Decimal::from_limbs18(&d.to_limbs18(), d.scale(), d.is_negative());
+            assert_eq!(back, d, "{text} did not survive the round trip");
+            assert_eq!(back.to_text(), d.to_text(), "{text} changed its text");
+        }
+    }
+
+    /// One limb per 18 digits, which is what [8.4] charges by.
+    #[test]
+    fn a_limb_holds_eighteen_digits() {
+        let one = Decimal::parse("999999999999999999").expect("18 nines");
+        assert_eq!(one.to_limbs18().len(), 1);
+        let two = Decimal::parse("1000000000000000000").expect("19 digits");
+        assert_eq!(two.to_limbs18().len(), 2);
+        assert_eq!(Decimal::zero().to_limbs18().len(), 0);
     }
 }

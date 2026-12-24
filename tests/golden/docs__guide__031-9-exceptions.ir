@@ -1,0 +1,121 @@
+program main=Exceptions
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 100
+  10 int 500
+  11 text "too big"
+  12 text "something else"
+  13 int 255
+module std (elided: see conformance__std.ir)
+module Exceptions
+  exception TooBig
+  proc Exceptions::check params=1 result=- places=0 defers=0
+    slot 0 : 2 param
+    slot 1 : 2
+    slot 2 : 3
+    site 0 "raise TooBig"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      load s1 k9
+      lt s2 s1 s0
+      brif s2 L2 L3
+    L2:
+      charge 1 stmt
+      raise Exceptions::TooBig @0
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      ret
+  proc Exceptions::start params=0 result=2 places=0 defers=0
+    slot 0 : 2
+    slot 1 : 1 owns
+    slot 2 : 1 owns
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 3
+    slot 7 : 2
+    slot 8 : 3
+    region 0
+      catch Exceptions::TooBig -> L2
+      catch * -> L3
+    site 0 "check(500)"
+    site 1 "\"too big\""
+    site 2 "writeLine(\"too big\")"
+    site 3 "\"something else\""
+    site 4 "writeLine(\"something else\")"
+    site 5 "0"
+    L0:
+      charge 1 entry
+      tryenter 0
+      charge 1 stmt
+      load s0 k10
+      call Exceptions::check(s0) @0
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      charge 2 copy
+      newtext s1 k11 @1
+      call std::writeLine(s1) @2
+      chargedyn release s1
+      release s1 @2
+      br L1
+    L3:
+      charge 1 stmt
+      charge 2 copy
+      newtext s2 k12 @3
+      call std::writeLine(s2) @4
+      chargedyn release s2
+      release s2 @4
+      br L1
+    L1:
+      charge 1 stmt
+      load s4 k0
+      copy s3 s4
+      load s5 k0
+      le s6 s5 s3
+      brif s6 L4 L5
+    L4:
+      load s7 k13
+      le s8 s3 s7
+      brif s8 L6 L5
+    L5:
+      raise ::Overflow @5
+    L6:
+      ret s3
+    L7:
+      ret

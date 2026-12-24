@@ -15,88 +15,157 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 fixed(7,2)
-  1 fixed(9,4)
+  0 char
+  1 refarray 0
   2 int
   3 bool
-  4 fixed(7,4)
-  5 fixed(7,3)
-  6 fixed(7,1)
+  4 refarray 1
+  5 taparray 0
+  6 fixed(7,2)
+  7 fixed(9,4)
+  8 fixed(7,4)
+  9 fixed(7,3)
+  10 fixed(7,1)
 constants
-  0 fixed 100 scale 2
-  1 fixed 300 scale 2
-  2 fixed 1005 scale 3
-  3 fixed 10 scale 1
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 100 scale 2
+  10 fixed 300 scale 2
+  11 fixed 1005 scale 3
+  12 fixed 10 scale 1
+module std (elided: see conformance__std.ir)
 module Round
   proc Round::start params=0 result=- places=0 defers=0
-    slot 0 : 0
-    slot 1 : 0
-    slot 2 : 1
+    slot 0 : 6 owns
+    slot 1 : 6 owns
+    slot 2 : 7 owns
     slot 3 : 2
-    slot 4 : 0
-    slot 5 : 0
-    slot 6 : 1
-    slot 7 : 0
-    slot 8 : 1
-    slot 9 : 4
-    slot 10 : 0
-    slot 11 : 4
-    slot 12 : 0
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    slot 6 : 7 owns
+    slot 7 : 6 owns
+    slot 8 : 7 owns
+    slot 9 : 8 owns
+    slot 10 : 6 owns
+    slot 11 : 8 owns
+    slot 12 : 6 owns
     slot 13 : 2
-    slot 14 : 0
-    slot 15 : 5
-    slot 16 : 0
-    slot 17 : 6
-    slot 18 : 0
+    slot 14 : 6 owns
+    slot 15 : 9 owns
+    slot 16 : 6 owns
+    slot 17 : 10 owns
+    slot 18 : 6 owns
     site 0 "1v00"
-    site 1 "3v00"
-    site 2 "a / b"
-    site 3 "a / b + 1v00"
-    site 4 "a"
-    site 5 "a + b"
-    site 6 "1v005"
-    site 7 "1v0"
+    site 1 "a := 1v00"
+    site 2 "3v00"
+    site 3 "b := 3v00"
+    site 4 "a / b"
+    site 5 "q := a / b"
+    site 6 "a := rounded a / b"
+    site 7 "q := rounded a / b"
+    site 8 "a / b + 1v00"
+    site 9 "a := rounded a / b + 1v00"
+    site 10 "a"
+    site 11 "a + b"
+    site 12 "a := a + b"
+    site 13 "1v005"
+    site 14 "a := rounded 1v005"
+    site 15 "1v0"
+    site 16 "a := 1v0"
     L0:
       charge 1 entry
       charge 1 stmt
-      load s4 k0
-      copy s0 s4
+      load s4 k9
+      chargedyn release s0
+      release s0 @0
+      move s0 s4
+      chargedyn release s4
+      release s4 @1
       charge 1 stmt
-      load s5 k1
-      copy s1 s5
-      charge 1 stmt
-      chargedyn fixedmul s0 s1
-      ddiv s6 s0 s1 scale=4 @2
-      copy s2 s6
-      charge 1 stmt
-      chargedyn fixedmul s0 s1
-      ddiv s7 s0 s1 scale=2 rounded @2
-      copy s0 s7
-      charge 1 stmt
-      chargedyn fixedmul s0 s1
-      ddiv s8 s0 s1 scale=4 rounded @2
-      copy s2 s8
+      load s5 k10
+      chargedyn release s1
+      release s1 @2
+      move s1 s5
+      chargedyn release s5
+      release s5 @3
       charge 1 stmt
       chargedyn fixedmul s0 s1
-      ddiv s9 s0 s1 scale=4 rounded @2
-      load s10 k0
+      ddiv s6 s0 s1 scale=4 - exact @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s6
+      chargedyn release s6
+      release s6 @5
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s7 s0 s1 scale=2 - rounded @4
+      chargedyn release s0
+      release s0 @4
+      move s0 s7
+      chargedyn release s7
+      release s7 @6
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s8 s0 s1 scale=4 - rounded @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s8
+      chargedyn release s8
+      release s8 @7
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s9 s0 s1 scale=4 - rounded @4
+      load s10 k9
       chargedyn fixedadd s9 s10
-      dadd s11 s9 s10 @3
-      rescale s12 s11 scale=2 - rounded @3
-      copy s0 s12
+      dadd s11 s9 s10 @8
+      rescale s12 s11 scale=2 - rounded @8
+      chargedyn release s0
+      release s0 @8
+      move s0 s12
+      chargedyn release s12
+      release s12 @9
+      chargedyn release s11
+      release s11 @9
+      chargedyn release s10
+      release s10 @9
+      chargedyn release s9
+      release s9 @9
       charge 1 stmt
-      rescale s13 s0 scale=0 - rounded @4
+      rescale s13 s0 scale=0 - rounded @10
       copy s3 s13
       charge 1 stmt
       chargedyn fixedadd s0 s1
-      dadd s14 s0 s1 @5
-      copy s0 s14
+      dadd s14 s0 s1 @11
+      chargedyn release s0
+      release s0 @11
+      move s0 s14
+      chargedyn release s14
+      release s14 @12
       charge 1 stmt
-      load s15 k2
-      rescale s16 s15 scale=2 - rounded @6
-      copy s0 s16
+      load s15 k11
+      rescale s16 s15 scale=2 - rounded @13
+      chargedyn release s0
+      release s0 @13
+      move s0 s16
+      chargedyn release s16
+      release s16 @14
+      chargedyn release s15
+      release s15 @14
       charge 1 stmt
-      load s17 k3
-      rescale s18 s17 scale=2 - exact @7
-      copy s0 s18
+      load s17 k12
+      rescale s18 s17 scale=2 - exact @15
+      chargedyn release s0
+      release s0 @15
+      move s0 s18
+      chargedyn release s18
+      release s18 @16
+      chargedyn release s17
+      release s17 @16
       ret

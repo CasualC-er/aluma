@@ -15,13 +15,28 @@ tasks=4096
 total-memory=1073741824
 
 types
-  0 int
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
 constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
 module Parameters
   proc Parameters::swap params=2 result=- places=0 defers=0
-    slot 0 : 0 param
-    slot 1 : 0 param
-    slot 2 : 0
+    slot 0 : 2 param
+    slot 1 : 2 param
+    slot 2 : 2
     site 0 "a"
     site 1 "b"
     site 2 "t"

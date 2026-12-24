@@ -8,10 +8,12 @@
 //! Bracketed section numbers in this crate point into
 //! `documentation/language_reference.md`.
 
+pub mod abi;
 pub mod decimal;
 pub mod diag;
 pub mod exception;
 pub mod ir;
+pub mod library;
 pub mod options;
 pub mod span;
 pub mod steps;

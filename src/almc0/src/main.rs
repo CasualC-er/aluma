@@ -10,10 +10,16 @@
 //! definition of them shared with the backend and the runtime: their values are part of
 //! a program's identity [8.4], so nothing here may invent or default them separately.
 //!
-//! What it does today: loads the main module and everything it imports [4.1], lexes
-//! and parses each, and writes any diagnostics to standard error. Name resolution and
-//! the type rules are the rest of Phase 2; lowering is Phase 3. So a clean run means
-//! "these are syntactically modules and their imports resolve", no more.
+//! Three switches are **not** [8.9]'s, because they change what the compiler does and
+//! not what the program does, and ADR-008 keeps a host path out of the artifact:
+//!
+//! | Switch | Meaning |
+//! |---|---|
+//! | `--emit-ir` | print the IR as text instead of writing it |
+//! | `-o <file>` | write the canonical binary artifact of ir §7 |
+//! | `--std <dir>` | where this compiler's own `std.alm` is [9.4] |
+//!
+//! `--std` has no default and is separate from `--path`: see `take_std`.
 //!
 //! ## Exit status
 //!
@@ -34,6 +40,38 @@ use alm_core::options::Options;
 use almc0::{
     check::check, consts::evaluate, load::load, lower::lower, resolve::resolve, types::build,
 };
+
+/// Take `--std <dir>` out of the argument list.
+///
+/// A driver switch, not one of [8.9]'s: it says where *this compiler's* own library
+/// lives, which is not part of the program. It is separate from `--path` on purpose --
+/// `--path` defaults to the main module's directory, so a program that happened to sit
+/// beside a `std.alm` would otherwise replace the standard library with it, and [4.1]
+/// says `std` "cannot be declared". `Net` may be replaced that way; `std` may not.
+///
+/// No default, for the same reason `almbe --runtime` has none: a guessed path turns a
+/// missing library into a puzzling error somewhere downstream instead of a sentence.
+fn take_std(argv: &mut Vec<String>) -> Result<Option<String>, String> {
+    let Some(at) = argv.iter().position(|a| a == "--std") else {
+        return Ok(None);
+    };
+    if at + 1 >= argv.len() {
+        return Err("`--std` needs the directory holding `std.alm`".to_owned());
+    }
+    let dir = argv.remove(at + 1);
+    argv.remove(at);
+    if argv.iter().any(|a| a == "--std") {
+        return Err("`--std` was given twice".to_owned());
+    }
+    // Checked here, because `load` falls back to the built-in stub for a `std` it cannot
+    // read. The stub has no signatures, so every call into the library is then refused
+    // one by one -- "almc0 does not lower a call to `concat` yet" for a path with a typo
+    // in it, which names neither the cause nor the fix.
+    if !std::path::Path::new(&dir).join("std.alm").is_file() {
+        return Err(format!("`--std {dir}` does not hold `std.alm`"));
+    }
+    Ok(Some(dir))
+}
 
 /// Take `-o <file>` out of the argument list, leaving [8.9]'s options behind.
 fn take_output(argv: &mut Vec<String>) -> Result<Option<String>, String> {
@@ -68,6 +106,13 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let std_dir = match take_std(&mut argv) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("almc0: {e}");
+            return ExitCode::from(2);
+        }
+    };
     let (options, files) = match Options::parse(&argv) {
         Ok(pair) => pair,
         Err(e) => {
@@ -97,7 +142,13 @@ fn main() -> ExitCode {
 
     let mut sources = SourceMap::new();
     let mut diags = Diagnostics::new();
-    let program = load(main, &options.path, &mut sources, &mut diags);
+    let program = load(
+        main,
+        &options.path,
+        std_dir.as_deref(),
+        &mut sources,
+        &mut diags,
+    );
     // Only resolve if the modules parsed: resolving a tree with holes in it reports
     // names that are missing because the parser could not read them, which buries the
     // real mistake under noise.

@@ -1,0 +1,27 @@
+# [5.1]: "If a deferred call raises an exception, the remaining deferred calls still run,
+# and the procedure exits with the exception from the last call that failed, in place of
+# any exception already on its way out."
+exception First;
+exception Second;
+
+proc boom()
+begin
+  raise Second;
+end;
+
+proc quiet()
+begin
+  writeLine("quiet ran");
+end;
+
+proc both()
+begin
+  defer quiet();
+  defer boom();
+  raise First;
+end;
+
+proc start()
+begin
+  both();
+end;

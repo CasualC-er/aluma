@@ -1,0 +1,20 @@
+# A program that calls every procedure of [9.4], so that `std` reaches the artifact with
+# nothing unused. The snapshot of this case *is* the snapshot of `std`.
+
+proc start()
+  var parts: ref array of String;
+begin
+  writeLine(concat("a", "b"));
+  writeLine(intStr(stringcmp("a", "b")));
+  writeLine(substring("hello", 1, 3));
+  writeLine(intStr(find("hello", "ll", 0)));
+  parts := split("a,b", ",");
+  writeLine(join(parts, "-"));
+  writeLine(repeat("ab", 2));
+  writeLine(padLeft("7", 3, '0'));
+  writeLine(padRight("7", 3, '0'));
+  writeLine(trim("  x  "));
+  if startsWith("hello", "he") and endsWith("hello", "lo") and stringEqual("a", "a") then
+    writeLine("yes");
+  end;
+end;

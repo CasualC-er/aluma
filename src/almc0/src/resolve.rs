@@ -1150,7 +1150,7 @@ mod tests {
         }
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = crate::load::load(&dir.join(files[0].0), &[], &mut sources, &mut diags);
+        let loaded = crate::load::load(&dir.join(files[0].0), &[], None, &mut sources, &mut diags);
         assert!(
             !diags.has_errors(),
             "the test source must load and parse cleanly: {:?}",

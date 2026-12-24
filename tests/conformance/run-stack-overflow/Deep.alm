@@ -1,0 +1,12 @@
+# Unbounded recursion: the depth limit is the only thing that stops it.
+
+proc down(n: int): int
+begin
+  return down(n + 1);
+end;
+
+proc start()
+  var n: int;
+begin
+  n := down(0);
+end;

@@ -1,0 +1,150 @@
+program main=Echo
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "> "
+  10 text "read "
+  11 text "done"
+  12 int 255
+module std (elided: see conformance__std.ir)
+module Echo
+  proc Echo::start params=0 result=2 places=0 defers=0
+    slot 0 : 1 owns
+    slot 1 : 2
+    slot 2 : 2
+    slot 3 : 1 owns
+    slot 4 : 1 owns
+    slot 5 : 1 owns
+    slot 6 : 3
+    slot 7 : 3
+    slot 8 : 1 owns
+    slot 9 : 1 owns
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 1 owns
+    slot 13 : 1 owns
+    slot 14 : 1 owns
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 3
+    slot 18 : 2
+    slot 19 : 3
+    site 0 "0"
+    site 1 "\"> \""
+    site 2 "write(\"> \")"
+    site 3 "readLine()"
+    site 4 "line := readLine()"
+    site 5 "not (line ~ nil)"
+    site 6 "\"read \""
+    site 7 "concat(\"read \", line)"
+    site 8 "writeLine(concat(\"read \", line))"
+    site 9 "seen + 1"
+    site 10 "\"done\""
+    site 11 "writeLine(\"done\")"
+    site 12 "seen"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k0
+      copy s1 s2
+      charge 1 stmt
+      charge 2 copy
+      newtext s3 k9 @1
+      call std::write(s3) @2
+      chargedyn release s3
+      release s3 @2
+      charge 1 stmt
+      s4 = call std::readLine() @3
+      chargedyn release s0
+      release s0 @3
+      move s0 s4
+      chargedyn release s4
+      release s4 @4
+      br L1
+    L1:
+      charge 1 cond
+      nil s5
+      same s6 s0 s5
+      not s7 s6
+      chargedyn release s5
+      release s5 @5
+      brif s7 L3 L2
+    L3:
+      charge 1 stmt
+      charge 2 copy
+      newtext s9 k10 @6
+      s8 = call std::concat(s9, s0) @7
+      call std::writeLine(s8) @8
+      chargedyn release s9
+      release s9 @8
+      chargedyn release s8
+      release s8 @8
+      charge 1 stmt
+      load s10 k1
+      iadd s11 s1 s10 @9
+      copy s1 s11
+      charge 1 stmt
+      charge 2 copy
+      newtext s12 k9 @1
+      call std::write(s12) @2
+      chargedyn release s12
+      release s12 @2
+      charge 1 stmt
+      s13 = call std::readLine() @3
+      chargedyn release s0
+      release s0 @3
+      move s0 s13
+      chargedyn release s13
+      release s13 @4
+      br L1
+    L2:
+      charge 1 stmt
+      charge 2 copy
+      newtext s14 k11 @10
+      call std::writeLine(s14) @11
+      chargedyn release s14
+      release s14 @11
+      charge 1 stmt
+      copy s15 s1
+      load s16 k0
+      le s17 s16 s15
+      brif s17 L4 L5
+    L4:
+      load s18 k12
+      le s19 s15 s18
+      brif s19 L6 L5
+    L5:
+      raise ::Overflow @12
+    L6:
+      ret s15
+    L7:
+      ret

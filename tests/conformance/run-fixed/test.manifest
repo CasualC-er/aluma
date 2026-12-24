@@ -1,0 +1,37 @@
+# name: the numeric built-ins of 9.5, on both int and fixed
+# source: documentation/language_reference.md:7.4
+mode = run
+main = Fixed.alm
+exit = 125
+
+# Every line is an answer [7.4] or [9.5] writes out, or follows from one: `divide(1v0,
+# 8v0, 3)` is `0v125`, `rescale(2v675, 2, RoundHalfEven)` is `2v68`, `divide(1v00, 3v00,
+# 4, RoundHalfAway)` is `0v3333`, `rescale(_2v5, 0, RoundFloor)` is `_3`, which the assignment into a scale-2
+# variable then writes as `-3.00`,
+# `power(1v10, 2)` is `1v2100`, `units(12v50)` is 1250, `fromUnits(1250, 2)` is `12v50`,
+# and `fixedStr` gives "-1.50", "0.00", "7".
+[stdout]
+0.125
+2.68
+0.3333
+-3.00
+-3
+-2
+-2
+1250
+12.50
+1.2100
+81
+5
+3
+7
+-1
+0
+1.25
+3.00
+-1.50
+0.00
+7
+1.25
+3
+0

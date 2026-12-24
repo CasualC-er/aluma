@@ -1,0 +1,15 @@
+# name: deferred calls run in reverse on every exit, with arguments bound by reference
+# source: documentation/language_reference.md:5.1
+mode = run
+main = Defer.alm
+exit = 7
+
+[stdout]
+second recorded, first to run
+three
+body
+body
+taken
+still runs
+
+[stderr] exact

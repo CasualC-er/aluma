@@ -3,6 +3,8 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = HidingALibraryName.alm
-exit = 0
+# The document states no status for this example.
+# `std::max(3, 9)` is 9, and [9.1] makes an `int` `start`'s result the status.
+exit = 9
 
 [stdout] ignore

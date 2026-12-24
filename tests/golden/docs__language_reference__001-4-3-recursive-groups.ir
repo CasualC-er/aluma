@@ -23,5 +23,20 @@ types
   5 named RecursiveGroups::Tree 0
   6 ref 5
   7 refarray 6
+  8 char
+  9 refarray 8
+  10 bool
+  11 refarray 9
+  12 taparray 8
 constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
 module RecursiveGroups

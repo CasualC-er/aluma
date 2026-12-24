@@ -1,0 +1,13 @@
+# name: an uncaught exception's report, exactly as [7.5] prints it
+# source: documentation/language_reference.md:7.5
+mode = run
+main = App.alm
+exit = 1
+
+[stdout] exact
+
+[stderr]
+uncaught Overflow in Stats::sum (task 1)
+  evaluating: total + x
+  called from: Stats::average
+  called from: App::start

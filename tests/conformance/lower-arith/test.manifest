@@ -1,0 +1,4 @@
+# name: int arithmetic, a comparison, a branch and a call — the backend's first subset
+# source: documentation/abi.md:5
+mode = compile-ok
+main = Arith.alm

@@ -1,0 +1,28 @@
+# [7.4]: "comparison is by numeric value, so `1v5 = 1v50`". A decimal is a *pointer* to
+# its limbs (abi §11.1), so an `icmp` on the word compares addresses: two freshly
+# allocated objects are never equal and their order is the allocator's.
+
+proc start(): int
+  var x: fixed(7, 2);
+  var y: fixed(7, 2);
+  var wide: fixed(20, 6);
+  var n: int;
+begin
+  x := 1v5;
+  y := 1v50;
+  n := 0;
+  if x = y then n := n + 1; end;
+  if not (x < y) then n := n + 2; end;
+  if x <= y then n := n + 4; end;
+
+  # Across scales as well, and with the wider value allocated later, so a comparison by
+  # address would answer by allocation order.
+  wide := 1v500000;
+  if x = wide then n := n + 8; end;
+  if not (wide < x) then n := n + 16; end;
+
+  x := 1v25;
+  if x < y then n := n + 32; end;
+  writeLine(intStr(n));
+  return 0;
+end;

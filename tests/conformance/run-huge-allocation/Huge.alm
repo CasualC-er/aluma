@@ -1,0 +1,43 @@
+# [8.5] wants `OutOfMemory` for a length this size. Two things used to go wrong first.
+#
+# The run-time allocation price is `(n × size(T) + 1 + 15) / 16 + 1` [8.4], computed with
+# unchecked adds: for a large `n` it wrapped *negative*, and `alm_charge` subtracts, so a
+# refused allocation handed the task an enormous budget and `--strict-steps` stopped being
+# a limit. Then `shape` wrapped `n × element` to a far smaller byte count, and the layout
+# it built aborted the process instead of raising.
+
+proc spin(n: int): int
+  var i: int;
+  var t: int;
+begin
+  i := 0;
+  t := 0;
+  while i < n do
+    t := t + i;
+    i := i + 1;
+  end;
+  return t;
+end;
+
+proc start(): int
+  var a: ref array of int;
+  var k: int;
+begin
+  k := 9223372036854775807;
+  try
+    a := new(array of int, k);
+    writeLine("allocated");
+  catch OutOfMemory do
+    writeLine("refused");
+  catch OutOfSteps do
+    # The honest outcome: the price of an array that size is more than any budget, so the
+    # charge in front of the allocation spends it. What must *not* happen is the budget
+    # growing, which is what a negative price did.
+    writeLine("too expensive");
+  end;
+  # Catching `OutOfSteps` sets the balance to `N` so a handler can run [8.4], so this
+  # gets a fresh budget of 200 -- and exhausts it, which is the whole point: the budget it
+  # runs on is one refresh, not the 5.8e17 steps a negative price used to grant.
+  void spin(10000);
+  return 0;
+end;

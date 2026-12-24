@@ -1,0 +1,48 @@
+# A decimal is a value [7.4] but its limbs are an object (abi §11.1), so the word holding
+# one owns storage exactly as a `ref` does. While "owns a reference" and "owns storage"
+# were one question, a `fixed` *slot* was released by a special case in the backend and a
+# `fixed` *field* by nobody: a record with a decimal field leaked it on every scope exit,
+# and assigning to a `fixed` variable leaked its previous value.
+
+type Money is record amount: fixed(20, 2); tag: int; end;
+type Line is record price: Money; count: int; end;
+
+proc hold()
+  var m: Money;
+begin
+  m.amount := 1v25;
+  m.tag := 7;
+end;
+
+proc nested()
+  var l: Line;
+begin
+  l.price.amount := 2v50;
+  l.count := 3;
+end;
+
+proc overwritten()
+  var x: fixed(20, 2);
+  var i: int;
+begin
+  i := 0;
+  while i < 8 do
+    # Each assignment releases the previous decimal before the new one lands (A-013).
+    x := x + 1v25;
+    i := i + 1;
+  end;
+end;
+
+proc start(): int
+  var i: int;
+begin
+  i := 0;
+  while i < 300 do
+    hold();
+    nested();
+    overwritten();
+    i := i + 1;
+  end;
+  writeLine("survived");
+  return 0;
+end;

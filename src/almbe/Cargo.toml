@@ -10,5 +10,18 @@ publish.workspace = true
 [dependencies]
 alm-core = { workspace = true }
 
+[dev-dependencies]
+# The emission tests compile a corpus program with the real `almc0` binary and read the
+# artifact back, so that what is emitted from is an artifact and not a fixture.
+almc0 = { workspace = true }
+almtest = { workspace = true }
+# Not used in code: a dev-dependency so that cargo builds `libalmrt.a` into the same
+# directory as the `almbe` binary, which the end-to-end test links against.
+almrt = { workspace = true }
+
 [lints.rust]
 unsafe_code = "forbid"
+
+[[bin]]
+name = "almbe"
+path = "src/main.rs"

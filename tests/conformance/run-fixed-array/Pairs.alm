@@ -1,0 +1,74 @@
+# `array [n] of T` is "a fixed-length array stored inline; `n` is a compile-time
+# constant" [3.1]. Inline means there is no object, no prefix and nothing to be `nil`:
+# an element is a displacement from the array's own address, and the bound is the `n` in
+# the type. The bounds check of [7.3] still happens -- the index is a run-time value --
+# and raises the same `IndexRange`.
+#
+# [7.2]: "A record or fixed-length array result is read from the temporary that holds
+# it", so `array [2] of int` is a result type and `twoSum` below returns one by value.
+
+proc twoSum(nums: ref array of int, target: int): array [2] of int
+  var i: int;
+  var j: int;
+  var pair: array [2] of int;
+begin
+  i := 0;
+  while i < len(nums) do
+    j := i + 1;
+    while j < len(nums) do
+      if nums[i] + nums[j] = target then
+        pair[0] := i;
+        pair[1] := j;
+        return pair;
+      end;
+      j := j + 1;
+    end;
+    i := i + 1;
+  end;
+  pair[0] := _1;
+  pair[1] := _1;
+  return pair;
+end;
+
+proc show(p: array [2] of int)
+begin
+  writeLine(concat(concat(intStr(p[0]), " "), intStr(p[1])));
+end;
+
+proc start(): int
+  var nums: ref array of int;
+  var found: array [2] of int;
+  var i: int;
+  var sum: int;
+begin
+  nums := new(array of int, 4);
+  nums[0] := 2;
+  nums[1] := 7;
+  nums[2] := 11;
+  nums[3] := 15;
+
+  show(twoSum(nums, 9));
+  show(twoSum(nums, 26));
+  show(twoSum(nums, 100));
+
+  # The whole array assigned as a value, then read back: a fixed-length array is
+  # storage, so this copies and the two do not alias.
+  found := twoSum(nums, 9);
+  sum := 0;
+  i := 0;
+  while i < 2 do
+    sum := sum + found[i];
+    i := i + 1;
+  end;
+
+  # Out of range raises `IndexRange` [7.3], with the bound from the type.
+  try
+    i := 2;
+    sum := sum + found[i];
+    writeLine("not reached");
+  catch IndexRange do
+    writeLine("out of range");
+  end;
+
+  return sum;
+end;

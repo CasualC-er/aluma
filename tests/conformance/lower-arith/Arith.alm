@@ -1,0 +1,16 @@
+private proc add(a: int, b: int): int
+begin
+  return a + b;
+end;
+
+proc start()
+  var n: int;
+  var ok: bool;
+begin
+  n := 2;
+  n := add(n, 3);
+  ok := n < 10;
+  if ok then
+    n := 0 - n;
+  end;
+end;

@@ -1,0 +1,11 @@
+# name: a record that owns a reference, allocated and released a hundred times
+# source: documentation/language_reference.md:7.6
+mode = run
+main = Chain.alm
+options = --memory 64
+exit = 6
+
+[stdout]
+chain ok
+
+[stderr] exact

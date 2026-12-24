@@ -1,0 +1,233 @@
+program main=Compare
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(7,2)
+  7 fixed(20,6)
+  8 fixed(7,1)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 15 scale 1
+  10 fixed 150 scale 2
+  11 int 2
+  12 int 4
+  13 fixed 1500000 scale 6
+  14 int 8
+  15 int 16
+  16 fixed 125 scale 2
+  17 int 255
+module std (elided: see conformance__std.ir)
+module Compare
+  proc Compare::start params=0 result=2 places=0 defers=0
+    slot 0 : 6 owns
+    slot 1 : 6 owns
+    slot 2 : 7 owns
+    slot 3 : 2
+    slot 4 : 8 owns
+    slot 5 : 6 owns
+    slot 6 : 6 owns
+    slot 7 : 2
+    slot 8 : 3
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 3
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 7 owns
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 3
+    slot 23 : 3
+    slot 24 : 2
+    slot 25 : 2
+    slot 26 : 6 owns
+    slot 27 : 3
+    slot 28 : 2
+    slot 29 : 2
+    slot 30 : 1 owns
+    slot 31 : 2
+    slot 32 : 2
+    slot 33 : 2
+    slot 34 : 3
+    slot 35 : 2
+    slot 36 : 3
+    site 0 "1v5"
+    site 1 "x := 1v5"
+    site 2 "1v50"
+    site 3 "y := 1v50"
+    site 4 "0"
+    site 5 "n + 1"
+    site 6 "n + 2"
+    site 7 "n + 4"
+    site 8 "1v500000"
+    site 9 "wide := 1v500000"
+    site 10 "n + 8"
+    site 11 "n + 16"
+    site 12 "1v25"
+    site 13 "x := 1v25"
+    site 14 "n + 32"
+    site 15 "intStr(n)"
+    site 16 "writeLine(intStr(n))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k9
+      rescale s5 s4 scale=2 - exact @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s5
+      chargedyn release s5
+      release s5 @1
+      chargedyn release s4
+      release s4 @1
+      charge 1 stmt
+      load s6 k10
+      chargedyn release s1
+      release s1 @2
+      move s1 s6
+      chargedyn release s6
+      release s6 @3
+      charge 1 stmt
+      load s7 k0
+      copy s3 s7
+      charge 1 cond
+      eq s8 s0 s1
+      brif s8 L2 L3
+    L2:
+      charge 1 stmt
+      load s9 k1
+      iadd s10 s3 s9 @5
+      copy s3 s10
+      br L1
+    L3:
+      br L1
+    L1:
+      charge 1 cond
+      lt s11 s0 s1
+      not s12 s11
+      brif s12 L5 L6
+    L5:
+      charge 1 stmt
+      load s13 k11
+      iadd s14 s3 s13 @6
+      copy s3 s14
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 cond
+      le s15 s0 s1
+      brif s15 L8 L9
+    L8:
+      charge 1 stmt
+      load s16 k12
+      iadd s17 s3 s16 @7
+      copy s3 s17
+      br L7
+    L9:
+      br L7
+    L7:
+      charge 1 stmt
+      load s18 k13
+      chargedyn release s2
+      release s2 @8
+      move s2 s18
+      chargedyn release s18
+      release s18 @9
+      charge 1 cond
+      eq s19 s0 s2
+      brif s19 L11 L12
+    L11:
+      charge 1 stmt
+      load s20 k14
+      iadd s21 s3 s20 @10
+      copy s3 s21
+      br L10
+    L12:
+      br L10
+    L10:
+      charge 1 cond
+      lt s22 s2 s0
+      not s23 s22
+      brif s23 L14 L15
+    L14:
+      charge 1 stmt
+      load s24 k15
+      iadd s25 s3 s24 @11
+      copy s3 s25
+      br L13
+    L15:
+      br L13
+    L13:
+      charge 1 stmt
+      load s26 k16
+      chargedyn release s0
+      release s0 @12
+      move s0 s26
+      chargedyn release s26
+      release s26 @13
+      charge 1 cond
+      lt s27 s0 s1
+      brif s27 L17 L18
+    L17:
+      charge 1 stmt
+      load s28 k5
+      iadd s29 s3 s28 @14
+      copy s3 s29
+      br L16
+    L18:
+      br L16
+    L16:
+      charge 1 stmt
+      s30 = call std::intStr(s3) @15
+      call std::writeLine(s30) @16
+      chargedyn release s30
+      release s30 @16
+      charge 1 stmt
+      load s32 k0
+      copy s31 s32
+      load s33 k0
+      le s34 s33 s31
+      brif s34 L19 L20
+    L19:
+      load s35 k17
+      le s36 s31 s35
+      brif s36 L21 L20
+    L20:
+      raise ::Overflow @4
+    L21:
+      ret s31
+    L22:
+      ret

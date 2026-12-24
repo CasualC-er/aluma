@@ -1,0 +1,19 @@
+# name: the call-depth limit raises StackOverflow
+# source: documentation/language_reference.md:8.5.2
+mode = run
+main = Deep.alm
+# [8.5.2] counts the depth in calls, not in bytes, so the limit is the only thing that
+# stops this program and the host's own stack is never approached. Two is enough:
+# `start` is the first frame and one `down` the second, so the next call is refused —
+# which also keeps the chain short enough to pin line by line.
+options = --depth 2
+exit = 1
+
+# The frame that could not be entered is not on the frame list, so the report names the
+# procedure whose call was refused and the chain beneath it (abi §3).
+[stderr]
+uncaught StackOverflow in Deep::down (task 1)
+  evaluating: down(n + 1)
+  called from: Deep::start
+
+[stdout] exact

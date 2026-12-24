@@ -125,7 +125,7 @@ enumerate those, and rows are added here as each is implemented.
 | `rescale` fills zeros when `k` is larger | `decimal.rs::rescaling_upward_fills_in_zeros_and_loses_nothing` | tested |
 | the number text rules of [9.2] | `decimal.rs::the_number_text_rules_of_nine_two` | tested |
 | `int` arithmetic is checked; overflow is an error | `consts.rs::integer_arithmetic_is_checked` | tested |
-| `div` and `mod` are Euclidean | `consts.rs::div_and_mod_are_euclidean`, `consts.rs::euclidean_handles_the_min_int_case` | tested |
+| `div` and `mod` are Euclidean | `consts.rs::div_and_mod_are_euclidean`, `consts.rs::euclidean_handles_the_min_int_case`, `tests/conformance/run-int-arithmetic` | tested |
 | `/` with two `int` operands is a compile error | `consts.rs::slash_on_two_ints_is_a_compile_error` | tested |
 | a zero divisor | `consts.rs::div_and_mod_are_euclidean`, `decimal.rs::a_zero_divisor_is_reported_rather_than_panicking` | tested |
 | `enum A, B, C` declares the ints 0, 1, 2 | `consts.rs::a_constant_may_name_an_earlier_constant_or_an_enum_name` | tested |
@@ -218,7 +218,13 @@ enumerate those, and rows are added here as each is implemented.
 | a constant argument fits its declared type; a procedure argument matches the declared signature with the type parameters replaced [4.4] | `tests/conformance/check-generic-instances` | tested |
 | an opaque `T` refuses `=`, ordering, arithmetic, `nil`, indexing and field selection, transitively [4.4] | `check.rs::an_opaque_type_parameter_refuses_every_operation_four_four_names` | tested |
 | instantiations nest at most 32 deep, and the error names the chain [4.4] | `check.rs::instantiations_nest_at_most_thirty_two_deep` | tested |
-| one instance per (generic module, arguments), wherever imported [4.4] | `almc0::generic::Instances` — interned, but observable only once Phase 3 lowers one copy per instance | todo |
+| one instance per (generic module, arguments), wherever imported [4.4] | `tests/conformance/run-generic-instances`, `types.rs::two_names_for_the_same_arguments_are_one_instance` | tested |
+| different arguments give different instances, with different types and exceptions [4.4] | `tests/conformance/run-generic-instances`, `types.rs::different_arguments_are_different_instances_with_different_types` | tested |
+| the types, exceptions, shared values and procedures of an instance exist once per instance [4.4] | `tests/conformance/run-generic-instances` (two `Box$n` modules, each with its own `Empty`), `tests/golden/conformance__run-generic-instances.ir` | tested |
+| a type parameter reaching a procedure's parameters and result is substituted per instance [4.4] | `types.rs::a_procedures_parameter_type_is_substituted_too`, `tests/golden/conformance__run-generic-instances.ir`, where the two instances' pop procedures give `int` and `bool` | tested |
+| a `generic proc` parameter is called like any procedure, and the call reaches the given one [4.4] | `tests/docs/language_reference/019-a-generic-module`, where the module's `equal` reaches the library procedure the import gave it, `tests/conformance/check-generic-instances` | tested |
+| a generic module's statements are charged once per instance [4.4, 8.4] | `charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
+| a `generic const` in a *type* position (`array [N] of T`) | — | todo — it needs a structural type that carries a parameter; a value position works |
 | the message and share checks applied to an instantiated type, reported at the import [4.4] | — | todo |
 
 Further rows are added as each remaining rule is implemented, with its negative test. The
@@ -236,6 +242,7 @@ these sections; nothing there may be ticked without a row here.
 | a `tap` is refused in a message type [8.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | a `tap` is refused in a published type [8.12] and in a shared value [4.2] | `check.rs::a_tap_cannot_be_sent_received_published_or_shared` | tested |
 | a move empties the source, and overwriting a non-`nil` owner releases first [7.6] | `tests/lowering.rs`, `tests/conformance/lower-byte-and-selectors` (`release` then `move` at every owning write) | tested |
+| the source of a move is emptied **before** the target is released, where the source can lie inside it (A-013) | `tests/conformance/run-generic-instances`, `tests/docs/language_reference/010-modules` (`l.head := l.head.link`), `tests/golden/docs__language_reference__010-modules.ir` | tested |
 | `byte` range-checked on assignment, with no wrapping [7.3] | `ir::verify::tests::narrowing_into_a_byte_place_needs_its_check`, `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
 
 ## The IR and its artifact (`documentation/ir.md`) — Phase 3
@@ -261,7 +268,28 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the step table in the code is the step table in [8.4], row for row and cost for cost | `steps::tests::the_event_table_is_the_table_of_section_eight_four`, `steps::tests::every_event_is_a_row_and_every_row_but_one_is_an_event` | tested |
 | every instruction is classified as charged or free, exhaustively, so a new one cannot skip the decision | `ir::verify::charged_event` (an exhaustive `match`; the compiler is the test) | tested |
 | the statement, condition and procedure-entry charges match the source, statement for statement [8.4] | `tests/charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
-| "unwinding one procedure frame | 1" [8.4] | — | todo (`almrt`) |
+| "unwinding one procedure frame | 1" [8.4] | `tests/conformance/run-strict-steps` | tested (emitted by `almbe`, not lowered — abi §12.2; mutation-tested: 8 iterations instead of 7) |
+| `array [n] of T` is stored inline, and an element is a displacement from the array itself [3.1] | `tests/conformance/run-fixed-array` | tested |
+| indexing a fixed-length array is bounds-checked against the `n` in its type, raising `IndexRange` [7.3] | `tests/conformance/run-fixed-array` | tested |
+| a fixed-length array is a result type, read from the temporary that holds it [7.2] | `tests/conformance/run-fixed-array` | tested |
+| a frame that has evaluated nothing names no expression, rather than site 0 [7.5] | `tests/conformance/run-strict-steps-report` | tested (0 is a real site index; a zeroed frame reported `evaluating: 0`) |
+| a decimal compares by numeric value, so `1v5 = 1v50` [7.4, 7.1] | `tests/conformance/run-fixed-compare` | tested (was an `icmp` on the pointer: false for equal values, and ordering by address) |
+| a `fixed` field, element or variable owns its limbs and is released (abi §11.1) | `tests/conformance/run-fixed-field`, `tests/conformance/run-array-elements-own` | tested (one `owns_storage` question; while it was two, a field was released by nobody) |
+| an array whose elements own storage is sized and walked per element (abi §13 kind 2) | `tests/conformance/run-array-elements-own` | tested (array-ness is decided from the type `new` names, before unwrapping it) |
+| a decimal operation may not write into an operand it reads (abi §11.1) | `ir::verify::tests::a_decimal_operation_needs_its_dynamic_charge_first` (its fixture needs a separate destination now) | tested (the rule rejects a dst that is also an operand) |
+| a call names as many arguments as the callee declares, for either kind of callee (abi §5) | `ir::verify::signature_of` | tested (a user call had no arity check and a std call no result check) |
+| a frame unwinds once: one deferred call per `defer`, and the exception in flight is kept [5.1, 8.4] | `tests/conformance/run-unwind-once` | tested |
+| teardown charges spend the budget without raising (abi §7) | `tests/conformance/run-unwind-once` | tested |
+| an allocation too large to price raises rather than granting budget or aborting [8.5, 8.4] | `tests/conformance/run-huge-allocation` | tested |
+| `substring` clamps a long `n` instead of raising, as "not an error" says [9.4] | `tests/conformance/std` | partial (the clamp is pinned; the maximum-`int` case is not a corpus case) |
+| `power` is bounded: a base of 0, 1 or -1 is answered in closed form [9.5] | — | todo (fixed in almrt/src/dec.rs; `power(1, maxint)` ran 9.2e18 uncharged iterations and now answers at once, but no case pins it) |
+| rounds are numbered and start at 1 [8.3] | `almrt::tests::the_first_round_is_numbered_one` | tested (the counter itself; no program can read the number until Phase 6) |
+| a yield ends the round even with budget to spare, and the refresh still happens [8.3, 8.4] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` | tested |
+| a task in debt is idle for as many rounds as the debt, then runs with what is left [8.4] | `almrt::tests::a_debt_of_one_and_a_half_budgets_costs_two_rounds`, `::a_large_debt_costs_proportionally_many_rounds` | tested ([8.4] worked example; mutation-tested: advancing one round per park fails both) |
+| output is buffered until the end of the round [8.3] | `tests/conformance/run-read-line` (the prompt reaches the file before the echo) | tested |
+| `readLine` gives the next line without its terminator, and `nil` at end of input [9.2] | `tests/conformance/run-read-line` | tested |
+| input takes effect at a round boundary, so a read parks first [8.3 step 9] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` (the boundary it crosses; read_line in almrt/src/stdlib.rs is the caller) | partial (the crossing is unobservable to a program in Phase 4: no round number is readable, and the budget refresh is one a charge would also do) |
+| the round boundary runs steps 1-10 in order [8.3] | — | todo (steps 2-8 and 10 need more than one task; Phase 6) |
 | the artifact's bytes are a function of the source: same twice, and the same from a different directory (ADR-008) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
 | a corpus artifact reads back, verifies, and re-serializes to the same bytes (§7, §8) | `tests/artifact.rs::the_artifact_is_a_function_of_the_source` | tested |
 | the option values are part of the program's identity, so a different `--steps` is a different artifact [8.4] | `tests/artifact.rs::the_artifact_carries_the_options_that_shaped_it` | tested |
@@ -293,6 +321,9 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a `ref` or `tap` names a record or a fixed-length array, never a scalar or another reference [3.2, §8.1] | `check.rs::a_reference_names_a_record_or_a_fixed_length_array`, `check.rs::a_reference_to_a_record_or_a_fixed_length_array_is_accepted` | tested |
 | a charge for a row whose instruction is reserved for a later phase is rejected (§3.9) | `ir::verify::tests::a_charge_for_a_reserved_row_is_rejected` | tested |
 | a procedure parameter and a value parameter never match in a generic signature [4.4, 7.2] | `tests/conformance/check-generic-instances` | tested |
+| a procedure parameter is called like any procedure, and can be passed on to another [7.2] | `tests/conformance/run-procedure-parameters`, `tests/docs/guide/030-8-2-procedure-parameters` | tested |
+| a call through a procedure parameter matches the shape the address was taken with [7.2] | `verify.rs` — the rule itself, against the IR's `proc` type | tested |
+| taking a procedure's address is free; the call through it is charged as entering one [7.2, 8.4] | `verify.rs::charged_event`, `charges.rs::the_statement_condition_and_entry_charges_match_the_source` | tested |
 | lowering never refuses in silence: a `failed` with no diagnostic is an internal error | `tests/lowering.rs::every_program_that_compiles_lowers_to_a_valid_ir` | tested |
 | a `share` is read as `shared m k`, where `k` is its position in its module's declaration order [4.2] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
 | a module's own `share`, read without qualification, is the same instruction [4.1] | `tests/lowering.rs::a_share_is_read_by_its_index_and_a_constant_is_folded` | tested |
@@ -329,7 +360,145 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a selection from a call cannot be the target of `:=` [6] | the grammar: a target is a designator | tested |
 | an owning temporary is released at the end of its statement, a condition's where the condition is consumed (A-011) | `tests/lowering.rs::byte_narrowing_is_checked_and_a_call_result_takes_selectors` | tested |
 | `release` empties its place, so releasing twice frees once (§3.2, A-011) | — | todo (`almbe`) |
+| a frame slot that *is* an aggregate is walked in place at the return, not released as a reference (abi §7, §4 kind 3) | `tests/conformance/run-generic-instances`, `tests/docs/language_reference/010-modules`, `almrt::tests::releasing_an_array_of_owners_frees_every_element` | tested |
+| a call to a procedure with a result names a place to put it (abi §5) | `verify.rs` — the rule itself; `tests/docs/language_reference/010-modules`, whose `void` call discards a result | tested |
+| every symbol `abi.md` §7 lists is declared in the emitted module | `almbe::llvm::preamble` — `debug_assert_eq!` on the two lists | tested |
 | `IndexRange`, `NilReference` and `StaleTap` are carried by `field` and `elem`, each with a site, so [7.5] can print the expression that failed | `tests/lowering.rs` (every `field` and `elem` carries `@n`) | tested |
+
+| the predefined exceptions are [7.5]'s table, in its order, read from the reference | `exception::tests::the_predefined_exceptions_are_the_ones_the_reference_lists_in_its_order` | tested |
+
+## The runtime ABI (`documentation/abi.md`) — Phase 3b
+
+| Rule | Test | Status |
+|---|---|---|
+| the task block's fields and offsets are the ones the document gives (§2) | `abi::tests::the_task_block_matches_the_document` | tested |
+| the frame header is three words, so the slots stay word-aligned (§3) | `abi::tests::the_frame_header_is_three_words_and_the_slots_follow` | tested |
+| generated code calls these entry points and no others (§7) | `abi::tests::every_entry_point_is_in_the_document_and_nothing_else_is` | tested |
+| the slot kinds are the numbers the generated data carries (§4) | `abi::tests::the_slot_kinds_are_the_documented_numbers` | tested |
+| an owning slot and a borrow never collapse: releasing a borrow frees the caller's object [7.2, 7.6] | `abi::tests::an_owning_slot_and_a_borrow_never_collapse` | tested |
+| a status is two values; the exception's identity is in the in-flight record (§6, ADR-006) | `abi::tests::a_status_is_two_values` | tested |
+| a name is mangled as `alm.<module>.<name>`, with no type encoding [4.1] | `abi::tests::a_mangled_name_is_the_qualified_name_and_nothing_more` | tested |
+| the emitted module is `.ll` LLVM will take — `llvm-as` is the grammar, not a second parser | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| a procedure returns a status and writes its result through `%out` (§5) | `almbe emit::the_module_scaffolding_assembles` | tested |
+| every argument is a pointer to a place, never a copy, because a variable argument is a true alias [7.2] | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| `%out` is null for a procedure with no result (§5) | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| every call is followed by a test of the status and a branch; no `invoke`, no landing pad (§6, ADR-006) | `almbe emit::every_program_almbe_emits_assembles` | tested |
+| `int` arithmetic raises `Overflow` rather than wrapping, so each operation is checked [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| a parameter is stored into its frame word, so the frame describes itself to the release walk (§3.1) | `almbe emit::the_module_scaffolding_assembles` | tested |
+| a record is inline wherever it is written — a local, a field, an element; only a `ref` to one is a pointer (§3.1) | `almbe emit::every_program_almbe_emits_assembles`, `tests/conformance/run-records` | tested |
+| a field is reached by word offset, computed from the field *types*; the IR's offsets are units and differ for `byte` (§13.2) | `tests/conformance/run-records`, `tests/docs/guide/033-10-modules` | tested |
+| a type descriptor is emitted per type, and a record holding a `ref` to its own type terminates (§13) | `tests/conformance/run-records` | tested |
+| a member table is named after the descriptor that owns it, so a self-referential record does not emit the name twice (§13) | `tests/conformance/run-records` | tested |
+| a record result is returned by value through `%out`, so a whole record has a slot type (§5, [4.2]) | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| the call site is recorded before the call, because the callee cannot know the caller's (§3, [7.5]) | — | todo |
+| one step per frame unwound, charged on the exit path (§6, [8.4]) | — | todo |
+| a `try` region is not a run-time object: `tryenter` and `tryleave` emit nothing (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a failure inside a `try` goes to that region's dispatch, not out of the frame [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a region reachable only *through* a handler is still a region: a `try` whose body always raises leaves no ordinary edge out of the body (§6.2, §8.5) | `ir::regions::tests::a_region_reachable_only_through_a_handler_is_still_found`, `tests/conformance/run-int-arithmetic` | tested |
+| an unmatched exception chains to the enclosing region, then out of the frame (§6.2) | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a handler naming no exception catches whatever is in flight and must be last [5.2] | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a bare `raise` is a branch and nothing else, keeping the original record [5.1], A-003 | `almbe emit::a_failure_inside_a_try_dispatches_to_its_region` | tested |
+| a `byte` write raises `Overflow` outside 0 to 255, and the check is at the write so one expression narrows once [7.3] | `tests/conformance/lower-byte-and-selectors` | tested |
+| an index is bounds-checked against the length in the object's prefix, raising `IndexRange` [7.3] | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| a `tap` is one word, `(handle << 32) | generation`, and not a pointer (§11) | `tests/conformance/run-stale-tap` | tested |
+| taking a tap reads the handle out of the object's prefix; reaching through one is a table lookup and a compare, charged one step (§11, [8.4]) | `tests/conformance/run-stale-tap` | tested |
+| a `tap` argument given to a `ref` parameter is checked once, at the call (A-010, [8.4]) | `almbe emit::every_program_almbe_emits_assembles` | partial |
+| a computed-length allocation is charged the copy price of the object it creates, over the length and the element type [8.4] | `tests/conformance/lower-allocation` | tested |
+| the deferred calls run in reverse order of recording, on every exit, before the owners are released [5.1] | `tests/conformance/run-defer` | tested |
+| a variable argument of a deferred call is bound by reference, so the call sees its value when it runs [5.1] | `tests/conformance/run-defer` | tested |
+| a `defer` that was never reached records nothing and runs nothing [5.1] | `tests/conformance/run-defer` | tested |
+| a case's `options` are part of its artifact, so the IR snapshot is taken with them, not with the defaults (ir §2, [9.3]) | `almc0 golden::the_ir_of_every_corpus_program_matches_its_snapshot` | tested |
+| the exception numbering is predefined-then-declared, in module and declaration order (§6.1) | `abi::tests::exception_ids_are_the_predefined_table_then_the_declared_ones_in_order` | tested |
+| `div` and `mod` are Euclidean, with `DivideByZero` checked first [7.3] | `tests/conformance/run-int-arithmetic` | tested |
+| the smallest `int` divided by `_1` raises `Overflow`; `mod` there is 0, not an overflow [7.3] | `tests/conformance/run-int-arithmetic`, `consts.rs::euclidean_handles_the_min_int_case` | tested |
+| a handler runs outside its own region and inside the enclosing one (ir §3.6) | `regions::tests::a_handler_runs_outside_its_own_region_and_inside_the_enclosing_one` | tested |
+| a block's entry stack is not the stack at every instruction in it (ir §8.5, abi §6.2) | `regions::tests::the_entry_stack_of_a_block_is_the_stack_before_its_first_instruction` | tested |
+
+## The runtime and the whole chain (`almrt`) — Phase 4
+
+| Rule | Test | Status |
+|---|---|---|
+| a program compiles, links and runs, giving the answer its manifest states | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+| an uncaught exception prints the [7.5] report to **standard error** and exits 1 | `tests/conformance/run-report` | tested |
+| the report names the procedure, the task, the failing expression and the call chain [7.5] | `tests/conformance/run-report` | tested |
+| the report record is captured at the raise, before any frame is popped (ir §6.3) | `tests/conformance/run-report` | tested |
+| output is buffered and reaches the file at a round boundary [8.3] | — | todo |
+| `write`, `writeLine`, `writeErr`, `writeErrLine` [9.2] | `tests/docs/guide/021-1-two-small-programs` | partial |
+| a `proc start` exits 0; an `int start` exits with its value [9.1] | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+| a `return` outside 0 to 255 in `start` raises `Overflow` at the `return` [9.1] | — | todo |
+| the options of [8.9] are read from the section `almbe` baked in, not from a switch | `abi::tests::the_options_section_matches_the_document` | partial |
+| the task block's offsets are the ones compiled code uses (abi §2) | `almrt` compile-time assertions | tested |
+| a frame's storage joins the live size at entry and leaves it at exit [8.5.1] | — | todo |
+| an allocation past the limit raises `OutOfMemory` and answers null [8.5] | `tests/conformance/run-out-of-memory` | tested |
+| the report of a failed allocation names the allocation itself, not the statement around it [7.5] | `tests/conformance/run-out-of-memory` | tested |
+| a frame refused for want of memory is not on the frame list, so its report has no chain [8.5.1], (§3) | `tests/conformance/run-out-of-memory` | partial |
+| a release frees the object, moves its generation on and uncounts its units [7.6] | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | partial (the generation needs `StaleTap`) |
+| releasing a record frees what it owns, depth first and in field order, and answers how many [7.6], [8.4] | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
+| a borrowing member is never released: freeing it would free an object its owner still holds [7.2, 7.6] | `almrt::tests::a_borrowing_member_is_not_released` | tested |
+| a fresh object's payload comes back zeroed, so an `int` field reads 0 and a `ref` field reads `nil` [7.6] (abi §11) | `almrt::tests::a_fresh_object_is_zeroed`, `tests/conformance/run-array-of-refs` | tested |
+| releasing a `ref array` whose elements own references walks every element by the one-row element table, in index order [7.6] (abi §13 kind 2) | `almrt::tests::releasing_an_array_of_owners_frees_every_element`, `tests/conformance/run-array-of-refs` | tested |
+| `release` empties its place and releasing `nil` frees nothing, so release is idempotent (ir §3.4) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
+| an object's payload in bytes and its size in units are different questions; a `byte` is an eighth of a unit [8.4] | `almrt::tests::an_arrays_shape_follows_the_unit_table` | tested |
+| an array's `units` in its descriptor is the units of **one** element, so `1 + n × size(T)` prices an array of records as records [8.4] (§13) | `almrt::tests::an_arrays_shape_follows_the_unit_table`, `tests/conformance/run-array-of-refs` | tested |
+| a record's size is a property of its type, so the descriptor carries it and the length at the call site is 0 (§13) | `almrt::tests::releasing_a_record_frees_what_it_owns_depth_first` | tested |
+| a `tap` does not keep its object alive, and reaching through it after the release raises `StaleTap` [7.6] | `tests/conformance/run-stale-tap`, `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on` | tested |
+| a released handle is reused, so the generation is what separates its occupants (§11) | `almrt::tests::a_released_handle_is_reused_and_its_generation_moves_on`, `tests/conformance/run-stale-tap` | tested |
+| a tap of `nil` is 0 and dereferences to null without raising: that is `NilReference`'s question (§11) | `almrt::tests::the_tap_of_nil_is_zero_and_raises_nothing` | tested |
+| a deferred call that fails replaces the exception already on its way out, and the remaining records still run [5.1] | `tests/conformance/run-defer` | partial (the replacement is not pinned) |
+| `len(a)` for any array, read from the object prefix; `nil` raises `NilReference` [9] | `tests/conformance/run-library` | tested |
+| `ord`, `chr` with `InvalidCharacter` outside the code points [9] | `tests/conformance/run-library` | tested |
+| `intStr`, `charStr`, `strInt` and [9.2]'s number text: digits, an optional `-`, leading zeros, no `+` | `tests/conformance/run-library` | tested |
+| `strInt` raises `FormatError` on text that is not a number and `Overflow` on one out of range [9.2] | `tests/conformance/run-library` | partial (`Overflow` is not pinned) |
+| `readLine()` answers the line without its terminator, or `nil` at end of input [9.2] | `tests/docs/guide/022-1-two-small-programs` | tested |
+| text is UTF-8 and the encoding happens at the edges; bytes read as text that are not valid UTF-8 raise `BadEncoding` [9.2], [7.5] | `text::tests::bytes_that_are_not_utf8_are_bad_encoding` | tested |
+| text written that holds a value which is not a Unicode code point raises `BadEncoding` [7.5] | `text::tests::a_char_that_is_not_a_code_point_is_bad_encoding_on_the_way_out` | tested |
+| `args()` answers the command line without the program name, as a `ref array of String` [9.1] | `tests/conformance/run-args`, `stdlib::tests::args_skips_the_program_name_and_copies_each_time` | tested |
+| each task gets its own copy of the arguments, so two calls are two objects [9.1] | `tests/conformance/run-args`, `stdlib::tests::args_skips_the_program_name_and_copies_each_time` | partial (one task; the per-task part needs Phase 6) |
+| `hashInt`, `hashString`: 64-bit FNV-1a with the top bit cleared, the same everywhere [9] | `almrt::tests::the_hashes_are_the_published_fnv1a`, `tests/conformance/run-library` | tested |
+| `assert(c)` raises `AssertFailed`, and the report shows the source text of `c` [9] | `tests/conformance/run-library` | partial (the report text is not pinned) |
+| the bit operations never overflow and the wrap operations never raise [9.5] | `tests/conformance/run-library` | tested |
+| `shl`/`shr` by 64 or more give 0, or 0 or -1 by the sign; the rotates take the count modulo 64 [9.5] | `tests/conformance/run-library` | tested |
+| `shl`, `shr`, `rotl`, `rotr` raise `NegativeSize` on a negative count [9.5] | — | todo |
+| `gcd` is non-negative, with `gcd(0, 0) = 0` [9.5] | `tests/conformance/run-library` | tested |
+| `divide(a, b, k)` is the quotient rounded once to scale `k`, whatever the operands' scales [7.4], [9.5] | `tests/conformance/run-fixed` | tested |
+| `rescale(x, k)` changes the scale, filling zeros when `k` is larger [7.4] | `tests/conformance/run-fixed` | tested |
+| a call with a mode rounds as the mode says and never raises `LostPrecision` [7.4] | `tests/conformance/run-fixed` | tested |
+| a rounding-mode byte means the same thing in the artifact, in the ABI and in the runtime (ir §3.3, abi §12.1) | `dec::tests::a_mode_byte_means_what_the_artifact_says_it_means` | tested |
+| `floor`, `ceiling` and `truncate` round the three ways, and are not rounding steps [7.4], [9.5] | `dec::tests::whole_rounds_the_three_ways_the_table_names`, `tests/conformance/run-fixed` | tested |
+| `units(x)` is the coefficient and `truncate(x)` is the value [9.5] | `dec::tests::units_is_the_coefficient_and_truncate_is_the_value`, `tests/conformance/run-fixed` | tested |
+| `fromUnits(n, k)` places the point without computing, `i64::MIN` included [9.5] | `dec::tests::from_units_places_the_point_without_computing` | tested |
+| `abs` of the smallest `int` raises `Overflow` [9.5] | `dec::tests::abs_of_the_smallest_int_overflows` | tested |
+| `power(b, e)` on an `int`: `NegativeSize` on a negative `e`, `Overflow` as usual, `power(b, 0)` is 1 [9.5] | `dec::tests::int_power_is_checked_at_both_ends`, `tests/conformance/run-fixed` | tested |
+| `power(b, e)` on a `fixed` is exact and unrolls into charged multiplies, so a large `e` is not one step [8.4], [9.5] | `tests/conformance/run-fixed` | partial (the charge is emitted; nothing reads the balance yet) |
+| `min` and `max` on `fixed` take the larger scale of their operands [9.5] | `tests/conformance/run-fixed` | tested |
+| `sign(x)` is -1, 0 or 1 on either kind of number [9.5] | `tests/conformance/run-fixed`, `dec::tests::the_int_comparisons_answer_as_the_table_says` | tested |
+| `fixedStr(x)` writes all the scale digits (`-1.50`, `0.00`, `7`) [9.2] | `tests/conformance/run-fixed` | tested |
+| `strFixed(s, k)` is a rounding step, and raises `FormatError` or `NilReference` [9.2], [7.4] | `dec::tests::parsing_more_digits_than_the_scale_is_a_rounding_step`, `tests/conformance/run-fixed` | tested |
+| an `int` argument of a `fixed` built-in is scale 0, through one conversion and not a second procedure [7.4] | `tests/conformance/run-fixed` | tested |
+| a compiler-emitted runtime helper is not a library name, so a program cannot call one (abi §12.1) | `library::tests::an_emitted_helper_is_not_callable_from_source`, `library::tests::the_emitted_helpers_match_the_document` | tested |
+| a corpus case whose manifest will not load is reported, not dropped from the gate | `almbe run` (mutation-tested) | tested |
+| `--depth` is enforced at `alm_enter`, raising `StackOverflow` [8.9] | `tests/conformance/run-stack-overflow` | tested |
+| `--strict-steps` raises `OutOfSteps` at the next charge once the balance is spent [8.4] | `tests/conformance/run-strict-steps` | tested |
+| the balance is set to `N` at the raise, so handlers and deferred calls can run [8.4] | `tests/conformance/run-out-of-steps-caught` (mutation-tested: the program never terminates) | tested |
+| a refresh **adds** `N` and caps at `N`, so an overspent task idles for as many rounds as it owes [8.4] | `tests/conformance/run-strict-steps` | partial (the strict path; the parking path needs a second task) |
+| a corpus program that does not terminate is a failure of the gate, named, not a hang | `almbe run::wait_or_kill` (mutation-tested) | tested |
+| the archive the gate links against is the one just built, not whatever was there | `almbe run::runtime_archive` | tested |
+| a `std` procedure in the runtime follows the ordinary convention (abi §12) | `almbe run::every_program_that_builds_gives_the_answer_its_manifest_states` | tested |
+| the Alúma-written part of `std` is compiled by the same compiler as a user program, from `--std` [9.4] | `tests/conformance/std`, `tests/conformance/std-tests` | tested |
+| `std` is loaded first, whether or not it has a source file: every module imports it [4.1], [4.2] | `load::tests::std_is_always_first` | tested |
+| a `std.alm` on `--path` is **not** the standard library: `std` cannot be declared [4.1] | `load::tests::a_std_alm_on_the_module_path_is_not_the_standard_library` | tested |
+| `concat`, `stringcmp`, `stringEqual`: a new string, lexicographic order of char codes, same length and characters [9] | `tests/conformance/std-tests` | tested |
+| `substring(s, start, n)`: at most `n`, `IndexRange` outside 0 to `len(s)`, `NegativeSize` for a negative `n` [9.4] | `tests/conformance/std-tests` | tested |
+| `find(s, t, from)`: the lowest index at or after `from`, or -1; an empty `t` is found at `from`; `IndexRange` on `from` [9.4] | `tests/conformance/std-tests` | tested |
+| `startsWith`, `endsWith` [9.4] | `tests/conformance/std-tests` | tested |
+| `join(parts, sep)` puts `sep` between the parts [9.4] | `tests/conformance/std-tests` | tested |
+| `split(s, sep)`: at least one element, adjacent separators give empty pieces, an empty `sep` raises `FormatError` [9.4] | `tests/conformance/std-tests` | tested |
+| `repeat(s, n)`: `n` copies, `NegativeSize` for a negative `n` [9.4] | `tests/conformance/std-tests` | tested |
+| `padLeft`, `padRight`: to `width` with `c`, and a **copy** of `s` when it is already long enough [9.4] | `tests/conformance/std-tests` | tested |
+| `trim(s)` removes space, tab, line feed and carriage return, and nothing else [9.4] | `tests/conformance/std-tests` | tested |
+| a `tap` argument given to a polymorphic built-in is converted like any other, since no runtime procedure takes a tap (A-010, abi §5) | `tests/conformance/std-tests` (`len` on a `tap array of char`) | tested |
+| a selection through a `tap array of T` is charged as a tap, not as a ref [8.4] (ir §3.8) | `tests/conformance/std`, `tests/conformance/std-tests` | tested |
+| a test module is named after what it tests with `Test` at the end, checks with `assert`, returns 0 (style guide §14) | `tests/conformance/std-tests` | tested |
 
 ## Runtime [7.5], [8], [9] — Phase 4 onward
 
@@ -337,4 +506,6 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 |---|---|---|
 | each of the 22 predefined exceptions is raised where the table says | — | todo |
 | the `uncaught` and `failed` report forms | — | todo |
-| exit statuses 0, the `int` form, 1, 130, 143 | — | todo |
+| exit statuses 0, the `int` form, 1 for uncaught [9.1] | `tests/conformance/run-exit-status`, `tests/conformance/run-exit-overflow`, `tests/conformance/run-report` | tested |
+| a returned status outside 0 to 255 is the `return` raising `Overflow`, not a truncation to the low byte [9.1] | `tests/conformance/run-exit-overflow` | tested |
+| exit statuses 130 and 143, for the signals of [8.11] | — | todo |

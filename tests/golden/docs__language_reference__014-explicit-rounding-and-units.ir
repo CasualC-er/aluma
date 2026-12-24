@@ -1,0 +1,171 @@
+program main=ExplicitRoundingAndUnits
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(7,3)
+  7 fixed(7,2)
+  8 fixed(7,4)
+  9 fixed(1,1)
+  10 fixed(3,3)
+  11 fixed(2,2)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 10 scale 1
+  10 fixed 80 scale 1
+  11 fixed 2675 scale 3
+  12 fixed 100 scale 2
+  13 fixed 300 scale 2
+  14 fixed 25 scale 1
+  15 int 5
+  16 fixed 1250 scale 2
+  17 int 256
+  18 int 255
+module std (elided: see conformance__std.ir)
+module ExplicitRoundingAndUnits
+  proc ExplicitRoundingAndUnits::start params=0 result=2 places=0 defers=0
+    slot 0 : 6 owns
+    slot 1 : 7 owns
+    slot 2 : 8 owns
+    slot 3 : 2
+    slot 4 : 9 owns
+    slot 5 : 9 owns
+    slot 6 : 6 owns
+    slot 7 : 10 owns
+    slot 8 : 7 owns
+    slot 9 : 11 owns
+    slot 10 : 11 owns
+    slot 11 : 8 owns
+    slot 12 : 9 owns
+    slot 13 : 9 owns
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 11 owns
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 3
+    slot 26 : 2
+    slot 27 : 3
+    site 0 "divide(1v0, 8v0, 3)"
+    site 1 "a := divide(1v0, 8v0, 3)"
+    site 2 "rescale(2v675, 2, RoundHalfEven)"
+    site 3 "b := rescale(2v675, 2, RoundHalfEven)"
+    site 4 "divide(1v00, 3v00, 4, RoundHalfAway)"
+    site 5 "c := divide(1v00, 3v00, 4, RoundHalfAway)"
+    site 6 "floor(_2v5)"
+    site 7 "_2v5"
+    site 8 "n := floor(_2v5)"
+    site 9 "units(12v50)"
+    site 10 "n + units(12v50)"
+    site 11 "sign(c)"
+    site 12 "n + units(12v50) + sign(c)"
+    site 13 "n := n + units(12v50) + sign(c)"
+    site 14 "n mod 256"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k9
+      load s5 k10
+      chargedyn fixedmul s4 s5
+      ddiv s6 s4 s5 scale=3 - exact @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s6
+      chargedyn release s6
+      release s6 @1
+      chargedyn release s5
+      release s5 @1
+      chargedyn release s4
+      release s4 @1
+      charge 1 stmt
+      load s7 k11
+      rescale s8 s7 scale=2 RoundHalfEven exact @2
+      chargedyn release s1
+      release s1 @2
+      move s1 s8
+      chargedyn release s8
+      release s8 @3
+      chargedyn release s7
+      release s7 @3
+      charge 1 stmt
+      load s9 k12
+      load s10 k13
+      chargedyn fixedmul s9 s10
+      ddiv s11 s9 s10 scale=4 RoundHalfAway exact @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s11
+      chargedyn release s11
+      release s11 @5
+      chargedyn release s10
+      release s10 @5
+      chargedyn release s9
+      release s9 @5
+      charge 1 stmt
+      load s12 k14
+      dneg s13 s12
+      load s14 k15
+      s15 = call std::fixed$whole(s13, s14) @6
+      copy s3 s15
+      chargedyn release s13
+      release s13 @8
+      chargedyn release s12
+      release s12 @8
+      charge 1 stmt
+      load s16 k16
+      s17 = call std::fixed$units(s16) @9
+      iadd s18 s3 s17 @10
+      s19 = call std::fixed$sign(s2) @11
+      iadd s20 s18 s19 @12
+      copy s3 s20
+      chargedyn release s16
+      release s16 @13
+      charge 1 stmt
+      load s22 k17
+      imod s23 s3 s22 @14
+      copy s21 s23
+      load s24 k0
+      le s25 s24 s21
+      brif s25 L1 L2
+    L1:
+      load s26 k18
+      le s27 s21 s26
+      brif s27 L3 L2
+    L2:
+      raise ::Overflow @14
+    L3:
+      ret s21
+    L4:
+      ret

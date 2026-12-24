@@ -6,6 +6,7 @@ pub mod ast;
 pub mod check;
 pub mod consts;
 pub mod generic;
+pub mod instance;
 pub mod lex;
 pub mod library;
 pub mod load;

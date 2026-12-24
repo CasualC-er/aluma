@@ -323,7 +323,10 @@ def write_test(
         f"main = {mod}.alm",
     ]
     if block.disposition == "run":
-        lines.append("exit = 0")
+        # `any`, not 0: the document states no exit status for this example, and a
+        # default of 0 would make the case assert something the document never claimed.
+        # Pin it by hand once the program's status is known.
+        lines.append("exit = any")
         if expected is not None:
             lines += ["", "[stdout]", expected.body.rstrip("\n")]
             block.reason = f"output from the block at line {expected.line}"

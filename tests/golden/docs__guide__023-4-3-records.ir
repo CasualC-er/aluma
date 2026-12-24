@@ -17,5 +17,20 @@ total-memory=1073741824
 types
   0 record Records::Point { x:1@1, y:1@2 }
   1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
 constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+module std (elided: see conformance__std.ir)
 module Records

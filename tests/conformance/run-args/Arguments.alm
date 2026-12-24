@@ -1,0 +1,28 @@
+# [9.1]: "`args()` returns the command-line arguments as a `ref array of String`, not
+# including the program name. Each task gets its own copy."
+
+proc start(): int
+  var a: ref array of String;
+  var b: ref array of String;
+  var i: int;
+begin
+  a := args();
+  i := 0;
+  while i < len(a) do
+    writeLine(a[i]);
+    i := i + 1;
+  end;
+
+  # A second call is a second array. Were it the same object, releasing `a` below would
+  # leave `b` naming freed storage, and the release at the end of `start` a double free.
+  b := args();
+  if b ~ a then
+    writeLine("shared");
+  end;
+  writeLine(intStr(len(b)));
+
+  a := nil;
+  # `b` still reads, because it was never `a`.
+  writeLine(b[0]);
+  return len(b);
+end;

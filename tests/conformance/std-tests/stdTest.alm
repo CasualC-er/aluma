@@ -1,0 +1,228 @@
+# The tests for `lib/std/std.alm`, per style guide §14: a main module that checks with
+# `assert` and returns 0. `std` needs no import [4.1].
+#
+# One `assert` per thing, and the exceptions of [9.4] are checked by catching them: a
+# `try` whose body raises `Unreached` after the call is how "this must raise" is written
+# without a test framework.
+
+exception Unreached;
+
+proc checkConcat()
+begin
+  assert(stringEqual(concat("ab", "cde"), "abcde"));
+  assert(len(concat("", "")) = 0);
+  assert(stringEqual(concat("", "x"), "x"));
+  assert(stringEqual(concat("x", ""), "x"));
+end;
+
+proc checkCompare()
+begin
+  assert(stringcmp("a", "b") = _1);
+  assert(stringcmp("b", "a") = 1);
+  assert(stringcmp("a", "a") = 0);
+  # "lexicographic order of char codes" [9]: a prefix is less than what extends it.
+  assert(stringcmp("ab", "abc") = _1);
+  assert(stringcmp("abc", "ab") = 1);
+  assert(stringcmp("", "") = 0);
+  # Not alphabetical: 'Z' is 90 and 'a' is 97.
+  assert(stringcmp("Z", "a") = _1);
+end;
+
+proc checkEqual()
+begin
+  assert(stringEqual("abc", "abc"));
+  assert(not stringEqual("abc", "abd"));
+  # Different lengths are unequal without comparing a character.
+  assert(not stringEqual("ab", "abc"));
+  assert(stringEqual("", ""));
+end;
+
+proc checkSubstring()
+begin
+  assert(stringEqual(substring("hello", 1, 3), "ell"));
+  # "at most `n` of them": a tail shorter than `n` is not an error.
+  assert(stringEqual(substring("hello", 3, 99), "lo"));
+  assert(len(substring("hello", 5, 1)) = 0);
+  assert(len(substring("hello", 0, 0)) = 0);
+end;
+
+proc checkSubstringRaises()
+  var caught: int;
+  var s: String;
+begin
+  caught := 0;
+  try
+    s := substring("hello", 6, 1);
+    raise Unreached;
+  catch IndexRange do
+    caught := caught + 1;
+  end;
+  try
+    s := substring("hello", _1, 1);
+    raise Unreached;
+  catch IndexRange do
+    caught := caught + 1;
+  end;
+  try
+    s := substring("hello", 0, _1);
+    raise Unreached;
+  catch NegativeSize do
+    caught := caught + 1;
+  end;
+  assert(caught = 3);
+end;
+
+proc checkFind()
+begin
+  assert(find("hello", "ll", 0) = 2);
+  assert(find("hello", "l", 3) = 3);
+  assert(find("hello", "z", 0) = _1);
+  # "an empty `t` is found at `from`", including at the very end.
+  assert(find("hello", "", 2) = 2);
+  assert(find("hello", "", 5) = 5);
+  # A pattern longer than what is left is not found.
+  assert(find("hello", "lloworld", 0) = _1);
+end;
+
+proc checkFindRaises()
+  var caught: int;
+  var n: int;
+begin
+  caught := 0;
+  try
+    n := find("hello", "l", 6);
+    raise Unreached;
+  catch IndexRange do
+    caught := caught + 1;
+  end;
+  assert(caught = 1);
+end;
+
+proc checkEnds()
+begin
+  assert(startsWith("hello", "he"));
+  assert(not startsWith("hello", "eh"));
+  assert(startsWith("hello", ""));
+  # A pattern longer than the string starts nothing.
+  assert(not startsWith("he", "hello"));
+  assert(endsWith("hello", "lo"));
+  assert(not endsWith("hello", "ol"));
+  assert(endsWith("hello", ""));
+  assert(not endsWith("lo", "hello"));
+end;
+
+proc checkJoin()
+  var parts: ref array of String;
+begin
+  parts := new(array of String, 3);
+  parts[0] := "a";
+  parts[1] := "b";
+  parts[2] := "c";
+  assert(stringEqual(join(parts, "-"), "a-b-c"));
+  assert(stringEqual(join(parts, ""), "abc"));
+  parts := new(array of String, 0);
+  assert(len(join(parts, "-")) = 0);
+end;
+
+proc checkSplit()
+  var parts: ref array of String;
+begin
+  parts := split("a,b,c", ",");
+  assert(len(parts) = 3);
+  assert(stringEqual(parts[0], "a"));
+  assert(stringEqual(parts[2], "c"));
+  # "adjacent separators give empty pieces".
+  parts := split("a,,b", ",");
+  assert(len(parts) = 3);
+  assert(len(parts[1]) = 0);
+  # "always with at least one element".
+  parts := split("", ",");
+  assert(len(parts) = 1);
+  assert(len(parts[0]) = 0);
+  # A separator at each end gives an empty piece at each end.
+  parts := split(",a,", ",");
+  assert(len(parts) = 3);
+  assert(len(parts[0]) = 0);
+  assert(len(parts[2]) = 0);
+  # A multi-character separator.
+  parts := split("a::b", "::");
+  assert(len(parts) = 2);
+  assert(stringEqual(parts[1], "b"));
+end;
+
+proc checkSplitRaises()
+  var caught: int;
+  var parts: ref array of String;
+begin
+  caught := 0;
+  try
+    parts := split("abc", "");
+    raise Unreached;
+  catch FormatError do
+    caught := caught + 1;
+  end;
+  assert(caught = 1);
+end;
+
+proc checkRepeat()
+begin
+  assert(stringEqual(repeat("ab", 3), "ababab"));
+  assert(len(repeat("ab", 0)) = 0);
+  assert(len(repeat("", 5)) = 0);
+end;
+
+proc checkRepeatRaises()
+  var caught: int;
+  var s: String;
+begin
+  caught := 0;
+  try
+    s := repeat("ab", _1);
+    raise Unreached;
+  catch NegativeSize do
+    caught := caught + 1;
+  end;
+  assert(caught = 1);
+end;
+
+proc checkPad()
+begin
+  assert(stringEqual(padLeft("7", 3, '0'), "007"));
+  assert(stringEqual(padRight("7", 3, '0'), "700"));
+  # "a copy of `s` if it is already long enough" — a copy, not the same object.
+  assert(stringEqual(padLeft("abcd", 2, '0'), "abcd"));
+  assert(not (padLeft("abcd", 2, '0') ~ padLeft("abcd", 2, '0')));
+  assert(stringEqual(padRight("abcd", 4, '0'), "abcd"));
+end;
+
+proc checkTrim()
+begin
+  assert(stringEqual(trim("  x  "), "x"));
+  assert(stringEqual(trim("\tx\n"), "x"));
+  assert(stringEqual(trim("\r\nx\r\n"), "x"));
+  assert(len(trim("   ")) = 0);
+  assert(stringEqual(trim("x"), "x"));
+  # Only the four characters [9.4] names: an inner space stays.
+  assert(stringEqual(trim(" a b "), "a b"));
+end;
+
+proc start(): int
+begin
+  checkConcat();
+  checkCompare();
+  checkEqual();
+  checkSubstring();
+  checkSubstringRaises();
+  checkFind();
+  checkFindRaises();
+  checkEnds();
+  checkJoin();
+  checkSplit();
+  checkSplitRaises();
+  checkRepeat();
+  checkRepeatRaises();
+  checkPad();
+  checkTrim();
+  writeLine("std ok");
+  return 0;
+end;

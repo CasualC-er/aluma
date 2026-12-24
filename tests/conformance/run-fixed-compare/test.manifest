@@ -1,0 +1,8 @@
+# name: decimals compare by value, not by address
+# source: documentation/language_reference.md:7.4
+mode = run
+main = Compare.alm
+exit = 0
+
+[stdout]
+63

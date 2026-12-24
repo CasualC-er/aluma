@@ -1,0 +1,26 @@
+# A record that owns a reference, which is the ordinary shape of a list.
+#
+# Overwriting the head releases the chain it held, depth first and in field order
+# [7.6], so the loop runs a hundred rounds in a bounded live size.
+type Node is record
+  value: int;
+  tail: ref Node;
+end;
+
+proc start(): int
+  var head: ref Node;
+  var i: int;
+begin
+  i := 0;
+  while i < 100 do
+    head := new(Node);
+    head.value := 1;
+    head.tail := new(Node);
+    head.tail.value := 2;
+    head.tail.tail := new(Node);
+    head.tail.tail.value := 3;
+    i := i + 1;
+  end;
+  writeLine("chain ok");
+  return head.value + head.tail.value + head.tail.tail.value;
+end;

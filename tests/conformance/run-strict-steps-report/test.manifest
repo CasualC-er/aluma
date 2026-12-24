@@ -1,0 +1,11 @@
+# name: a frame that has evaluated nothing names no expression in its report
+# source: documentation/language_reference.md:7.5
+mode = run
+main = Spin.alm
+options = --strict-steps --steps 200
+exit = 1
+
+[stdout] exact
+
+[stderr]
+uncaught OutOfSteps in Spin::start (task 1)

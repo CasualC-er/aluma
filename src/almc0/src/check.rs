@@ -144,6 +144,16 @@ pub struct Facts {
     /// The signature table, built here and needed again by lowering, which must know a
     /// call's result type and which of its parameters are `ref`.
     pub sigs: crate::sig::Signatures,
+    /// Every constant-expression argument the checker folded, by the argument's span:
+    /// the `k` of `divide`, `rescale`, `strFixed` and `fromUnits`, and the exponent of
+    /// `power` on a `fixed` base [7.4, 9.5].
+    ///
+    /// Lowering needs each of them — the scale of a `divide` is not in its operands —
+    /// and must not fold them again. Folding one can need the scale of a *variable*,
+    /// which only the type graph has, and `scaleOf` folds in every expression position;
+    /// a second copy of that walk would be a second chance to disagree about which
+    /// programs fold at all.
+    pub folded: BTreeMap<Span, i64>,
     /// The right-hand sides that **are** a single rounding step [7.4], by span.
     ///
     /// Recorded here rather than recomputed in lowering, because deciding it needs to
@@ -182,6 +192,7 @@ pub fn check(
     let _instances = crate::generic::check(loaded, types, consts, &sigs, diags);
     let mut expr_types: BTreeMap<Span, Typed> = BTreeMap::new();
     let mut single_rounding: BTreeSet<Span> = BTreeSet::new();
+    let mut folded: BTreeMap<Span, i64> = BTreeMap::new();
     for m in &loaded.modules {
         let Some(program) = &m.program else { continue };
         for decl in &program.decls {
@@ -207,6 +218,7 @@ pub fn check(
                     borrows: BTreeSet::new(),
                     expr_types: &mut expr_types,
                     single_rounding: &mut single_rounding,
+                    folded: &mut folded,
                     sigs: &sigs,
                     proc_params: BTreeMap::new(),
                     result,
@@ -278,6 +290,7 @@ pub fn check(
                     borrows,
                     expr_types: &mut expr_types,
                     single_rounding: &mut single_rounding,
+                    folded: &mut folded,
                     sigs: &sigs,
                     proc_params,
                     result: sig.and_then(|s| s.result),
@@ -295,6 +308,7 @@ pub fn check(
         expr_types,
         sigs,
         single_rounding,
+        folded,
     }
 }
 
@@ -562,6 +576,8 @@ struct Checker<'a, 'd> {
     expr_types: &'d mut BTreeMap<Span, Typed>,
     /// Right-hand sides that are a single rounding step, for lowering (7.4).
     single_rounding: &'d mut BTreeSet<Span>,
+    /// See [`Facts::folded`].
+    folded: &'d mut BTreeMap<Span, i64>,
     /// Every user procedure in the program [7.2].
     sigs: &'a crate::sig::Signatures,
     /// The procedure parameters of the procedure being checked. They are second-class
@@ -1250,11 +1266,13 @@ impl Checker<'_, '_> {
         {
             return Typed::Known(*id);
         }
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        let home = self.symbol_home(written);
+        let module = home.as_str();
         if let Some(names) = self.symbols.modules.get(module)
             && let Some(symbol) = names.by_name.get(&q.name.text)
         {
@@ -1282,7 +1300,10 @@ impl Checker<'_, '_> {
                 // signature table. What cannot be *done* with it — assignment — is
                 // `is_variable`'s business, not this one's.
                 SymbolKind::Share => {
-                    return match self.sigs.share(module, &q.name.text) {
+                    // The *instance's* share, not the generic module's: "shared values
+                    // ... exist once per instance" [4.4], and only the instance's entry
+                    // has the arguments put in.
+                    return match self.sigs.share(&self.sig_home(Some(written)), &q.name.text) {
                         Some(Some(id)) => Typed::Known(id),
                         // Declared, but its type did not resolve: already reported.
                         Some(None) | None => Typed::Unknown,
@@ -1365,6 +1386,31 @@ impl Checker<'_, '_> {
         library::lookup(&q.name.text).map(|l| l.name)
     }
 
+    /// A `std` procedure with a signature: checked and typed from the table.
+    ///
+    /// `std` as the module, not the current one, which is what separates this from
+    /// `user_call`: the name reached here through `library_call`, so it is the library's
+    /// and not the program's, and [4.1]'s hiding rules were applied there.
+    fn library_sig_call(&mut self, call: &Call, name: &str) -> Option<Typed> {
+        let sig = self.sigs.get(alm_core::library::MODULE, name)?.clone();
+        // Three names are overloaded by arity: [9.2] gives `write(s)`, `writeLine(s)`
+        // and `readLine()` on the standard streams, and [9.3] gives `write(f, s)`,
+        // `writeLine(f, s)` and `readLine(f)` on any `File`. Only the stream forms have
+        // signatures -- [9.3] is a later slice -- so the file form is left alone rather
+        // than reported as the wrong number of arguments for the stream one.
+        let file_form = matches!(name, "write" | "writeLine" | "readLine")
+            && call.args.len() == sig.params.len() + 1;
+        if file_form {
+            return Some(Typed::Unknown);
+        }
+        self.check_args(call, &sig.params, None);
+        Some(if sig.has_result {
+            sig.result.map_or(Typed::Unknown, Typed::Known)
+        } else {
+            Typed::Unknown
+        })
+    }
+
     /// "A call to a procedure with a result is an expression; as a statement it must be
     /// written `void f(...)`, which discards the result. A call to a procedure without a
     /// result is a statement and cannot be written with `void`" [7.2, 5].
@@ -1414,10 +1460,7 @@ impl Checker<'_, '_> {
         {
             return Some(*has_result);
         }
-        let module = match &call.callee.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(call.callee.module.as_ref().map(|m| m.text.as_str()));
         self.sigs
             .get(&module, &call.callee.name.text)
             .map(|s| s.has_result)
@@ -1430,6 +1473,33 @@ impl Checker<'_, '_> {
         self.types
             .interned_ref_array_of_char()
             .map_or(Typed::Unknown, Typed::Known)
+    }
+
+    /// The module a qualified name means in the **signature** table.
+    ///
+    /// An instance alias is not a module of the program [4.4]: `Numbers::push` is a
+    /// procedure of the instance, and the instance's procedures "exist once per
+    /// instance" with the arguments put in, so the table holds them under the instance's
+    /// own module name and not the generic module's.
+    fn sig_home(&self, written: Option<&str>) -> String {
+        let written = written.unwrap_or(self.module);
+        self.types
+            .instance_module(self.module, written)
+            .unwrap_or_else(|| written.to_owned())
+    }
+
+    /// The module a qualified name means in the **symbol** table.
+    ///
+    /// The other direction: the symbol table is built from source, and an instance has no
+    /// source of its own, so a name into an instance is looked up in the generic module
+    /// that declares it. Which of the two a lookup wants is the difference between asking
+    /// *whether* a name exists and asking what its type is.
+    fn symbol_home(&self, written: &str) -> String {
+        self.symbols
+            .modules
+            .get(self.module)
+            .and_then(|m| m.instances.get(written))
+            .map_or_else(|| written.to_owned(), |(generic, _)| generic.clone())
     }
 
     /// How a callee is written, for a diagnostic.
@@ -1469,10 +1539,7 @@ impl Checker<'_, '_> {
                 Typed::Unknown
             });
         }
-        let module = match &call.callee.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(call.callee.module.as_ref().map(|m| m.text.as_str()));
         let sig = self.sigs.get(&module, &call.callee.name.text)?.clone();
         self.check_args(call, &sig.params, Some(sig.span));
         Some(if sig.has_result {
@@ -1625,10 +1692,7 @@ impl Checker<'_, '_> {
             }
             return;
         }
-        let module = match &d.base.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(d.base.module.as_ref().map(|m| m.text.as_str()));
         let Some(sig) = self.sigs.get(&module, &d.base.name.text).cloned() else {
             // Not a procedure at all. If it is a variable, the type error below says so;
             // if it is nothing, resolution has already reported it.
@@ -1893,9 +1957,18 @@ impl Checker<'_, '_> {
                 self.number_arg(call, &args, 0, name);
                 self.predefined_string()
             }
-            // Every other library name: its signature is ordinary library code, or one
-            // of the task, handle and view built-ins, both of which are later slices.
-            _ => Typed::Unknown,
+            // Every other `std` name is an ordinary procedure with an ordinary
+            // signature -- the runtime-supplied ones of abi §12, and the rest compiled
+            // from `lib/std/std.alm` -- so it is checked and typed from the table like
+            // any other call, with `std` as the module. The task, handle and view
+            // built-ins have no signature yet and still answer `Unknown`.
+            //
+            // This arm answered `Unknown` for all of them, which typed `strInt(s)` as
+            // nothing. A call in statement position still lowered, because lowering
+            // reads the signature itself when the checker has no type; a call *inside*
+            // an expression did not, and `total + strInt(line)` was refused with no
+            // diagnostic at all. One missing type, two very different symptoms.
+            _ => self.library_sig_call(call, name).unwrap_or(Typed::Unknown),
         }
     }
 
@@ -1919,10 +1992,7 @@ impl Checker<'_, '_> {
             );
             return Typed::Unknown;
         };
-        let module = match &d.base.module {
-            Some(m) => m.text.clone(),
-            None => self.module.to_owned(),
-        };
+        let module = self.sig_home(d.base.module.as_ref().map(|m| m.text.as_str()));
         let Some(sig) = self.sigs.get(&module, &d.base.name.text).cloned() else {
             self.diags.error(
                 call.args[0].span,
@@ -2178,6 +2248,8 @@ impl Checker<'_, '_> {
             );
             return None;
         }
+        // Recorded for lowering, which needs the number and must not fold it again.
+        self.folded.insert(e.span, n);
         Some(n as u32)
     }
 
@@ -2320,11 +2392,13 @@ impl Checker<'_, '_> {
         if q.module.is_none() && self.locals.contains_key(&q.name.text) {
             return true;
         }
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        let home = self.symbol_home(written);
+        let module = home.as_str();
         self.symbols
             .modules
             .get(module)
@@ -2339,11 +2413,13 @@ impl Checker<'_, '_> {
         if q.module.is_none() && self.locals.contains_key(&q.name.text) {
             return None;
         }
-        let module = q
+        let written = q
             .module
             .as_ref()
             .map(|m| m.text.as_str())
             .unwrap_or(self.module);
+        let home = self.symbol_home(written);
+        let module = home.as_str();
         let Some(symbol) = self
             .symbols
             .modules
@@ -2702,7 +2778,7 @@ mod tests {
         }
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = crate::load::load(&dir.join(files[0].0), &[], &mut sources, &mut diags);
+        let loaded = crate::load::load(&dir.join(files[0].0), &[], None, &mut sources, &mut diags);
         assert!(
             !diags.has_errors(),
             "the test source must parse: {:?}",

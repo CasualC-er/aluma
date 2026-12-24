@@ -1,0 +1,208 @@
+program main=Money
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=4096
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Money::Money { amount:2@1, tag:3@3 }
+  1 record Money::Line { price:4@1, count:3@5 }
+  2 fixed(20,2)
+  3 int
+  4 named Money::Money 0
+  5 char
+  6 refarray 5
+  7 bool
+  8 refarray 6
+  9 taparray 5
+  10 named Money::Line 1
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 125 scale 2
+  10 int 7
+  11 fixed 250 scale 2
+  12 int 3
+  13 int 8
+  14 int 300
+  15 text "survived"
+  16 int 255
+module std (elided: see conformance__std.ir)
+module Money
+  proc Money::hold params=0 result=- places=2 defers=0
+    slot 0 : 4 owns
+    slot 1 : 2 owns
+    slot 2 : 3
+    site 0 "m.amount"
+    site 1 "1v25"
+    site 2 "m.amount := 1v25"
+    site 3 "m.tag"
+    site 4 "7"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = field s0 0 ref @0
+      load s1 k9
+      chargedyn release p0
+      release p0 @1
+      move p0 s1
+      chargedyn release s1
+      release s1 @2
+      charge 1 stmt
+      p1 = field s0 1 ref @3
+      load s2 k10
+      copy p1 s2
+      ret
+  proc Money::nested params=0 result=- places=3 defers=0
+    slot 0 : 10 owns
+    slot 1 : 2 owns
+    slot 2 : 3
+    site 0 "l.price.amount"
+    site 1 "2v50"
+    site 2 "l.price.amount := 2v50"
+    site 3 "l.count"
+    site 4 "3"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = field s0 0 ref @0
+      p1 = field p0 0 ref @0
+      load s1 k11
+      chargedyn release p1
+      release p1 @1
+      move p1 s1
+      chargedyn release s1
+      release s1 @2
+      charge 1 stmt
+      p2 = field s0 1 ref @3
+      load s2 k12
+      copy p2 s2
+      ret
+  proc Money::overwritten params=0 result=- places=0 defers=0
+    slot 0 : 2 owns
+    slot 1 : 3
+    slot 2 : 3
+    slot 3 : 3
+    slot 4 : 7
+    slot 5 : 2 owns
+    slot 6 : 2 owns
+    slot 7 : 3
+    slot 8 : 3
+    site 0 "0"
+    site 1 "x + 1v25"
+    site 2 "x := x + 1v25"
+    site 3 "i + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k0
+      copy s1 s2
+      br L1
+    L1:
+      charge 1 cond
+      load s3 k13
+      lt s4 s1 s3
+      brif s4 L3 L2
+    L3:
+      charge 1 stmt
+      load s5 k9
+      chargedyn fixedadd s0 s5
+      dadd s6 s0 s5 @1
+      chargedyn release s0
+      release s0 @1
+      move s0 s6
+      chargedyn release s6
+      release s6 @2
+      chargedyn release s5
+      release s5 @2
+      charge 1 stmt
+      load s7 k1
+      iadd s8 s1 s7 @3
+      copy s1 s8
+      br L1
+    L2:
+      ret
+  proc Money::start params=0 result=3 places=0 defers=0
+    slot 0 : 3
+    slot 1 : 3
+    slot 2 : 3
+    slot 3 : 7
+    slot 4 : 3
+    slot 5 : 3
+    slot 6 : 6 owns
+    slot 7 : 3
+    slot 8 : 3
+    slot 9 : 3
+    slot 10 : 7
+    slot 11 : 3
+    slot 12 : 7
+    site 0 "0"
+    site 1 "hold()"
+    site 2 "nested()"
+    site 3 "overwritten()"
+    site 4 "i + 1"
+    site 5 "\"survived\""
+    site 6 "writeLine(\"survived\")"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s1 k0
+      copy s0 s1
+      br L1
+    L1:
+      charge 1 cond
+      load s2 k14
+      lt s3 s0 s2
+      brif s3 L3 L2
+    L3:
+      charge 1 stmt
+      call Money::hold() @1
+      charge 1 stmt
+      call Money::nested() @2
+      charge 1 stmt
+      call Money::overwritten() @3
+      charge 1 stmt
+      load s4 k1
+      iadd s5 s0 s4 @4
+      copy s0 s5
+      br L1
+    L2:
+      charge 1 stmt
+      charge 2 copy
+      newtext s6 k15 @5
+      call std::writeLine(s6) @6
+      chargedyn release s6
+      release s6 @6
+      charge 1 stmt
+      load s8 k0
+      copy s7 s8
+      load s9 k0
+      le s10 s9 s7
+      brif s10 L4 L5
+    L4:
+      load s11 k16
+      le s12 s7 s11
+      brif s12 L6 L5
+    L5:
+      raise ::Overflow @0
+    L6:
+      ret s7
+    L7:
+      ret

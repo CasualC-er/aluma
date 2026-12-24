@@ -1,0 +1,350 @@
+program main=AGenericModule
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record AGenericModule::Person { name:4@1, age:5@2 }
+  1 record Lookup$0::Entry { key:4@1, value:6@2 }
+  2 record Lookup$0::Table { entries:8@1, used:5@2 }
+  3 char
+  4 refarray 3
+  5 int
+  6 named AGenericModule::Person 0
+  7 named Lookup$0::Entry 1
+  8 refarray 7
+  9 bool
+  10 refarray 4
+  11 taparray 3
+  12 named Lookup$0::Table 2
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 31
+  10 text "ann"
+  11 int 255
+  12 int 4
+  13 int 2
+module std (elided: see conformance__std.ir)
+module AGenericModule
+  proc AGenericModule::start params=0 result=5 places=2 defers=0
+    slot 0 : 12 owns
+    slot 1 : 6 owns
+    slot 2 : 5
+    slot 3 : 4 owns
+    slot 4 : 5
+    slot 5 : 6 owns
+    slot 6 : 4 owns
+    slot 7 : 5
+    slot 8 : 9
+    slot 9 : 5
+    slot 10 : 9
+    site 0 "ann.age"
+    site 1 "31"
+    site 2 "\"ann\""
+    site 3 "People::put(people, \"ann\", ann)"
+    site 4 "People::get(people, \"ann\")"
+    site 5 "People::get(people, \"ann\").age"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      p0 = field s1 1 ref @0
+      load s2 k9
+      copy p0 s2
+      charge 1 stmt
+      charge 2 copy
+      newtext s3 k10 @2
+      call Lookup$0::put(s0, s3, s1) @3
+      chargedyn release s3
+      release s3 @3
+      charge 1 stmt
+      charge 2 copy
+      newtext s6 k10 @2
+      s5 = call Lookup$0::get(s0, s6) @4
+      p1 = field s5 1 ref @5
+      copy s4 p1
+      chargedyn release s6
+      release s6 @5
+      chargedyn release s5
+      release s5 @5
+      load s7 k0
+      le s8 s7 s4
+      brif s8 L1 L2
+    L1:
+      load s9 k11
+      le s10 s4 s9
+      brif s10 L3 L2
+    L2:
+      raise ::Overflow @5
+    L3:
+      ret s4
+    L4:
+      ret
+module Lookup$0
+  exception Missing
+  proc Lookup$0::get params=2 result=6 places=7 defers=0
+    slot 0 : 12 param
+    slot 1 : 4 param
+    slot 2 : 5
+    slot 3 : 5
+    slot 4 : 9
+    slot 5 : 9
+    slot 6 : 6 owns
+    slot 7 : 6 owns
+    slot 8 : 5
+    slot 9 : 5
+    site 0 "0"
+    site 1 "t.used"
+    site 2 "t.entries[i].key"
+    site 3 "equal(t.entries[i].key, key)"
+    site 4 "t.entries[i].value"
+    site 5 "i + 1"
+    site 6 "raise Missing"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      copy s2 s3
+      br L1
+    L1:
+      charge 1 cond
+      p0 = field s0 1 ref @1
+      lt s4 s2 p0
+      brif s4 L3 L2
+    L3:
+      charge 1 cond
+      p1 = field s0 0 ref @2
+      p2 = elem p1 s2 ref @2
+      p3 = field p2 0 ref @2
+      s5 = call std::stringEqual(p3, s1) @3
+      brif s5 L5 L6
+    L5:
+      charge 1 stmt
+      p4 = field s0 0 ref @4
+      p5 = elem p4 s2 ref @4
+      p6 = field p5 1 ref @4
+      move s7 p6
+      chargedyn release s6
+      release s6 @4
+      move s6 s7
+      chargedyn release s7
+      release s7 @4
+      ret s6
+    L7:
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s2 s8 @5
+      copy s2 s9
+      br L1
+    L2:
+      charge 1 stmt
+      raise Lookup$0::Missing @6
+    L8:
+      ret
+  proc Lookup$0::put params=3 result=- places=27 defers=0
+    slot 0 : 12 param
+    slot 1 : 4 param
+    slot 2 : 6 param
+    slot 3 : 8 owns
+    slot 4 : 5
+    slot 5 : 5
+    slot 6 : 9
+    slot 7 : 9
+    slot 8 : 5
+    slot 9 : 5
+    slot 10 : 8 owns
+    slot 11 : 9
+    slot 12 : 5
+    slot 13 : 8 owns
+    slot 14 : 5
+    slot 15 : 9
+    slot 16 : 5
+    slot 17 : 5
+    slot 18 : 8 owns
+    slot 19 : 5
+    slot 20 : 9
+    slot 21 : 7 owns
+    slot 22 : 5
+    slot 23 : 5
+    slot 24 : 5
+    slot 25 : 5
+    site 0 "0"
+    site 1 "t.used"
+    site 2 "t.entries[i].key"
+    site 3 "equal(t.entries[i].key, key)"
+    site 4 "t.entries[i].value"
+    site 5 "value"
+    site 6 "i + 1"
+    site 7 "t.entries"
+    site 8 "t.entries ~ nil"
+    site 9 "new(array of Entry, 4)"
+    site 10 "t.entries := new(array of Entry, 4)"
+    site 11 "len(t.entries)"
+    site 12 "t.used * 2"
+    site 13 "new(array of Entry, t.used * 2)"
+    site 14 "bigger := new(array of Entry, t.used * 2)"
+    site 15 "bigger[i]"
+    site 16 "t.entries[i]"
+    site 17 "bigger[i] := t.entries[i]"
+    site 18 "bigger"
+    site 19 "t.entries[t.used].key"
+    site 20 "key"
+    site 21 "t.entries[t.used].value"
+    site 22 "t.used + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s5 k0
+      copy s4 s5
+      br L1
+    L1:
+      charge 1 cond
+      p0 = field s0 1 ref @1
+      lt s6 s4 p0
+      brif s6 L3 L2
+    L3:
+      charge 1 cond
+      p1 = field s0 0 ref @2
+      p2 = elem p1 s4 ref @2
+      p3 = field p2 0 ref @2
+      s7 = call std::stringEqual(p3, s1) @3
+      brif s7 L5 L6
+    L5:
+      charge 1 stmt
+      p4 = field s0 0 ref @4
+      p5 = elem p4 s4 ref @4
+      p6 = field p5 1 ref @4
+      chargedyn release p6
+      release p6 @5
+      move p6 s2
+      charge 1 stmt
+      ret
+    L7:
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s4 s8 @6
+      copy s4 s9
+      br L1
+    L2:
+      charge 1 cond
+      p7 = field s0 0 ref @7
+      nil s10
+      same s11 p7 s10
+      chargedyn release s10
+      release s10 @8
+      brif s11 L9 L10
+    L9:
+      charge 1 stmt
+      p8 = field s0 0 ref @7
+      load s12 k12
+      charge 3 copy
+      newarray s13 7 s12 @9
+      chargedyn release p8
+      release p8 @9
+      move p8 s13
+      chargedyn release s13
+      release s13 @10
+      br L8
+    L10:
+      charge 1 cond
+      p9 = field s0 1 ref @1
+      p10 = field s0 0 ref @7
+      s14 = call std::len(p10) @11
+      eq s15 p9 s14
+      brif s15 L11 L12
+    L11:
+      charge 1 stmt
+      p11 = field s0 1 ref @1
+      load s16 k13
+      imul s17 p11 s16 @12
+      chargedyn copy s17
+      newarray s18 7 s17 @13
+      chargedyn release s3
+      release s3 @13
+      move s3 s18
+      chargedyn release s18
+      release s18 @14
+      charge 1 stmt
+      load s19 k0
+      copy s4 s19
+      br L13
+    L13:
+      charge 1 cond
+      p12 = field s0 1 ref @1
+      lt s20 s4 p12
+      brif s20 L15 L14
+    L15:
+      charge 1 stmt
+      p13 = elem s3 s4 ref @15
+      p14 = field s0 0 ref @16
+      p15 = elem p14 s4 ref @16
+      move s21 p15
+      chargedyn release p13
+      release p13 @16
+      move p13 s21
+      chargedyn release s21
+      release s21 @17
+      charge 1 stmt
+      load s22 k1
+      iadd s23 s4 s22 @6
+      copy s4 s23
+      br L13
+    L14:
+      charge 1 stmt
+      p16 = field s0 0 ref @7
+      chargedyn release p16
+      release p16 @18
+      move p16 s3
+      br L8
+    L12:
+      br L8
+    L8:
+      charge 1 stmt
+      p17 = field s0 0 ref @19
+      p18 = field s0 1 ref @1
+      p19 = elem p17 p18 ref @19
+      p20 = field p19 0 ref @19
+      chargedyn release p20
+      release p20 @20
+      move p20 s1
+      charge 1 stmt
+      p21 = field s0 0 ref @21
+      p22 = field s0 1 ref @1
+      p23 = elem p21 p22 ref @21
+      p24 = field p23 1 ref @21
+      chargedyn release p24
+      release p24 @5
+      move p24 s2
+      charge 1 stmt
+      p25 = field s0 1 ref @1
+      p26 = field s0 1 ref @1
+      load s24 k1
+      iadd s25 p26 s24 @22
+      copy p25 s25
+      ret

@@ -1,0 +1,656 @@
+# The Alúma runtime ABI
+
+Normative for `almbe` (which emits code against it) and `almrt` (which implements it).
+`alm-core::abi` holds the constants both read, so neither can drift from this document
+without a test failing.
+
+Target: x86-64 Linux, System V, as ADR-001 fixes. Section numbers in brackets are
+`language_reference.md`; `ir.md` sections are written `ir §4`.
+
+## 1. What the ABI has to carry, and why
+
+Four requirements from the specification shape all of it. Nothing here is a performance
+choice; each piece exists because something in [7]–[8] is observable.
+
+1. **Release is compiler-emitted, and exact.** ADR-004 removed the collector, so the
+   frame's owners are released on every exit path in slot order (ir §4). Nothing walks
+   the stack conservatively, and nothing may be released twice.
+2. **Live size is observable.** [8.5.1] raises `OutOfMemory` "exactly when, immediately
+   after an allocation, the live size would exceed the limit", so the runtime keeps a
+   running count and the frame's own storage is part of it.
+3. **The step budget decides scheduling.** [8.4] charges by the table and stops a task
+   "when the budget reaches zero", so the counter is read and written at every charge
+   site and a yield can follow any of them.
+4. **A report names source.** [7.5] prints the failing expression's text and the call
+   chain, and ADR-006 requires the chain to be captured *at the raise*, before any frame
+   is popped — so a live frame must be able to say which procedure it is and which site
+   it is at.
+
+## 2. The task block
+
+One per task, including pseudo-task 0 [4.2]. `almrt` allocates it; generated code
+reaches it through a thread-local, loaded once per procedure and kept in a register.
+
+| Offset | Field | Type | Meaning |
+|---|---|---|---|
+| 0 | `steps` | `i64` | the step balance, signed: [8.4] lets it go negative |
+| 8 | `frames` | `ptr` | the innermost live frame, or null |
+| 16 | `live` | `i64` | live size in units [8.5.1] |
+| 24 | `limit` | `i64` | the memory limit in units, from `--memory` |
+| 32 | `depth` | `i64` | frames entered, against `--depth` [8.9] |
+| 40 | `number` | `i64` | the task number [8.6], 0 for an initializer |
+| 48 | `flags` | `i64` | bit 0 closing [8.11], bit 1 strict steps [8.4] |
+| 56 | `inflight` | `i32` | the exception now in flight, §6.1; four bytes of padding follow |
+
+`steps` is first because it is touched most: once per charge site, which is more often
+than everything else combined.
+
+**`inflight` is a field and not an entry point** because the handler dispatch of §6.1
+reads it on the failure path of *nearly every instruction* — a selector, an arithmetic
+operation, an allocation, a call. A call there would be a call LLVM cannot see through,
+on a path that is otherwise a load and a compare. It holds the id of §6.1 and is
+meaningful only while a status of 1 is propagating; the rest of the report record stays
+with the runtime, which is the only thing that reads it.
+
+**The balance is signed and the test is `<= 0`.** [8.4]: "an operation cannot be
+interrupted: if it costs more than the budget left, it completes and the balance goes
+negative". So a charge subtracts unconditionally and *then* tests, and an unsigned
+counter would wrap into an enormous positive balance at exactly the moment the task
+should stop.
+
+## 3. Frames
+
+A frame is an `alloca` in the procedure's entry block, pushed on `task.frames` at entry
+and popped on every exit path:
+
+```
+{ ptr prev, ptr desc, i32 site, i32 pad, [W x i64] words }
+```
+
+- `prev` — the caller's frame, so the chain of ir §6.3 is a linked list walk.
+- `desc` — a static descriptor, §4.
+- `site` — the index of the site currently being evaluated, updated before any operation
+  that can raise. This is what makes the report name the failing expression [7.5] rather
+  than the procedure as a whole. **`alm_enter` sets it to -1**, meaning "no site yet", and
+  the report omits the `evaluating:` line for a negative site. Zero is a perfectly good
+  site index, so a zeroed frame would name whichever expression happens to be site 0: a
+  step charge carries no site (ir §3.8), so an `OutOfSteps` under `--strict-steps` reached
+  a frame that had evaluated nothing yet and reported `evaluating: 0` -- the *literal* 0,
+  from a program whose first statement was `head := 0`. A wrong expression is worse than
+  none, so the sentinel is set where every frame passes through rather than left to each
+  backend's prologue.
+- `words` — the slots, laid out by the descriptor.
+
+**Why a struct on the stack and not just an `alloca` per slot.** The release walk and the
+report chain both need to find the slots of a frame they did not compile, from a pointer
+alone. Separate `alloca`s have no relationship a descriptor could describe.
+
+**Ordering.** A store to a slot must be ordered before any call that can release, raise
+or yield, because all three may read the frame. §7 states what that costs in attributes.
+
+### 3.1 Slots and words
+
+A slot occupies one or more words, given by the descriptor:
+
+| Slot type | Words |
+|---|---|
+| `int`, `byte`, `bool`, `char`, any `ref`, any `tap` | 1 |
+| `fixed(p, s)` | 1 (a pointer to the decimal, which is heap-allocated) |
+| a record | 1 per field, recursively |
+| `array [n] of T` | `n` × the words of `T` |
+
+This is deliberately *not* [8.4]'s unit table. The unit table prices the program and is
+normative for `OutOfMemory`; the word count describes the machine. They agree for the
+one-word types and diverge for `byte`, which [8.4] counts as ⅛ of a unit inside an array
+and which gets a whole word in a frame slot. Conflating them would make a *layout* choice
+observable through the memory limit.
+
+A `tap` is one word: a slot index and a generation, packed. The generation is in the
+object header, so a tap costs nothing extra in the frame ([8.4] gives it one unit).
+
+## 4. Procedure descriptors
+
+Static, emitted once per procedure, in a read-only section:
+
+```
+{ ptr module, ptr name, i32 words, i32 slots, ptr slot_map, ptr sites }
+```
+
+`slot_map` is an array of `{ i32 word, i32 kind }`, one per slot, and `kind` is:
+
+| Kind | Meaning for the release walk |
+|---|---|
+| 0 | holds no references — skipped |
+| 1 | an owning reference — released, then the word zeroed |
+| 2 | a borrow or a tap — never released (ir §4, [7.2], [7.6]) |
+| 3 | an aggregate containing references — walked by its own type descriptor |
+
+Kinds 1 and 2 are distinct and must stay distinct: releasing a borrow frees the caller's
+object, which is the single worst thing this ABI could get wrong. The IR's slot map
+already carries the distinction (`Slot::owns`, `Slot::borrows`), and the verifier checks
+that a parameter never owns.
+
+`sites` is the site table of ir §6: **`{ ptr text }` per entry**, `text` being the
+snippet [7.5] prints.
+
+No line and no column. ir §6.1 is explicit that a span cannot satisfy [7.5] — it resolves
+only against a source file that is absent when the program runs and whose host path
+ADR-008 forbids recording — which is why the snippet *text* is carried at all. A line
+number beside it would be a second coordinate system, derivable from nothing the artifact
+holds, and the report format of [7.5] has no field to print it in.
+
+## 5. Calling convention
+
+Every Alúma procedure compiles to:
+
+```llvm
+define i32 @alm.<module>.<name>(ptr %out, ptr %p0, ptr %p1, ...)
+```
+
+- **The return value is a status**, never the result. §6.
+- **`%out`** points to the caller's destination place, or is null when the procedure has
+  no result. The callee stores through it; `ret v` in the IR is a copy to `%out`
+  followed by the frame's release and a `ret`.
+- **Every parameter is a pointer to a place.** [7.2] makes a variable argument a true
+  alias whose writes are visible in program order, so passing a copy would be wrong for
+  every `var` parameter and passing a pointer is the only faithful encoding. A
+  non-variable argument points to the caller's temporary, which is what [7.2] says it is.
+
+**Names are mangled as `alm.<module>.<name>`** with no type encoding: Alúma has no
+overloading — [4.1] gives one declaration per name per module — so the name is already
+unique, and a mangling scheme would be a second thing the two compilers must agree on
+byte for byte.
+
+**A procedure parameter needs no exception to the rule above.** It is a pointer to a place
+holding a code address, like every other argument: the caller puts the address in a
+temporary and passes that temporary's address, and the callee reads the address with the
+two loads any parameter takes. [7.2] makes it second-class — "it cannot be assigned or
+stored" — and that is a rule about the *source* language, enforced by `almc0`, not a
+different convention here. A call through one is an indirect call with exactly the signature
+of §5; the IR's `proc` type records the shape so the call can be checked before it is
+emitted (`ir.md` §3.5).
+
+## 6. Status, and exceptions by branch
+
+The status an Alúma procedure returns:
+
+| Value | Meaning |
+|---|---|
+| 0 | returned normally |
+| 1 | an exception is in flight |
+
+Nothing richer, because the exception's *identity* is not in the status: it is in the
+task's in-flight record, which ADR-006 requires anyway for the report. A status wide
+enough to name the exception would duplicate that, and two places to read the identity
+from is one more than can be kept in step.
+
+Every call that can raise is followed by a test of the status and a branch — to the
+innermost open handler of ir §3.6, or, when there is none, to the frame's exit path,
+which runs the deferred calls in reverse [5.1] and releases the owners before returning
+status 1 to *its* caller. There is no `invoke`, no landing pad, no personality function
+(ADR-006).
+
+**One step per frame unwound.** [8.4] charges it, and the exit path is where it is
+charged: the explicit unwinder is the only thing that can count frames, which is the
+first reason ADR-006 gives for not using LLVM's.
+
+### 6.1 Exception ids
+
+An exception is an `i32` at run time, because that is all a handler needs to compare and
+all a status of 1 needs to carry. The numbering is **program-wide and canonical**:
+
+1. the predefined exceptions, in the order of [7.5]'s table, counted from 0;
+2. then each module's declared exceptions [4.1], in module order — the `share`-init
+   traversal of [4.2], which the artifact already fixes (ADR-008) — and within a module
+   in declaration order.
+
+Canonical because the number is in the generated code on both sides: `alm_raise` takes
+it, and every handler dispatch compares against it. Two compilers that numbered
+differently would produce artifacts that pass the fixpoint test's own comparison and
+still disagree about which handler runs.
+
+The *names* are not in the numbering. They are in the per-module table of ir §6.1, which
+the report reads, and nothing on the dispatch path needs them.
+
+**The declared exceptions' names are emitted as data.** [7.5] writes a declared
+exception with its module name (`IntList::Empty`) and a predefined one without, so the
+report needs the names at run time while the handler comparison needs only the id.
+`almbe` emits them in two globals, and `almrt` reads them the way it reads the options
+section (§9):
+
+```llvm
+@alm_exception_count = constant i64 2
+@alm_exceptions = constant [2 x ptr] [ptr @.s.0, ptr @.s.1]
+```
+
+Indexed by `id - 23`, the count of predefined exceptions: the first 23 names are [7.5]'s
+own table, which the runtime already holds, and repeating them in the artifact would be
+two lists to keep in step. A program that declares none emits a count of 0 and no array.
+
+### 6.2 Handler dispatch
+
+A `try` region is not a run-time object: `tryenter` and `tryleave` emit **nothing**. ir
+§3.6 says the open-region stack is a static property of each block, and §8.5 of that
+document proves it is the same on every path to a block, so the region a failure belongs
+to is known where the failure is emitted and needs no push at run time.
+
+What is emitted is **one dispatch block per region**, shared by every failure site inside
+it, rather than a handler search per site. Nearly every instruction can fail (ir §3.6),
+so a per-site search would be the bulk of the program. A dispatch block is:
+
+- load `inflight`;
+- for each handler of the region, in source order, compare against each exception it
+  names and branch to it on a match. A handler that names none — [5.2]'s nameless
+  handler, which must be last — is an unconditional branch;
+- if none matched, branch to the dispatch block of the **enclosing** region, and if there
+  is none, to the frame's exit path with status 1.
+
+The outward chain is static for the same reason: regions nest, so a region's enclosing
+region is a property of the procedure, not of the path taken to it.
+
+**A handler body runs outside its own region**, so a failure inside a handler dispatches
+to the enclosing region, never back to itself. A bare `raise` — `reraise` — is therefore
+a *branch and nothing else*: the exception is already in flight and [5.1] keeps the
+original report record (A-003), so emitting a fresh raise there would replace the record
+the amendment exists to preserve.
+
+## 7. Entry points
+
+`almrt` exports these; nothing else is called by generated code.
+
+| Symbol | Signature | Purpose |
+|---|---|---|
+| `alm_task` | `() -> ptr` | the current task block |
+| `alm_enter` | `(ptr frame) -> i32` | push a frame; `StackOverflow` past `--depth` |
+| `alm_leave` | `(ptr frame) -> void` | pop a frame and uncount its storage |
+| `alm_charge` | `(i64 steps) -> i32` | subtract and test; a **status** [8.4] |
+| `alm_charge_quiet` | `(i64 steps) -> void` | subtract only: never raises, never parks |
+| `alm_yield` | `() -> void` | park until the round refreshes the budget [8.4] |
+| `alm_new` | `(ptr type, i64 n) -> ptr` | allocate, payload zeroed; `n` is the length, 0 for a record |
+| `alm_release` | `(ptr place, ptr type) -> i64` | release a graph, returning objects freed |
+| `alm_release_inline` | `(ptr place, ptr type) -> i64` | release the references **inside** storage the caller already holds; the storage itself is not freed |
+| `alm_raise` | `(i32 exception, ptr module, ptr name) -> void` | capture the record, set in flight |
+| `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
+| `alm_tap` | `(ptr payload) -> i64` | the tap word for a reference: `(handle << 32) | generation` |
+| `alm_deref` | `(i64 tap) -> ptr` | the payload a tap names, or null having raised `StaleTap` |
+| `alm_dec_literal` | `(ptr digits, i64 scale, i64 negative) -> ptr` | a `fixed` constant from its text |
+| `alm_dec_copy` | `(ptr a) -> ptr` | a fresh decimal with the same value |
+| `alm_dec_limbs` | `(ptr a) -> i64` | the limb count [8.4] prices by |
+| `alm_dec_arith` | `(i32 op, ptr a, ptr b) -> ptr` | exact `+`, `-`, `*` |
+| `alm_dec_neg` | `(ptr a) -> ptr` | negation |
+| `alm_dec_cmp` | `(ptr a, ptr b) -> i64` | -1, 0 or 1 by value |
+| `alm_dec_div` | `(ptr out, ptr a, ptr b, i64 scale, i64 mode, i64 rounded) -> i32` | division [7.4] |
+| `alm_dec_rescale` | `(ptr out, ptr a, i64 scale, i64 mode, i64 rounded) -> i32` | `rescale` [7.4] |
+| `alm_dec_fits` | `(ptr a, i64 precision, i64 scale) -> i32` | the range check at an assignment |
+| `alm_dec_scale` | `(ptr a) -> i64` | the scale of a stored decimal |
+
+**`alm_charge_quiet` is for a frame's teardown**: the frame-unwind row, the deferred
+calls and the owner releases of either exit. [8.4]'s "an operation cannot be interrupted"
+covers the exit, so the balance simply goes negative and the task stops at its next
+ordinary charge -- in the caller, or in whatever runs after the handler.
+
+It is a separate entry point rather than `alm_charge` with the status dropped, because
+dropping the status is not enough. Under `--strict-steps` the charge *raises*, and a raise
+during teardown does two wrong things: it replaces the exception in flight, and -- while
+the status was also tested -- it branched back into the block doing the dismantling, since
+`fail_label` answers `unwind` whenever no region is open and neither exit is inside one.
+The frame was then charged for unwinding twice and every deferred call ran a second time,
+because the `recorded` flag is a record of what to run and not of what has run. A program
+that raised `IndexRange` reported `OutOfSteps` against the right expression.
+
+**`alm_charge` returns a status, and parks by itself.** The two things a spent budget can
+mean are not alike. Parking is "not an interruption point" [8.4] — the task simply does
+not run until a refresh — so there is nothing for generated code to observe and nothing
+for it to branch on, and the runtime does it inside the charge. `--strict-steps` *is*
+observable: "a task whose balance has reached zero or below raises `OutOfSteps` at the
+next step it is charged, instead of being stopped", so the charge raises and the caller
+takes the failure edge like it does after any other call.
+
+It returned a park flag until this was tested: generated code called `alm_yield`, which
+raised under `--strict-steps` and returned `void`, so the exception was recorded and
+control carried on as though nothing had happened. A `--strict-steps` program with a
+budget of sixty steps ran for two minutes. Either the charge carries the status or the
+option does nothing.
+
+Either way the balance goes negative and stays negative: "an operation cannot be
+interrupted: if it costs more than the budget left, it completes and the balance goes
+negative". A refresh therefore **adds** `N` and caps at `N`, and a balance still below
+zero means another round — [8.4] works the arithmetic through ("an operation costing 2.5
+`N` leaves -1.5 `N`; the next round's refresh gives -0.5 `N` and the task stays idle").
+Assigning `N` outright would forgive a debt the reference says "is kept without a bound".
+
+One place does **not** test the status: the per-frame charge on the unwind path (§12.2).
+
+**`alm_tap` and `alm_deref` are a pair, and both are calls rather than inline code.**
+§11 makes a tap one word rather than a pointer, so taking one reads the handle out of the
+object's prefix and the generation out of the table, and reaching through one is a table
+lookup and a compare — the one step [8.4] charges for reaching through a tap. Inlining
+either would commit the generated code to the table's layout, which is runtime
+bookkeeping and outside live size, and `almbe` would then have to be rebuilt whenever the
+runtime's bookkeeping changed. `alm_deref` answers null having already raised, for the
+same reason `alm_new` does: its result is the object, so it has no status to return.
+
+**`alm_release_inline` exists because a record is where it is written.** A local whose
+type is a record holding references is not a reference: the frame slot *is* the record,
+with no object and no prefix in front of it, so `alm_release` -- which reads the prefix of
+the object a place points at -- cannot be used on one. It is the entry point for slot kind
+3 of §4, and the counterpart of the kind-3 arm of the frame walk in §12.2, which is why
+the exception path already released such a slot correctly while the return path did not.
+
+**`alm_release` returns a count** because [8.4] prices a release per object and the count
+is not known until the walk is done; the charge before it is a `chargedyn`, and this is
+what makes its cost concrete.
+
+## 8. LLVM attributes
+
+The subset of attribute rules that are *correctness*, not optimisation. Each of these was
+a way to make an observable behaviour disappear.
+
+- **Nothing that can raise, release or yield is `readnone`, `readonly` or
+  `willreturn`.** All three read or write the task block, and `willreturn` on a procedure
+  that can park is simply false.
+- **No `speculatable` on anything with a site update.** Hoisting the store to `frame.site`
+  past a check changes which expression a report names [7.5].
+- **The step counter is not hoisted out of a loop.** [8.4] charges "each time" a condition
+  is evaluated, and a hoisted counter charges once. The load and store are kept in place
+  by the task block being reachable through a pointer the optimiser cannot prove private.
+- **Frame stores are ordered before any call that can release.** The release walk reads
+  the slots, so a store sunk past the call releases the wrong graph.
+- **`alm_charge` and `alm_release` are not `nounwind`-plus-`readnone`.** They are
+  `nounwind` — nothing unwinds in this design — but they write the task block.
+
+The `-O0`-vs-`-O2` differential (ADR-013.2) is what checks this list, and the two
+pipelines are expected to produce *identical output* for every corpus program, since
+[8.7.2] makes the language deterministic given the same outside events.
+
+## 9. The options section
+
+[8.9]'s options are fixed when the program is compiled, not when it runs: "the generated
+program takes no switch of its own". They are part of the program's identity [8.4], so a
+build with a different step budget is a different program, and the fixpoint test compares
+them. `almbe` therefore emits them as a data section and `almrt` reads its limits there.
+
+```
+@alm_options = constant { i64, i64, ... }
+```
+
+in this order, every field an `i64`:
+
+| Index | Field | From |
+|---|---|---|
+| 0 | `steps` | `--steps` [8.4] |
+| 1 | `strict_steps` | `--strict-steps`, 0 or 1 [8.4] |
+| 2 | `memory` | `--memory` [8.5] |
+| 3 | `tasks` | `--tasks` [8.1] |
+| 4 | `total_memory` | `--total-memory` [8.1] |
+| 5 | `depth` | `--depth` [8.5.2] |
+| 6 | `init_steps` | `--init-steps` [4.2] |
+| 7 | `init_memory` | `--init-memory` [4.2] |
+| 8 | `shared_memory` | `--shared-memory` [4.2] |
+| 9 | `grace` | `--grace` [8.11] |
+| 10 | `grace_time` | `--grace-time` [8.11] |
+| 11 | `socket_buffer` | `--socket-buffer` [9.7] |
+| 12 | `handles` | `--handles` [9.3] |
+| 13 | `seed_is_os` | 1 for `--seed=os`, 0 for a given number [9.6] |
+| 14 | `seed` | the number, 0 when `seed_is_os` is 1 [9.6] |
+
+`--max-digits` and `--path` are **not** here: neither is observable to a running program.
+One bounds what the compiler accepts and the other is where it looked for source.
+
+A single section of `i64`s rather than a call per option: a limit is read once at task
+setup, so an entry point each would be nine symbols to keep in step for no gain, and the
+section is also what makes the values visible in the artifact's own bytes.
+
+## 10. Starting the program
+
+`almrt` owns `main`. It sets up the initial task, builds the shared values [4.2], and
+then calls one fixed symbol that `almbe` emits:
+
+```llvm
+define i32 @alm_start(ptr %code)
+```
+
+It returns a status (§6) and writes the program's exit code through `%code`, which is
+`i64` storage the caller owns.
+
+One wrapper, rather than `almrt` calling `alm.<main>.start` directly, because [9.1] gives
+`start` four forms and the mangled name carries the *module*, which is the program's
+choice. The wrapper is where the forms become one signature:
+
+- `start()` stores 0 and returns the call's status;
+- `start(): int` passes `%code` as the result's destination.
+
+**The 0-to-255 check is not the wrapper's.** [9.1] says a value outside that range makes
+*the `return`* raise `Overflow`, so the check belongs where the `return` is — in the
+lowered body, with that `return`'s site — and a wrapper that checked afterwards would
+report the wrong expression and would also have to invent a frame to report it from.
+
+The `inbox` forms are Phase 6: they give the initial task a queue [8.1], and there is
+nothing to receive from until tasks exist.
+
+## 11. Heap objects
+
+Every heap object — a record, a `ref array`, a decimal — is laid out as a two-word
+prefix followed by its payload, and a `ref` or a `tap` resolves to the **payload**:
+
+```
+          -16        -8          0
+         [ length ] [ handle ] [ payload ... ]
+                                ^ what a reference points at
+```
+
+- **`length`** is the element count of a `ref array` and 0 for a record. Immediately
+  before the payload because [7.3]'s bounds check reads it on every index, which is the
+  most frequent read in the layout after the payload itself.
+- **`handle`** is the object's index in its task's object table. It is here, and not
+  only in the table, so that *taking* a tap from a `ref` is one load: a `ref` is a bare
+  payload pointer and has no other way to name its object.
+
+**The payload comes back zeroed.** `alm_new` zeroes it, and nothing else initializes an
+object: the compiler emits the allocation and then whatever the program assigns, so an
+`int` field reads 0 and a `ref` field reads `nil` [7.6] only because the storage arrived
+that way. This is not a courtesy. An assignment into an owning field releases what the
+field held *before* storing (ir §3.4), so the very first `t.left := new(Tree)` after
+`t := new(Tree)` hands `alm_release` whatever word was in `left` — and because reuse is
+deliberate here, that word is a released object's. A stale non-zero word is then walked
+as an object. The symptom is a fault deep inside a release, naming neither the
+allocation nor the assignment; `almrt`'s `a_fresh_object_is_zeroed` is what holds this.
+
+The task's **object table** holds what must outlive the object:
+
+```
+{ ptr payload, ptr type, i64 generation, i64 free }
+```
+
+**The generation is in the table, not in the object.** ADR-004 says "the generation lives
+in the object header", and that cannot work: `StaleTap` has to be answerable *after* the
+object is released, and a released object's storage is exactly what a later allocation
+reuses. A table entry outlives every object that occupies its handle, so the comparison
+stays meaningful. The ADR's claim about *cost* is unaffected, which is what it was
+arguing: the generation is still not paid for per tap.
+
+A `tap` is therefore one word, `(handle << 32) | generation`, and a dereference is a
+table lookup and a compare — the one step [8.4] charges for reaching through a tap. A
+`ref` is a bare pointer and reaching through it costs nothing, which is the difference
+the step table already prices.
+
+**Two words of prefix, while [8.4] prices a header as one unit.** The same separation as
+everywhere else here: the unit table prices the program and is normative for
+`OutOfMemory`; words describe the machine (§3.1). A layout that cost a program memory it
+could observe would make `OutOfMemory` depend on this file, which is the one thing it
+must not do. The object table is likewise runtime bookkeeping and outside live size,
+bounded by `--tasks` and by each task's own `--memory`.
+
+### 11.1 A decimal in the heap
+
+A `fixed` place holds a **pointer**, not the digits (§3.1). [7.4] makes the intermediates
+of `+`, `-` and `*` "exact however many digits they need", so a decimal is
+variable-length and cannot live in a frame word; ADR-007 calls that the unbounded
+intermediate and keeps it apart from a *stored* `fixed(p, s)`, which occupies the
+`⌈p / 18⌉` limbs its declared precision fixes.
+
+```
+          -16        -8          0         8
+         [ words  ] [ handle ] [ scale ] [ limb ] [ limb ] ...
+                                ^ what the place points at
+```
+
+- **`scale`** is the low 32 bits of the first payload word and the **sign** is bit 32. A
+  scale is at most 2³² - 1 (ir §2.2), so the two cannot collide.
+- **The limbs** are base 10^18, least significant first, which is the radix [8.4] prices
+  by: "one unit per 18 digits". `alm_core::decimal` computes in base 10^9 so that every
+  limb product fits a `u64`, and repacks at this boundary — two 10^9 limbs make one 10^18
+  limb exactly, so it is a repacking and not a base change (ADR-007).
+- The prefix's `length` word holds the **payload words**, header included, because that
+  is what `alm_release` gives back.
+
+**A `copy` of a `fixed` allocates.** The place that holds a decimal owns its storage, so
+two places sharing one object would release it twice. Decimals are immutable, so sharing
+would be safe to *read*; it is the giving back that forbids it.
+
+**A decimal's slot is an owning slot, and the IR does not say so.** `ir::Slot::owns` is
+[7.6]'s question — does this place own a *reference* — and a `fixed` is a value, so the
+answer there is no. §4's slot kinds answer a different question: what does this frame have
+to give back on the way out. They are not the same question, and a decimal is where they
+part.
+
+## 12. Library procedures implemented in the runtime
+
+Some of `std` [9] is written in Alúma (`lib/std/`) and some has to be in the runtime:
+`writeLine` has to reach a file descriptor, `strInt` has to parse, `random` has to draw.
+
+Those are **ordinary Alúma procedures that happen to be implemented in the host
+language**. They are mangled as §5 mangles any procedure, `alm.std.<name>`, and they
+follow the same convention: a status out, the result through `%out`, every argument a
+pointer. Generated code cannot tell them apart from a procedure compiled from source,
+which is the point — the alternative is a second calling convention for a list of names
+that moves every time a piece of `std` is rewritten in Alúma.
+
+§7's entry points are a different thing and keep their own names: those are the
+*runtime's services* to compiled code — the task block, a charge, an allocation — and are
+not procedures any Alúma program can name.
+
+`alm_core::library::IN_RUNTIME` lists which names the runtime supplies, so that `almbe`
+knows a call to one is a call it may emit rather than a dangling symbol, and so the list
+cannot differ between the backend and the runtime.
+
+### 12.1 The helpers only the compiler names
+
+[9] makes sixteen library names "polymorphic built-ins checked by the compiler", and
+several of [9.5]'s numeric ones need something the source text does not write:
+
+- `min(a, b)` and `max(a, b)` on `fixed` give "the larger scale of its operands" [9.5],
+  which the compiler computes and passes as a third argument.
+- `floor`, `ceiling` and `truncate` differ in nothing but a rounding direction, so they
+  are one procedure and a mode.
+- `fromUnits(n, k)` carries its scale, and is also the `int`-to-`fixed` conversion that
+  [7.4]'s "an `int` acts as a `fixed` of scale 0" needs, with `k` of 0.
+- `strFixed(s, k)` is one of [7.4]'s rounding steps, so it takes the statement's
+  `rounded` flag as well as the scale.
+
+Giving those a public name would make `std` answer to names [9] does not define, and
+`almc` would then have to reproduce each one. So each is named with a `$` in it, which no
+Alúma identifier can contain [2]: generated code calls them and a program cannot.
+
+| Symbol | Arguments after `%out` | Result |
+|---|---|---|
+| `alm.std.int$abs` | `x` | `int`; `Overflow` on the smallest `int` [9.5] |
+| `alm.std.int$min`, `alm.std.int$max` | `a`, `b` | `int`; total |
+| `alm.std.int$sign` | `x` | `int`, -1/0/1; total |
+| `alm.std.int$power` | `b`, `e` | `int`; `NegativeSize`, `Overflow` |
+| `alm.std.fixed$abs` | `x` | `fixed`, same scale; exact |
+| `alm.std.fixed$min`, `alm.std.fixed$max` | `a`, `b`, `k` | `fixed` of scale `k` |
+| `alm.std.fixed$sign` | `x` | `int`, -1/0/1; total |
+| `alm.std.fixed$units` | `x` | `int`; `Overflow` if it does not fit |
+| `alm.std.fixed$whole` | `x`, `mode` | `int`; `floor`/`ceiling`/`truncate` by `mode` |
+| `alm.std.fixed$fromUnits` | `n`, `k` | `fixed` of scale `k`; exact |
+| `alm.std.fixed$str` | `x` | `String` [9.2] |
+| `alm.std.fixed$parse` | `s`, `k`, `rounded` | `fixed` of scale `k`; `FormatError`, `NilReference`, `LostPrecision` |
+
+`mode` is the rounding-mode byte of `ir.md` §3.3, the same encoding the artifact carries.
+`fixed$whole` is **not** a rounding step: [7.4] lists the rounding steps and these three
+are not among them, so a discarded fraction is the point of the call and never
+`LostPrecision`.
+
+The list is `alm_core::library::EMITTED`, and `library::supplied` is the two lists
+together — what `almbe` and the IR verifier ask. The checker and lowering ask
+`in_runtime`, which is the public list alone, so only [9]'s own names resolve from
+source.
+
+`power` on a `fixed` base is **not** here. [9.5] requires a constant exponent and an exact
+result, and [8.4] charges a `fixed` multiply by limb count, so the compiler unrolls it
+into that many `dmul` instructions; a runtime loop would do the arithmetic uncharged and
+`power(b, 1000)` would cost one step. On an `int` base the exponent need not be constant
+and [8.4] prices `int` arithmetic as free, so there the loop belongs in the runtime.
+
+### 12.2 Unwinding a frame
+
+[8.4] charges "unwinding one procedure frame | 1". `almbe` emits it at the top of the
+`unwind` block, not lowering: the failure edge is not in the block graph (`ir.md` §3.6),
+so there is no instruction on it to carry a charge. Two compilers that both leave it to
+the backend produce the same artifact, so the fixpoint is unaffected, and
+`steps::Event::FrameUnwind` has said from the start that this row is the unwinder's.
+
+Its status is **not** tested. "An operation cannot be interrupted" covers the unwind,
+which is part of completing the raise; branching on it would park a task with an exception
+half propagated, and under `--strict-steps` would raise `OutOfSteps` over the exception
+already in flight. The balance still goes negative, so the task stops at its next charge —
+in the handler, or in whatever runs after it.
+
+## 13. Type descriptors
+
+`almrt` allocates and releases objects it did not compile, so `almbe` emits a **type
+descriptor** per type that reaches either:
+
+```
+{ i32 kind, i32 element_bytes, i32 units, i32 count, ptr members }
+```
+
+| Kind | Meaning |
+|---|---|
+| 0 | holds no references — releasing it is freeing the object and nothing else |
+| 1 | a record — `members` is `count` × `{ i32 word, i32 slot_kind, ptr type }` |
+| 2 | a `ref array` whose elements hold references — `members` is a **one-row** member table describing one element, and `count` is the element's words |
+
+- **`element_bytes`** is the size of one element of a `ref array`, and 0 for a record.
+  It is here because `alm_new` is given a *length* and has to turn it into bytes, and the
+  length is the only thing the call site knows.
+- **`units`** is what [8.4] prices the object at: for a record, the whole of it, which is
+  a constant of the type. For an array it is the units of **one element**, because the
+  length is not in the type — [8.4] prices a `ref array of T` at `1 + n × size(T)`, and an
+  array of three-unit records is not an array of words. `byte` is the exception [8.4]
+  states separately, `1 + ⌈n / 8⌉`, and `element_bytes == 1` is exactly that case [7.3].
+
+A kind-2 element is described the way a record's field is, with §4's `slot_kind`, and for
+the same reason: an element that *is* a reference is released and an element that
+*contains* one is walked in place, which is the same distinction a field draws. One row
+rather than a descriptor pointer alone, because a pointer alone cannot tell the two apart —
+an element of type `ref Node` and an inline `Node` element would both carry `Node`'s
+descriptor.
+
+`slot_kind` is §4's, so a field holding a borrow or a tap is kind 2 there and is **never**
+released, exactly as for a frame slot. One numbering for both because the mistake is the
+same mistake: releasing a borrow frees an object its owner still holds.
+
+**Units are not bytes, again.** A record of two `byte` fields is 2 units and 2 words; an
+array of 16 `byte` elements is 2 units and 16 bytes. The unit table prices the program and
+is normative for `OutOfMemory`; the rest of this file describes the machine (§3.1, §11).
+
+### 13.1 The charge comes after the walk
+
+ir §3.8 puts `chargedyn release p` immediately before the `release`, and [8.4] prices it
+per object freed — a count that does not exist until the walk is done. So `chargedyn
+release` emits nothing of its own, and the `release` emits the walk and then charges what
+it returned.
+
+[8.4] permits this: "an operation cannot be interrupted: if it costs more than the budget
+left, it completes and the balance goes negative", so a charge after an operation that
+could not have been stopped is the same charge. The verifier still requires the pair,
+because the pair is what says the cost was accounted for at all.
+
+### 13.2 Field offsets are words here, units in the IR
+
+`ir::Field::offset` is in **units**, which is what [8.4] prices a record by. This file
+lays fields out in **words**, and the two differ wherever a field is a fixed-length array
+of `byte`. `almbe` therefore computes its own word offsets from the field types rather
+than using the IR's, and the IR's offset stays what it is for: the size table.

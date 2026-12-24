@@ -1,0 +1,7 @@
+# name: the Alúma-written part of std compiles
+# source: documentation/language_reference.md:9.4
+mode = compile-ok
+main = StdLibrary.alm
+# The point of the case is `std` itself, not this program: `std` is imported into every
+# module automatically [4.1], so the snapshot of this one is the snapshot of `std`. Every
+# other case elides it, because it would otherwise be 1,700 identical lines in each.

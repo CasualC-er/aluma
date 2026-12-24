@@ -1,0 +1,83 @@
+program main=DecimalAndWholeNumbers
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(12,2)
+  7 named DecimalAndWholeNumbers::Dollars 6
+  8 fixed(1,0)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 3
+module std (elided: see conformance__std.ir)
+module DecimalAndWholeNumbers
+  proc DecimalAndWholeNumbers::split3 params=3 result=- places=0 defers=0
+    slot 0 : 7 param
+    slot 1 : 7 param
+    slot 2 : 7 param
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 8 owns
+    slot 6 : 6 owns
+    slot 7 : 6 owns
+    slot 8 : 6 owns
+    site 0 "divide(amount, 3, 2, RoundDown)"
+    site 1 "3"
+    site 2 "first := divide(amount, 3, 2, RoundDown)"
+    site 3 "amount - first"
+    site 4 "amount - first - first"
+    site 5 "last := amount - first - first"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k9
+      load s4 k0
+      s5 = call std::fixed$fromUnits(s3, s4) @1
+      chargedyn fixedmul s0 s5
+      ddiv s6 s0 s5 scale=2 RoundDown exact @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s6
+      chargedyn release s6
+      release s6 @2
+      chargedyn release s5
+      release s5 @2
+      charge 1 stmt
+      chargedyn fixedadd s0 s1
+      dsub s7 s0 s1 @3
+      chargedyn fixedadd s7 s1
+      dsub s8 s7 s1 @4
+      chargedyn release s2
+      release s2 @4
+      move s2 s8
+      chargedyn release s8
+      release s8 @5
+      chargedyn release s7
+      release s7 @5
+      ret

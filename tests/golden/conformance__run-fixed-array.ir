@@ -1,0 +1,380 @@
+program main=Pairs
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 refarray 2
+  7 array[2]of 2
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text " "
+  10 int 4
+  11 int 2
+  12 int 7
+  13 int 11
+  14 int 3
+  15 int 15
+  16 int 26
+  17 int 100
+  18 text "not reached"
+  19 text "out of range"
+  20 int 255
+module std (elided: see conformance__std.ir)
+module Pairs
+  proc Pairs::twoSum params=2 result=7 places=6 defers=0
+    slot 0 : 6 param
+    slot 1 : 2 param
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 7
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 2
+    slot 13 : 3
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 7
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 7
+    site 0 "0"
+    site 1 "len(nums)"
+    site 2 "i + 1"
+    site 3 "nums[i]"
+    site 4 "nums[j]"
+    site 5 "nums[i] + nums[j]"
+    site 6 "pair[0]"
+    site 7 "i"
+    site 8 "pair[1]"
+    site 9 "j"
+    site 10 "pair"
+    site 11 "j + 1"
+    site 12 "_1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s5 k0
+      copy s2 s5
+      br L1
+    L1:
+      charge 1 cond
+      s6 = call std::len(s0) @1
+      lt s7 s2 s6
+      brif s7 L3 L2
+    L3:
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s2 s8 @2
+      copy s3 s9
+      br L4
+    L4:
+      charge 1 cond
+      s10 = call std::len(s0) @1
+      lt s11 s3 s10
+      brif s11 L6 L5
+    L6:
+      charge 1 cond
+      p0 = elem s0 s2 ref @3
+      p1 = elem s0 s3 ref @4
+      iadd s12 p0 p1 @5
+      eq s13 s12 s1
+      brif s13 L8 L9
+    L8:
+      charge 1 stmt
+      load s14 k0
+      p2 = elem s4 s14 ref @6
+      copy p2 s2
+      charge 1 stmt
+      load s15 k1
+      p3 = elem s4 s15 ref @8
+      copy p3 s3
+      charge 1 stmt
+      copy s16 s4
+      ret s16
+    L10:
+      br L7
+    L9:
+      br L7
+    L7:
+      charge 1 stmt
+      load s17 k1
+      iadd s18 s3 s17 @11
+      copy s3 s18
+      br L4
+    L5:
+      charge 1 stmt
+      load s19 k1
+      iadd s20 s2 s19 @2
+      copy s2 s20
+      br L1
+    L2:
+      charge 1 stmt
+      load s21 k0
+      p4 = elem s4 s21 ref @6
+      load s22 k2
+      copy p4 s22
+      charge 1 stmt
+      load s23 k1
+      p5 = elem s4 s23 ref @8
+      load s24 k2
+      copy p5 s24
+      charge 1 stmt
+      copy s25 s4
+      ret s25
+    L11:
+      ret
+  proc Pairs::show params=1 result=- places=2 defers=0
+    slot 0 : 7 param
+    slot 1 : 1 owns
+    slot 2 : 1 owns
+    slot 3 : 1 owns
+    slot 4 : 2
+    slot 5 : 1 owns
+    slot 6 : 1 owns
+    slot 7 : 2
+    site 0 "p[0]"
+    site 1 "intStr(p[0])"
+    site 2 "\" \""
+    site 3 "concat(intStr(p[0]), \" \")"
+    site 4 "p[1]"
+    site 5 "intStr(p[1])"
+    site 6 "concat(concat(intStr(p[0]), \" \"), intStr(p[1]))"
+    site 7 "writeLine(concat(concat(intStr(p[0]), \" \"), intStr(p[1])))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k0
+      p0 = elem s0 s4 ref @0
+      s3 = call std::intStr(p0) @1
+      charge 2 copy
+      newtext s5 k9 @2
+      s2 = call std::concat(s3, s5) @3
+      load s7 k1
+      p1 = elem s0 s7 ref @4
+      s6 = call std::intStr(p1) @5
+      s1 = call std::concat(s2, s6) @6
+      call std::writeLine(s1) @7
+      chargedyn release s6
+      release s6 @7
+      chargedyn release s5
+      release s5 @7
+      chargedyn release s3
+      release s3 @7
+      chargedyn release s2
+      release s2 @7
+      chargedyn release s1
+      release s1 @7
+      ret
+  proc Pairs::start params=0 result=2 places=6 defers=0
+    slot 0 : 6 owns
+    slot 1 : 7
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 6 owns
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 7
+    slot 15 : 2
+    slot 16 : 7
+    slot 17 : 2
+    slot 18 : 7
+    slot 19 : 2
+    slot 20 : 7
+    slot 21 : 2
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 3
+    slot 26 : 2
+    slot 27 : 2
+    slot 28 : 2
+    slot 29 : 2
+    slot 30 : 2
+    slot 31 : 1 owns
+    slot 32 : 1 owns
+    slot 33 : 2
+    slot 34 : 2
+    slot 35 : 3
+    slot 36 : 2
+    slot 37 : 3
+    region 0
+      catch ::IndexRange -> L5
+    site 0 "new(array of int, 4)"
+    site 1 "nums := new(array of int, 4)"
+    site 2 "nums[0]"
+    site 3 "2"
+    site 4 "nums[1]"
+    site 5 "7"
+    site 6 "nums[2]"
+    site 7 "11"
+    site 8 "nums[3]"
+    site 9 "15"
+    site 10 "twoSum(nums, 9)"
+    site 11 "show(twoSum(nums, 9))"
+    site 12 "twoSum(nums, 26)"
+    site 13 "show(twoSum(nums, 26))"
+    site 14 "twoSum(nums, 100)"
+    site 15 "show(twoSum(nums, 100))"
+    site 16 "0"
+    site 17 "found[i]"
+    site 18 "sum + found[i]"
+    site 19 "i + 1"
+    site 20 "\"not reached\""
+    site 21 "writeLine(\"not reached\")"
+    site 22 "\"out of range\""
+    site 23 "writeLine(\"out of range\")"
+    site 24 "sum"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s4 k10
+      charge 2 copy
+      newarray s5 2 s4 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s5
+      chargedyn release s5
+      release s5 @1
+      charge 1 stmt
+      load s6 k0
+      p0 = elem s0 s6 ref @2
+      load s7 k11
+      copy p0 s7
+      charge 1 stmt
+      load s8 k1
+      p1 = elem s0 s8 ref @4
+      load s9 k12
+      copy p1 s9
+      charge 1 stmt
+      load s10 k11
+      p2 = elem s0 s10 ref @6
+      load s11 k13
+      copy p2 s11
+      charge 1 stmt
+      load s12 k14
+      p3 = elem s0 s12 ref @8
+      load s13 k15
+      copy p3 s13
+      charge 1 stmt
+      load s15 k6
+      s14 = call Pairs::twoSum(s0, s15) @10
+      call Pairs::show(s14) @11
+      charge 1 stmt
+      load s17 k16
+      s16 = call Pairs::twoSum(s0, s17) @12
+      call Pairs::show(s16) @13
+      charge 1 stmt
+      load s19 k17
+      s18 = call Pairs::twoSum(s0, s19) @14
+      call Pairs::show(s18) @15
+      charge 1 stmt
+      load s21 k6
+      s20 = call Pairs::twoSum(s0, s21) @10
+      copy s1 s20
+      charge 1 stmt
+      load s22 k0
+      copy s3 s22
+      charge 1 stmt
+      load s23 k0
+      copy s2 s23
+      br L1
+    L1:
+      charge 1 cond
+      load s24 k11
+      lt s25 s2 s24
+      brif s25 L3 L2
+    L3:
+      charge 1 stmt
+      p4 = elem s1 s2 ref @17
+      iadd s26 s3 p4 @18
+      copy s3 s26
+      charge 1 stmt
+      load s27 k1
+      iadd s28 s2 s27 @19
+      copy s2 s28
+      br L1
+    L2:
+      tryenter 0
+      charge 1 stmt
+      load s29 k11
+      copy s2 s29
+      charge 1 stmt
+      p5 = elem s1 s2 ref @17
+      iadd s30 s3 p5 @18
+      copy s3 s30
+      charge 1 stmt
+      charge 2 copy
+      newtext s31 k18 @20
+      call std::writeLine(s31) @21
+      chargedyn release s31
+      release s31 @21
+      tryleave 0
+      br L4
+    L5:
+      charge 1 stmt
+      charge 2 copy
+      newtext s32 k19 @22
+      call std::writeLine(s32) @23
+      chargedyn release s32
+      release s32 @23
+      br L4
+    L4:
+      charge 1 stmt
+      copy s33 s3
+      load s34 k0
+      le s35 s34 s33
+      brif s35 L6 L7
+    L6:
+      load s36 k20
+      le s37 s33 s36
+      brif s37 L8 L7
+    L7:
+      raise ::Overflow @24
+    L8:
+      ret s33
+    L9:
+      ret

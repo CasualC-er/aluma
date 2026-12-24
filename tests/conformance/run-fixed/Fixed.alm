@@ -1,0 +1,51 @@
+# Every answer here is written out in [7.4] or [9.5].
+
+proc start(): int
+  var a: fixed(7, 3);
+  var b: fixed(7, 2);
+  var c: fixed(7, 4);
+  var d: fixed(7, 4);
+begin
+  # [7.4]'s explicit-scale examples.
+  a := divide(1v0, 8v0, 3);
+  writeLine(fixedStr(a));
+  b := rescale(2v675, 2, RoundHalfEven);
+  writeLine(fixedStr(b));
+  c := divide(1v00, 3v00, 4, RoundHalfAway);
+  writeLine(fixedStr(c));
+  b := rescale(_2v5, 0, RoundFloor);
+  writeLine(fixedStr(b));
+
+  # [9.5]'s whole-part, unit and power examples.
+  writeLine(intStr(floor(_2v5)));
+  writeLine(intStr(ceiling(_2v5)));
+  writeLine(intStr(truncate(_2v5)));
+  writeLine(intStr(units(12v50)));
+  writeLine(fixedStr(fromUnits(1250, 2)));
+  d := power(1v10, 2);
+  writeLine(fixedStr(d));
+  writeLine(intStr(power(3, 4)));
+
+  # [9.5]'s abs, min, max and sign, on both kinds of number.
+  writeLine(intStr(abs(_5)));
+  writeLine(intStr(min(3, 7)));
+  writeLine(intStr(max(3, 7)));
+  writeLine(intStr(sign(_2v5)));
+  writeLine(intStr(sign(0v00)));
+  b := min(1v25, 3);
+  writeLine(fixedStr(b));
+  b := max(1v25, 3);
+  writeLine(fixedStr(b));
+
+  # [9.2]'s fixedStr examples, and strFixed the other way.
+  writeLine(fixedStr(_1v50));
+  writeLine(fixedStr(0v00));
+  writeLine(fixedStr(7));
+  b := strFixed("1.25", 2);
+  writeLine(fixedStr(b));
+
+  # scaleOf is a constant [9.5], and an int is scale 0 [7.4].
+  writeLine(intStr(scaleOf(a)));
+  writeLine(intStr(scaleOf(12)));
+  return units(b);
+end;

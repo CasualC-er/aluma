@@ -1,0 +1,126 @@
+program main=TwoSmallPrograms
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "total "
+  10 int 255
+module std (elided: see conformance__std.ir)
+module TwoSmallPrograms
+  proc TwoSmallPrograms::start params=0 result=2 places=0 defers=0
+    slot 0 : 1 owns
+    slot 1 : 2
+    slot 2 : 1 owns
+    slot 3 : 1 owns
+    slot 4 : 3
+    slot 5 : 3
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 1 owns
+    slot 9 : 1 owns
+    slot 10 : 1 owns
+    slot 11 : 1 owns
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 3
+    slot 16 : 2
+    slot 17 : 3
+    site 0 "readLine()"
+    site 1 "line := readLine()"
+    site 2 "not line ~ nil"
+    site 3 "strInt(line)"
+    site 4 "total + strInt(line)"
+    site 5 "\"total \""
+    site 6 "intStr(total)"
+    site 7 "concat(\"total \", intStr(total))"
+    site 8 "writeLine(concat(\"total \", intStr(total)))"
+    site 9 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s2 = call std::readLine() @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s2
+      chargedyn release s2
+      release s2 @1
+      br L1
+    L1:
+      charge 1 cond
+      nil s3
+      same s4 s0 s3
+      not s5 s4
+      chargedyn release s3
+      release s3 @2
+      brif s5 L3 L2
+    L3:
+      charge 1 stmt
+      s6 = call std::strInt(s0) @3
+      iadd s7 s1 s6 @4
+      copy s1 s7
+      charge 1 stmt
+      s8 = call std::readLine() @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s8
+      chargedyn release s8
+      release s8 @1
+      br L1
+    L2:
+      charge 1 stmt
+      charge 2 copy
+      newtext s10 k9 @5
+      s11 = call std::intStr(s1) @6
+      s9 = call std::concat(s10, s11) @7
+      call std::writeLine(s9) @8
+      chargedyn release s11
+      release s11 @8
+      chargedyn release s10
+      release s10 @8
+      chargedyn release s9
+      release s9 @8
+      charge 1 stmt
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L4 L5
+    L4:
+      load s16 k10
+      le s17 s12 s16
+      brif s17 L6 L5
+    L5:
+      raise ::Overflow @9
+    L6:
+      ret s12
+    L7:
+      ret

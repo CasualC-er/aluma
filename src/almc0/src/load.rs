@@ -92,6 +92,7 @@ impl Loaded {
 pub fn load(
     main: &Path,
     search_path: &[String],
+    std_dir: Option<&str>,
     sources: &mut SourceMap,
     diags: &mut Diagnostics,
 ) -> Loaded {
@@ -127,7 +128,25 @@ pub fn load(
         order: Vec::new(),
         stack: Vec::new(),
         main_name: main_name.clone(),
+        std_dir: std_dir.map(PathBuf::from),
     };
+    // `std` first, and always: every module imports it automatically [4.1], so [4.2]'s
+    // "imports first" puts it before everything else, and ADR-008 requires the IR's
+    // module order to be exactly this traversal.
+    //
+    // Its source comes from `--std`, never from `--path`: `--path` defaults to the main
+    // module's directory, so a program sitting beside a `std.alm` would otherwise
+    // replace the standard library, and [4.1] says `std` "cannot be declared". `Net` may
+    // be replaced that way; `std` may not. With no `--std` it falls through to the
+    // builtin entry, as it always did, and only the runtime-supplied names exist.
+    if main_name != "std" {
+        let own = loader
+            .std_dir
+            .as_ref()
+            .map(|d| d.join("std.alm"))
+            .filter(|p| p.is_file());
+        loader.visit("std", own, None);
+    }
     loader.visit(&main_name, Some(main.to_path_buf()), None);
     let order = std::mem::take(&mut loader.order);
     let main = order.iter().position(|m| m.name == main_name).unwrap_or(0);
@@ -175,6 +194,9 @@ struct Loader<'a> {
     /// The import chain being followed: (module name, the span that imported it).
     stack: Vec<(String, Option<Span>)>,
     main_name: String,
+    /// Where this compiler's own `std.alm` lives, from `--std`. Not one of `dirs`: see
+    /// `load`.
+    std_dir: Option<PathBuf>,
 }
 
 impl Loader<'_> {
@@ -209,7 +231,16 @@ impl Loader<'_> {
         // That order is the whole mechanism by which "a program's own `Net.alm` on the
         // path takes its place": checking the builtin list first would make the rule
         // impossible to honour.
-        let found = path.or_else(|| self.search(name));
+        //
+        // `std` is the exception: its only source is `--std`, already passed in as
+        // `path`. [4.1] says it "cannot be declared", and `--path` defaults to the main
+        // module's directory, so searching the path for it would let any file sitting
+        // beside a program replace the standard library.
+        let found = if name == "std" {
+            path
+        } else {
+            path.or_else(|| self.search(name))
+        };
         if found.is_none() && BUILTIN_MODULES.contains(&name) {
             self.done.insert(name.to_owned(), State::Done);
             self.order.push(Module {
@@ -421,11 +452,21 @@ mod tests {
     }
 
     /// Load, and return (module names in order, rendered diagnostics).
+    ///
+    /// `std` is dropped from the names. It is always first -- every module imports it
+    /// automatically [4.1], so [4.2]'s "imports first" puts it before everything -- and
+    /// these tests are about the order of the *program's* modules. `std_is_always_first`
+    /// is what holds the part this hides.
     fn load_tree(main: &Path, dirs: &[String]) -> (Vec<String>, Vec<String>) {
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = load(main, dirs, &mut sources, &mut diags);
-        let names = loaded.modules.iter().map(|m| m.name.clone()).collect();
+        let loaded = load(main, dirs, None, &mut sources, &mut diags);
+        let names = loaded
+            .modules
+            .iter()
+            .filter(|m| m.name != "std")
+            .map(|m| m.name.clone())
+            .collect();
         let rendered = diags.items().iter().map(|d| d.render(&sources)).collect();
         (names, rendered)
     }
@@ -446,6 +487,56 @@ mod tests {
         let (names, errs) = load_tree(&t.path("Main.alm"), &[]);
         assert!(errs.is_empty(), "{errs:?}");
         assert_eq!(names, ["Leaf", "Middle", "Main"]);
+    }
+
+    /// `std` is loaded before anything else, whether or not it has a source file.
+    ///
+    /// [4.1] imports it into every module automatically, so [4.2]'s "in declaration
+    /// order, imports first" puts it ahead of the program's own modules, and ADR-008
+    /// requires the IR's module order to be exactly this traversal. Nothing in a program
+    /// writes `import std;`, so a loader that only followed `import` items left it out
+    /// entirely -- which was fine while the whole library was in the runtime and is not
+    /// now that [9.4] is compiled from `lib/std/std.alm`.
+    #[test]
+    fn std_is_always_first() {
+        let t = Tree::new("stdfirst", &[("Main.alm", "proc start()\nbegin\nend;\n")]);
+        let mut sources = SourceMap::new();
+        let mut diags = Diagnostics::new();
+        let loaded = load(&t.path("Main.alm"), &[], None, &mut sources, &mut diags);
+        let names: Vec<&str> = loaded.modules.iter().map(|m| m.name.as_str()).collect();
+        assert_eq!(names, ["std", "Main"]);
+        // With no `--std`, it is the builtin entry and has no source to parse.
+        assert!(loaded.modules[0].program.is_none());
+    }
+
+    /// And a `std.alm` beside the program does **not** become `std`.
+    ///
+    /// `--path` defaults to the main module's directory [8.9], so without this the
+    /// standard library would be replaced by any file that happened to sit next to the
+    /// program -- while [4.1] says `std` "cannot be declared". `Net` may be replaced
+    /// that way and `std` may not, which is why `--std` is a separate option.
+    #[test]
+    fn a_std_alm_on_the_module_path_is_not_the_standard_library() {
+        let t = Tree::new(
+            "stdshadow",
+            &[
+                ("Main.alm", "proc start()\nbegin\nend;\n"),
+                ("std.alm", "proc concat()\nbegin\nend;\n"),
+            ],
+        );
+        let mut sources = SourceMap::new();
+        let mut diags = Diagnostics::new();
+        let loaded = load(&t.path("Main.alm"), &[], None, &mut sources, &mut diags);
+        assert!(diags.items().is_empty());
+        let std_module = loaded
+            .modules
+            .iter()
+            .find(|m| m.name == "std")
+            .expect("std is loaded");
+        assert!(
+            std_module.program.is_none(),
+            "the file beside the program was taken as the standard library"
+        );
     }
 
     #[test]
@@ -486,7 +577,7 @@ mod tests {
             first.display().to_string(),
             second.display().to_string(),
         ];
-        let loaded = load(&t.path("Main.alm"), &dirs, &mut sources, &mut diags);
+        let loaded = load(&t.path("Main.alm"), &dirs, None, &mut sources, &mut diags);
         assert!(!diags.has_errors(), "{:?}", diags.items());
         let dep = loaded.find("Dep").expect("Dep was loaded");
         assert!(
@@ -525,7 +616,7 @@ mod tests {
         assert_eq!(names, ["Net", "Main"]);
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = load(&t.path("Main.alm"), &[], &mut sources, &mut diags);
+        let loaded = load(&t.path("Main.alm"), &[], None, &mut sources, &mut diags);
         assert!(loaded.find("Net").expect("Net").is_builtin());
     }
 
@@ -542,7 +633,7 @@ mod tests {
         );
         let mut sources = SourceMap::new();
         let mut diags = Diagnostics::new();
-        let loaded = load(&t.path("Main.alm"), &[], &mut sources, &mut diags);
+        let loaded = load(&t.path("Main.alm"), &[], None, &mut sources, &mut diags);
         assert!(!diags.has_errors(), "{:?}", diags.items());
         let net = loaded.find("Net").expect("Net");
         assert!(!net.is_builtin(), "the program's own Net.alm must win");

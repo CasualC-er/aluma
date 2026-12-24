@@ -1,0 +1,14 @@
+# name: an array whose elements own references is released element by element
+# source: documentation/abi.md:13 (kind 2), language_reference.md:7.6
+mode = run
+main = Forest.alm
+# Tight on purpose. The frame, the array and its nine objects are about sixty units;
+# a second round of the same needs the first round's storage back. A walk that frees the
+# array without walking its elements leaks twenty-four units and the second round raises
+# `OutOfMemory` instead of printing 4.
+options = --memory 75
+exit = 50
+
+[stdout]
+50
+4

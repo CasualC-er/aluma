@@ -154,8 +154,13 @@ free.
 | `nil d` | set a reference or tap place to `nil` |
 | `release p` | release the object `p` owns, depth first in field and index order, and leave `p` `nil`; 1 step per object [8.4] |
 
-`move` and `release` are separate because overwriting a non-`nil` owner does both, in
-that order — release the old object, then move — and the step charges differ.
+`move` and `release` are separate because overwriting a non-`nil` owner does both, and the
+step charges differ. The order is A-013's: where the source is a computed place — the end of
+a `field` or `elem` chain, so it can lie inside the object about to be released — a `move`
+into an owning temporary comes *first*, then the `release`, then the `move` into the target.
+Where the source is a frame slot no temporary is emitted, because no object owns a frame and
+the release cannot reach it. Lowering that releases first and then moves out of a field
+frees the chain it is walking.
 
 **`release` empties the place, so it is idempotent.** Releasing `nil` is a no-op, and a
 place that has been released holds `nil`, so releasing it again costs nothing and frees
@@ -169,9 +174,10 @@ free, and finding it would need lowering to prove which paths wrote which tempor
 | Instruction | Notes |
 |---|---|
 | `iadd`, `isub`, `imul`, `idiv`, `imod`, `ineg` | checked `int`/`byte`; `div`/`mod` Euclidean [7.3]; free [8.4] |
-| `dadd`, `dsub`, `dmul`, `ddiv` | `fixed`; charged by limb count [8.4] |
+| `dadd`, `dsub`, `dmul` | exact `fixed`; charged by limb count [8.4] |
+| `ddiv d a b k mode?` | `fixed` division at scale `k`: `/` and `divide` [7.4]; charged by limb count |
 | `dneg` | `fixed` negation; free |
-| `rescale d s k mode?` | the one rounding instruction: `divide`, `rescale`, and the implicit rescale at an assignment [7.4] |
+| `rescale d s k mode?` | `rescale`, and the implicit rescale at an assignment [7.4] |
 | `eq`, `lt`, `le` | `gt` and `ge` are `lt`/`le` with the operands swapped; `=` on one type only [7.1] |
 | `same d a b` | `~`: reference or tap identity, true or false only [8.5.3] |
 | `not d s` | `and` and `or` are control flow, not instructions: they short-circuit [7.1] |
@@ -179,6 +185,15 @@ free, and finding it would need lowering to prove which paths wrote which tempor
 
 There is **no** `imul`-with-wrap and no unchecked form of anything. `Overflow` and
 `LostPrecision` are raised where [7.5] says.
+
+`ddiv` and `rescale` are the program's two **rounding** instructions, and they spell
+their mode the same way: one byte, 0 for "no mode" and 1 to 6 for the six modes in the
+order [7.4] lists them. No mode means the instruction is a *rounding step*, which raises
+`LostPrecision` unless the statement said `rounded`; a mode is what the fourth argument
+of `divide` and the third of `rescale` name, and "a call with a mode rounds as the mode
+says, never raises `LostPrecision`, and is not affected by `rounded`" [7.4]. The `/`
+operator never carries a mode. The exact operations — `dadd`, `dsub`, `dmul` — have no
+mode field at all, because [7.4] makes all three exact and none of them can lose a digit.
 
 ### 3.4 Allocation
 
@@ -198,7 +213,17 @@ live-size count [8.5.1].
 | `brif p L1 L2` | on a `bool` place |
 | `call d? f args` | a named procedure; 1 step to enter [8.4] |
 | `callp d? p args` | through a procedure parameter [7.2]; same cost |
+| `procof d M::f` | the code address of a named procedure, in a place of `proc` type [7.2]; free |
 | `ret p?` | leaves the frame: result, then deferred calls, then the frame's owners |
+
+**A procedure parameter is a type in the table, and `procof` is its only producer.**
+[7.2] makes one second-class: "it cannot be assigned or stored", so an address is made at
+the argument that gives it and consumed by the call that receives it, and reaches no field,
+element or variable. The IR's `proc` type carries the parameter and result types for one
+reason: `callp` names a *place*, and by then nothing else in the artifact says which
+procedure put an address there, so the shape in the type is what lets the verifier check
+the call at all. `procof` is free — [8.4] charges entering a procedure, and the `callp`
+that consumes the address is where that charge sits, exactly as for a `call`.
 
 `exit`, `next`, `if` and `while` are all `br` and `brif`; the language has no `goto` and
 no `case`, so every branch target is a block of the procedure being lowered.

@@ -1,0 +1,10 @@
+# [9.1]: an `int` form of `start` exits with the value it returns, which must be in
+# 0 to 255, "otherwise the `return` raises `Overflow`".
+
+proc start(): int
+  var n: int;
+begin
+  n := 200;
+  n := n + 54;
+  return n;
+end;

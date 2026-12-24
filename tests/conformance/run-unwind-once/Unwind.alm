@@ -1,0 +1,36 @@
+# A frame's teardown is charged, and under `--strict-steps` a charge raises. While those
+# charges were tested, the failure branched back into the block doing the dismantling:
+# `fail_label` answers `unwind` whenever no `try` region is open, and neither exit is
+# inside one. So `unwind:` re-entered itself -- the frame was charged for unwinding twice,
+# every deferred call ran a second time (the `recorded` flag is a record of what to run,
+# not of what has run), and `raise` replaced the exception in flight, so this program
+# reported `OutOfSteps` against the expression that raised `IndexRange`.
+#
+# [8.4]'s "an operation cannot be interrupted" covers the exit, so the teardown charges
+# spend the budget without raising (abi §7, `alm_charge_quiet`). The budget below is tuned
+# so that the charge which raised is one of them.
+
+type Node is record value: int; end;
+
+proc trace()
+begin
+  writeLine("deferred");
+end;
+
+proc boom()
+  var n: ref Node;
+  var a: ref array of int;
+  var k: int;
+begin
+  defer trace();
+  n := new(Node);
+  a := new(array of int, 2);
+  k := 5;
+  n.value := a[k];
+end;
+
+proc start(): int
+begin
+  boom();
+  return 0;
+end;

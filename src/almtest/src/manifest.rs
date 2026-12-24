@@ -111,8 +111,11 @@ pub struct Manifest {
     /// Text fed to the program's standard input. `readLine()` returns `nil` once it is
     /// exhausted [9.2], so an absent `[stdin]` section means "end of input at once".
     pub stdin: String,
-    /// Expected process exit status, for `mode = run`.
-    pub exit: i32,
+    /// Expected process exit status, for `mode = run`. `None` is `exit = any`: the
+    /// status is not checked, because the document the case came from states none.
+    /// A default of 0 would have the case assert something no document claims, which
+    /// is how four extracted manifests came to pin a status their programs do not have.
+    pub exit: Option<i32>,
     pub stdout: Expect,
     pub stderr: Expect,
     /// Expected whole diagnostic text, for `mode = compile-error`.
@@ -154,6 +157,16 @@ pub enum ParseError {
         line: u32,
         what: &'static str,
     },
+    /// A `#` line inside an output section.
+    ///
+    /// `#` is a comment in the header and output elsewhere, and the two look identical.
+    /// Rejected rather than guessed at: a comment silently expected as output is a test
+    /// that cannot pass and says nothing about why, which cost one debugging round to
+    /// find.
+    CommentInSection {
+        line: u32,
+        text: String,
+    },
 }
 
 impl std::fmt::Display for ParseError {
@@ -174,6 +187,11 @@ impl std::fmt::Display for ParseError {
             ParseError::Duplicate { line, what } => {
                 write!(f, "line {line}: {what} is given twice")
             }
+            ParseError::CommentInSection { line, text } => write!(
+                f,
+                "line {line}: {text:?} is inside an output section, where `#` is output \
+                 and not a comment. Put the comment above the section header."
+            ),
         }
     }
 }
@@ -214,7 +232,18 @@ impl Manifest {
                 _ => {}
             }
 
-            if let Some((_, lines, ..)) = current.as_mut() {
+            if let Some((name, lines, ..)) = current.as_mut() {
+                // A comment here would be indistinguishable from expected output that
+                // happens to start with `#`, so neither reading is guessed at. Only where
+                // the body is *matched*, though: `[stdin]` is given to the program as
+                // written, so a line starting with `#` is input and nothing else, and
+                // refusing it left no way to write one.
+                if *name != "stdin" && raw.trim_start().starts_with('#') {
+                    return Err(ParseError::CommentInSection {
+                        line: lineno,
+                        text: raw.trim().to_owned(),
+                    });
+                }
                 lines.push(raw);
                 continue;
             }
@@ -283,14 +312,15 @@ impl Manifest {
             keys.get(k).map(|(_, v)| split_args(v)).unwrap_or_default()
         };
         let exit = match keys.get("exit") {
-            Some((line, v)) => v.parse().map_err(|_| ParseError::BadValue {
+            Some((_, v)) if v == "any" => None,
+            Some((line, v)) => Some(v.parse().map_err(|_| ParseError::BadValue {
                 line: *line,
                 key: "exit",
                 value: v.clone(),
-            })?,
+            })?),
             // A `run` test with no `exit` expects success; a compile-error test does
             // not run at all, and the compiler's own status is checked instead.
-            None => 0,
+            None => Some(0),
         };
         // Input is given, not matched, so the body is taken as written. `[stdin]` ends
         // with a newline unless written `[stdin] exact` without a trailing blank line,
@@ -591,6 +621,20 @@ pub fn load(dir: &Path) -> Result<Manifest, Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
 
+    /// `#` is a comment in the header and output inside a section, and the two look the
+    /// same. A manifest that puts one in the wrong place is rejected rather than quietly
+    /// expecting it as output — a test that cannot pass and says nothing about why.
+    #[test]
+    fn a_comment_inside_an_output_section_is_rejected() {
+        let text = "mode = run\nmain = M.alm\nexit = 0\n\n[stdout]\nhello\n# why\n";
+        let err = Manifest::parse("d", text).expect_err("rejected");
+        assert!(
+            matches!(err, ParseError::CommentInSection { line: 7, .. }),
+            "got {err}"
+        );
+        assert!(err.to_string().contains("above the section header"));
+    }
+
     #[test]
     fn parses_a_run_test() {
         let m = Manifest::parse(
@@ -604,7 +648,7 @@ mod tests {
         assert_eq!(m.mode, Mode::Run);
         assert_eq!(m.main, "Main.alm");
         assert_eq!(m.options, ["--steps", "10", "--strict-steps"]);
-        assert_eq!(m.exit, 0);
+        assert_eq!(m.exit, Some(0));
         assert_eq!(m.stdout, Expect::Exact("Hello, world!".to_owned()));
         // An absent section means empty, not unchecked.
         assert_eq!(m.stderr, Expect::Exact(String::new()));
@@ -635,7 +679,7 @@ mod tests {
             "uncaught Overflow in Stats::sum (task 1)\n  evaluating: total + x\n  \
              called from: App::start"
         );
-        assert_eq!(m.exit, 1);
+        assert_eq!(m.exit, Some(1));
     }
 
     #[test]

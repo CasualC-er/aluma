@@ -1,0 +1,11 @@
+# name: a tap does not own, and goes stale when the owner releases
+# source: documentation/language_reference.md:7.6
+mode = run
+main = Taps.alm
+exit = 6
+
+[stdout]
+shared
+stale
+
+[stderr] exact

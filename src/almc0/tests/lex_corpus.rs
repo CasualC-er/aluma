@@ -142,13 +142,13 @@ fn the_corpus_covers_every_token_kind_but_the_ones_named_here() {
     .filter(|k| !counts.contains_key(k))
     .collect();
 
-    // Known gap: the three documents never write a char literal. [2]'s char rules —
-    // one code point, the escape set, `\u{h}` — are therefore pinned only by the unit
-    // tests in `lex.rs`, and a hand-written conformance test is owed (see
-    // tests/conformance/README.md).
+    // No gaps. Char literals were the last one -- the three documents never write one,
+    // so [2]'s char rules were pinned only by the unit tests in `lex.rs` -- and
+    // `tests/conformance/std` closed it with `padLeft("7", 3, '0')`, which is the first
+    // hand-written case that needed a char.
     assert_eq!(
         absent,
-        ["char literals"],
+        [] as [&str; 0],
         "the set of token kinds the corpus does not cover has changed; counts: {counts:?}"
     );
 }

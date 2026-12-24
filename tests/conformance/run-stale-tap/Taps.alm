@@ -1,0 +1,35 @@
+# A `tap` is a non-owning reference [7.6]: it can be stored and read, it does not keep
+# the object alive, and reaching through it after the owner released it raises
+# `StaleTap`.
+type Cell is record
+  value: int;
+end;
+
+proc start(): int
+  var owner: ref Cell;
+  var watcher: tap Cell;
+  var total: int;
+begin
+  owner := new(Cell);
+  owner.value := 5;
+  watcher := owner;
+  # The tap sees the owner's object, and a write through either is the same storage.
+  total := watcher.value;
+  watcher.value := total + 1;
+  total := owner.value;
+  writeLine("shared");
+
+  # A fresh object in the same place releases the old one, so the tap goes stale. Twice,
+  # because the second allocation is the one that reuses the released handle: with the
+  # handle occupied again, nothing but the generation can tell the tap it is stale.
+  owner := new(Cell);
+  owner.value := 100;
+  owner := new(Cell);
+  owner.value := 200;
+  try
+    total := total + watcher.value;
+  catch StaleTap do
+    writeLine("stale");
+  end;
+  return total;
+end;

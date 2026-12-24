@@ -1,0 +1,196 @@
+program main=FixedPointAndExceptions
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(7,2)
+  7 fixed(7,4)
+  8 fixed(3,0)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 fixed 19 scale 2
+  10 fixed 0 scale 2
+  11 fixed 1999 scale 2
+  12 int 2
+module std (elided: see conformance__std.ir)
+module FixedPointAndExceptions
+  exception BadPrice
+  proc FixedPointAndExceptions::addTax params=2 result=- places=0 defers=0
+    slot 0 : 6 param
+    slot 1 : 6 param
+    slot 2 : 6 owns
+    slot 3 : 7 owns
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    slot 6 : 3
+    site 0 "price * 0v19"
+    site 1 "tax := rounded price * 0v19"
+    site 2 "tax < 0v00"
+    site 3 "raise BadPrice"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k9
+      chargedyn fixedmul s0 s2
+      dmul s3 s0 s2 @0
+      rescale s4 s3 scale=2 - rounded @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s4
+      chargedyn release s4
+      release s4 @1
+      chargedyn release s3
+      release s3 @1
+      chargedyn release s2
+      release s2 @1
+      charge 1 cond
+      load s5 k10
+      lt s6 s1 s5
+      chargedyn release s5
+      release s5 @2
+      brif s6 L2 L3
+    L2:
+      charge 1 stmt
+      raise FixedPointAndExceptions::BadPrice @3
+    L4:
+      br L1
+    L3:
+      br L1
+    L1:
+      ret
+  proc FixedPointAndExceptions::safeAdd params=0 result=6 places=0 defers=0
+    slot 0 : 6 owns
+    slot 1 : 6 owns
+    slot 2 : 6 owns
+    slot 3 : 6 owns
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    region 0
+      catch FixedPointAndExceptions::BadPrice -> L2
+      catch * -> L3
+    site 0 "19v99"
+    site 1 "price := 19v99"
+    site 2 "addTax(price, tax)"
+    site 3 "0v00"
+    site 4 "tax := 0v00"
+    site 5 "tax"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k11
+      chargedyn release s0
+      release s0 @0
+      move s0 s2
+      chargedyn release s2
+      release s2 @1
+      tryenter 0
+      charge 1 stmt
+      call FixedPointAndExceptions::addTax(s0, s1) @2
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      load s3 k10
+      chargedyn release s1
+      release s1 @3
+      move s1 s3
+      chargedyn release s3
+      release s3 @4
+      br L1
+    L3:
+      charge 1 stmt
+      load s4 k10
+      chargedyn release s1
+      release s1 @3
+      move s1 s4
+      chargedyn release s4
+      release s4 @4
+      br L1
+    L1:
+      charge 1 stmt
+      chargedyn release s5
+      release s5 @5
+      move s5 s1
+      ret s5
+    L4:
+      ret
+  proc FixedPointAndExceptions::split params=2 result=6 places=0 defers=0
+    slot 0 : 6 param
+    slot 1 : 8 param
+    slot 2 : 6 owns
+    slot 3 : 6 owns
+    slot 4 : 6 owns
+    site 0 "total / n"
+    site 1 "part := rounded total / n"
+    site 2 "part"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      chargedyn fixedmul s0 s1
+      ddiv s3 s0 s1 scale=2 - rounded @0
+      chargedyn release s2
+      release s2 @0
+      move s2 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      chargedyn release s4
+      release s4 @2
+      move s4 s2
+      ret s4
+    L1:
+      ret
+  proc FixedPointAndExceptions::parsePrice params=1 result=6 places=0 defers=0
+    slot 0 : 1 param
+    slot 1 : 6 owns
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 6 owns
+    slot 5 : 6 owns
+    site 0 "strFixed(text, 2)"
+    site 1 "price := strFixed(text, 2)"
+    site 2 "price"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k12
+      load s3 k0
+      s4 = call std::fixed$parse(s0, s2, s3) @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s4
+      chargedyn release s4
+      release s4 @1
+      charge 1 stmt
+      chargedyn release s5
+      release s5 @2
+      move s5 s1
+      ret s5
+    L1:
+      ret
