@@ -1,0 +1,226 @@
+program main=Power
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 9223372036854775807
+  10 int 9223372036854775806
+  11 int 2
+  12 int -2
+  13 int 3
+  14 int 7
+  15 int 255
+module std (elided: see conformance__std.ir)
+module Power
+  proc Power::start params=0 result=2 places=0 defers=0
+    slot 0 : 2
+    slot 1 : 1 owns
+    slot 2 : 2
+    slot 3 : 2
+    slot 4 : 2
+    slot 5 : 1 owns
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 2
+    slot 9 : 1 owns
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 1 owns
+    slot 14 : 2
+    slot 15 : 2
+    slot 16 : 2
+    slot 17 : 1 owns
+    slot 18 : 2
+    slot 19 : 2
+    slot 20 : 2
+    slot 21 : 1 owns
+    slot 22 : 2
+    slot 23 : 2
+    slot 24 : 2
+    slot 25 : 1 owns
+    slot 26 : 2
+    slot 27 : 2
+    slot 28 : 2
+    slot 29 : 2
+    slot 30 : 2
+    slot 31 : 2
+    slot 32 : 2
+    slot 33 : 2
+    slot 34 : 2
+    slot 35 : 2
+    slot 36 : 2
+    slot 37 : 2
+    slot 38 : 2
+    slot 39 : 2
+    slot 40 : 2
+    slot 41 : 2
+    slot 42 : 3
+    slot 43 : 2
+    slot 44 : 3
+    region 0
+      catch ::Overflow -> L2
+    region 1
+      catch ::NegativeSize -> L4
+    site 0 "power(1, 9223372036854775807)"
+    site 1 "intStr(power(1, 9223372036854775807))"
+    site 2 "writeLine(intStr(power(1, 9223372036854775807)))"
+    site 3 "power(_1, 9223372036854775807)"
+    site 4 "intStr(power(_1, 9223372036854775807))"
+    site 5 "writeLine(intStr(power(_1, 9223372036854775807)))"
+    site 6 "power(_1, 9223372036854775806)"
+    site 7 "intStr(power(_1, 9223372036854775806))"
+    site 8 "writeLine(intStr(power(_1, 9223372036854775806)))"
+    site 9 "power(0, 9223372036854775807)"
+    site 10 "intStr(power(0, 9223372036854775807))"
+    site 11 "writeLine(intStr(power(0, 9223372036854775807)))"
+    site 12 "power(0, 0)"
+    site 13 "intStr(power(0, 0))"
+    site 14 "writeLine(intStr(power(0, 0)))"
+    site 15 "power(2, 10)"
+    site 16 "intStr(power(2, 10))"
+    site 17 "writeLine(intStr(power(2, 10)))"
+    site 18 "power(_2, 3)"
+    site 19 "intStr(power(_2, 3))"
+    site 20 "writeLine(intStr(power(_2, 3)))"
+    site 21 "0"
+    site 22 "power(2, 9223372036854775807)"
+    site 23 "7"
+    site 24 "power(2, _1)"
+    site 25 "n + power(2, _1)"
+    site 26 "n + 1"
+    site 27 "n"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k1
+      load s3 k9
+      s4 = call std::int$power(s2, s3) @0
+      s1 = call std::intStr(s4) @1
+      call std::writeLine(s1) @2
+      chargedyn release s1
+      release s1 @2
+      charge 1 stmt
+      load s6 k2
+      load s7 k9
+      s8 = call std::int$power(s6, s7) @3
+      s5 = call std::intStr(s8) @4
+      call std::writeLine(s5) @5
+      chargedyn release s5
+      release s5 @5
+      charge 1 stmt
+      load s10 k2
+      load s11 k10
+      s12 = call std::int$power(s10, s11) @6
+      s9 = call std::intStr(s12) @7
+      call std::writeLine(s9) @8
+      chargedyn release s9
+      release s9 @8
+      charge 1 stmt
+      load s14 k0
+      load s15 k9
+      s16 = call std::int$power(s14, s15) @9
+      s13 = call std::intStr(s16) @10
+      call std::writeLine(s13) @11
+      chargedyn release s13
+      release s13 @11
+      charge 1 stmt
+      load s18 k0
+      load s19 k0
+      s20 = call std::int$power(s18, s19) @12
+      s17 = call std::intStr(s20) @13
+      call std::writeLine(s17) @14
+      chargedyn release s17
+      release s17 @14
+      charge 1 stmt
+      load s22 k11
+      load s23 k7
+      s24 = call std::int$power(s22, s23) @15
+      s21 = call std::intStr(s24) @16
+      call std::writeLine(s21) @17
+      chargedyn release s21
+      release s21 @17
+      charge 1 stmt
+      load s26 k12
+      load s27 k13
+      s28 = call std::int$power(s26, s27) @18
+      s25 = call std::intStr(s28) @19
+      call std::writeLine(s25) @20
+      chargedyn release s25
+      release s25 @20
+      charge 1 stmt
+      load s29 k0
+      copy s0 s29
+      tryenter 0
+      charge 1 stmt
+      load s30 k11
+      load s31 k9
+      s32 = call std::int$power(s30, s31) @22
+      copy s0 s32
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      load s33 k14
+      copy s0 s33
+      br L1
+    L1:
+      tryenter 1
+      charge 1 stmt
+      load s34 k11
+      load s35 k2
+      s36 = call std::int$power(s34, s35) @24
+      iadd s37 s0 s36 @25
+      copy s0 s37
+      tryleave 1
+      br L3
+    L4:
+      charge 1 stmt
+      load s38 k1
+      iadd s39 s0 s38 @26
+      copy s0 s39
+      br L3
+    L3:
+      charge 1 stmt
+      copy s40 s0
+      load s41 k0
+      le s42 s41 s40
+      brif s42 L5 L6
+    L5:
+      load s43 k15
+      le s44 s40 s43
+      brif s44 L7 L6
+    L6:
+      raise ::Overflow @27
+    L7:
+      ret s40
+    L8:
+      ret

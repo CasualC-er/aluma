@@ -1,0 +1,37 @@
+# [9.5]: "`power(b, e)` ... with an `int` base the result is an `int`, with `Overflow` as
+# usual". [8.4] prices `int` arithmetic as free, so there is no row to charge per
+# multiplication and the step budget cannot stop the loop -- it has to be bounded by the
+# arithmetic instead. With `|base| <= 1` nothing ever overflows, so `power(1, maxint)` ran
+# 9.2e18 uninterruptible, uncharged iterations. The three bases whose powers never grow
+# are answered in closed form; for `|base| >= 2` the accumulator at least doubles, so
+# `Overflow` arrives within 63 steps whatever the exponent is.
+
+proc start(): int
+  var n: int;
+begin
+  # The three closed-form bases, at an exponent no loop could reach.
+  writeLine(intStr(power(1, 9223372036854775807)));
+  writeLine(intStr(power(_1, 9223372036854775807)));
+  writeLine(intStr(power(_1, 9223372036854775806)));
+  writeLine(intStr(power(0, 9223372036854775807)));
+  writeLine(intStr(power(0, 0)));
+
+  # And the ordinary cases still hold.
+  writeLine(intStr(power(2, 10)));
+  writeLine(intStr(power(_2, 3)));
+
+  # "with `Overflow` as usual", within 63 iterations rather than 9.2e18.
+  n := 0;
+  try
+    n := power(2, 9223372036854775807);
+  catch Overflow do
+    n := 7;
+  end;
+  # A negative exponent is `NegativeSize`.
+  try
+    n := n + power(2, _1);
+  catch NegativeSize do
+    n := n + 1;
+  end;
+  return n;
+end;

@@ -1,0 +1,14 @@
+# name: power is bounded, and the bases whose powers never grow are answered at once
+# source: documentation/language_reference.md:9.5
+mode = run
+main = Power.alm
+exit = 8
+
+[stdout]
+1
+-1
+1
+0
+1
+1024
+-8

@@ -1,0 +1,8 @@
+# name: a reference to an instance type crosses the signature, and one instance has two names
+# source: documentation/language_reference.md:4.4
+mode = run
+main = GenericReferences.alm
+exit = 33
+
+[stdout]
+6
