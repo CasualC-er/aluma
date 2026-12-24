@@ -2224,10 +2224,96 @@ impl Body<'_, '_, '_> {
         if name == "spawn" {
             return Some(self.spawn(call));
         }
+        // `send` and `receive` [8.2]. Both carry the message type `R`, which the *queue's*
+        // type names and neither argument's does, so neither can be an ordinary library
+        // call the way `spawn` and `sync` are.
+        if name == "send" {
+            return Some(self.send(call));
+        }
+        if name == "receive" {
+            return Some(self.receive(call));
+        }
         if !NUMERIC.contains(&name) {
             return None;
         }
         Some(self.numeric(call, name, want))
+    }
+
+    /// Is this parameter an `inbox of R`? [8.1] binds such a first parameter itself.
+    fn param_is_inbox(&self, p: &crate::sig::Param) -> bool {
+        let crate::sig::Param::Value(Some(id)) = p else {
+            return false;
+        };
+        matches!(
+            self.low.types.kind(self.low.types.underlying(*id)),
+            TypeKind::Inbox(_)
+        )
+    }
+
+    /// `send(mb, m)` [8.2].
+    ///
+    /// No charge is emitted. [8.4] prices a `send` at "the copy price of the objects
+    /// copied", and that count does not exist until the graph has been walked -- the same
+    /// arrangement a release has, where the runtime charges after the walk (ADR-006). The
+    /// statement charge the call sits inside is emitted as for any statement.
+    fn send(&mut self, call: &Call) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        let target = self.value(&call.args[0], None)?;
+        let message = self.value(&call.args[1], None)?;
+        let ty = self.message_type(&call.args[0])?;
+        self.push(ir::Instr::Send {
+            target,
+            message,
+            ty,
+            site,
+        });
+        None
+    }
+
+    /// `receive(inbox, m)` [8.2].
+    fn receive(&mut self, call: &Call) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        let inbox = self.value(&call.args[0], None)?;
+        let into = self.value(&call.args[1], None)?;
+        let ty = self.message_type(&call.args[0])?;
+        let bool_ = self.low.ir_types.intern(ir::IrType::Bool);
+        let out = self.temp(bool_);
+        self.push(ir::Instr::Receive {
+            dst: out,
+            inbox,
+            into,
+            ty,
+            site,
+        });
+        Some(out)
+    }
+
+    /// The `ref R` a queue carries, as an IR type [8.2].
+    ///
+    /// Taken from the *queue's* type and not from the message argument's: the two agree by
+    /// now -- the checker has said so -- and the queue is the one that names `R` in the
+    /// program text, so a mismatch anywhere else has already been reported against the line
+    /// that has to change.
+    ///
+    /// `ref R` and not `R`, because the backend asks for the descriptor of a place that
+    /// holds a reference and `descriptor_of` is what unwraps it (abi §13).
+    fn message_type(&mut self, queue: &Expr) -> Option<ir::TypeId> {
+        let crate::check::Typed::Known(id) = self.low.facts.of(queue) else {
+            self.low
+                .gave_up(queue.span, "a queue whose type the checker did not record");
+            return None;
+        };
+        let under = self.low.types.underlying(id);
+        let r = match self.low.types.kind(under) {
+            TypeKind::Inbox(r) | TypeKind::Mailbox(r) | TypeKind::Task(Some(r)) => *r,
+            _ => {
+                self.low
+                    .gave_up(queue.span, "a queue whose message type is not known");
+                return None;
+            }
+        };
+        let reference = self.low.types.find(&TypeKind::Ref(r))?;
+        Some(self.low.ty(reference))
     }
 
     /// `spawn(body, args...)` [8.1].
@@ -2265,15 +2351,36 @@ impl Body<'_, '_, '_> {
                 .gave_up(call.args[0].span, "a task body with no signature");
             return None;
         };
-        if !sig.params.is_empty() {
+        // "If its first parameter has type `inbox of R` ... the task has an inbox and the
+        // parameter is bound to it" [8.1] -- bound by the *runtime*, which is why it is not
+        // an argument of the call: an inbox "can be used only by the task that owns it"
+        // [8.2], so the one value that could be passed is one the caller must not have.
+        let inbox = matches!(
+            sig.params.first().map(|p| self.param_is_inbox(p)),
+            Some(true)
+        );
+        let bound = usize::from(inbox);
+        if sig.params.len() > bound {
             self.low.not_yet(
                 call.span,
-                "a task body with parameters: an inbox is [8.2]'s and arguments are copied \
-                 the way a message is",
+                "a `spawn` with arguments, whose copy is [8.2]'s and arrives with messages",
             );
             return None;
         }
         let body = self.procedure_argument(&call.args[0], &[], None, false)?;
+        // The flag the runtime reads to know which signature the body has (abi §12.4). A
+        // constant, because the body is a *name* and its declaration is known here: nothing
+        // at run time could discover it.
+        let int = self.low.ir_types.intern(ir::IrType::Int);
+        let flag = self.temp(int);
+        let constant = self
+            .low
+            .constants
+            .intern(ir::Constant::Int(i64::from(inbox)));
+        self.push(ir::Instr::Load {
+            dst: flag,
+            constant,
+        });
         let task = self.low.ir_types.intern(ir::IrType::Task);
         let out = self.temp(task);
         // [8.4] prices `spawn` as "1 + the copy price of the copied arguments", and there
@@ -2283,7 +2390,7 @@ impl Body<'_, '_, '_> {
             dst: Some(out),
             module: alm_core::library::MODULE.to_owned(),
             name: "spawn".to_owned(),
-            args: vec![body],
+            args: vec![body, flag],
             site,
         });
         Some(out)

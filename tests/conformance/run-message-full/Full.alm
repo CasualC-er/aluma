@@ -1,0 +1,32 @@
+type Big is record pad: ref array of int; end;
+
+proc worker(q: inbox of Big)
+var hog: ref Big;
+begin
+  # The child fills most of its own limit before the message arrives, so the
+  # message has nowhere to land [8.5].
+  hog := new(Big);
+  hog.pad := new(array of int, 3500);
+  sync();
+  sync();
+  writeLine("child done");
+end;
+
+proc start(): int
+var h: task of Big;
+var m: ref Big;
+begin
+  h := spawn(worker);
+  m := new(Big);
+  m.pad := new(array of int, 3500);
+  sync();
+  send(h, m);
+  try
+    sync();
+    writeLine("sent");
+  catch OutOfMemory do
+    writeLine("the message did not fit the receiver");
+  end;
+  sync();
+  return 0;
+end;

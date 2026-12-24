@@ -245,10 +245,24 @@ is what makes "alongside" checkable.
       *interruption* point is the ending slice's: nothing can be closing yet.
 - [x] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4] — the reset is what
       `tests/conformance/run-sync` turns into an observation.
-- [ ] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a `tap` cannot be in a message type), so each object is copied once; replies/views/shared refs by identity [8.2, 7.6]
-- [ ] `send` to `mailbox` and to `task of R`; `DeadTask` rules; messages discarded when a task ends [8.2]
-- [ ] Queue memory charging; a message that does not fit is discarded and fails its sender with `OutOfMemory` [8.2]
-- [ ] `receive` (never waits), `await` (interruption point) [8.2]
+- [x] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a
+      `tap` cannot be in a message type), so each object is copied once with no visited set
+      [8.2, 7.6]. A copy is detached — its objects belong to no task's table and carry no
+      handle — until step 5 adopts them into the receiver's. Mutation-tested: a shallow copy
+      makes `run-message-tree` abort in `alm_release`. Views and shared references by
+      identity wait on the view and `share` slices.
+- [x] `send` to `task of R`, and `DeadTask` for a task that ended in an earlier round
+      [8.2]. A send to a task that ends in *this* round discards the copy at step 5, as
+      [8.2] says. `mailbox` waits on `self`, below. Not done: releasing the objects still
+      sitting in an ended task's own queue — they are dropped, not released, which leaks
+      until the process exits.
+- [x] Queue memory charged to the **receiver** at step 5; a message that does not fit is
+      discarded and its sender's next `sync`/`await` raises `OutOfMemory` [8.2, 8.5]. The
+      per-task limits had to move into `TaskState::new`, since step 5 charges a task created
+      by step 4 of the same boundary, before any thread of its own has run.
+- [x] `receive` — never waits, answers `nil` on an empty queue, and the received root
+      becomes the receiver's to own [8.2]. `await` is the interruption point and waits on the
+      failure-delivery slice.
 - [ ] `self(inbox)`; `replyTo(q)` / `replyTo(q, n)`; `answer`; counters; order by task number then send order; discards + `DeadTask` [8.2]
 - [x] `spawn` itself: a body with no arguments, started in the round after the one it
       was spawned in, with a one-word handle [8.1]. A library procedure, not an opcode —

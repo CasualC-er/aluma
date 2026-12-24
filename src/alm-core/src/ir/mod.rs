@@ -753,6 +753,38 @@ pub enum Instr {
         args: Vec<Place>,
         site: Site,
     },
+    /// `send(mb, m)` [8.2]: copy the graph at `message` into the queue `target` names.
+    ///
+    /// An instruction of its own, where `spawn` and `sync` are ordinary calls, because this
+    /// one carries something the calling convention cannot: `ty` is the message type `R`,
+    /// which the *queue's* type names and neither argument's does. The backend turns it
+    /// into the descriptor of abi §13, which is the only run-time account of which words of
+    /// an object are references — and the copy and the release have to agree about that or
+    /// a graph is freed in a shape it was not built in.
+    ///
+    /// The step charge is the runtime's: [8.4] prices a `send` at "the copy price of the
+    /// objects copied", and that count does not exist until the walk is done, exactly as
+    /// for a release (ADR-006).
+    Send {
+        target: Place,
+        message: Place,
+        ty: TypeId,
+        site: Site,
+    },
+    /// `receive(inbox, m)` [8.2]: take the oldest receivable message, or answer false.
+    ///
+    /// `ty` is here for a second reason as well as the walk: `into` is an owning place, so
+    /// [7.6] releases what it held — but only when there is a message to assign, which is
+    /// what `dst` reports. Releasing around the instruction would mean freeing the
+    /// caller's previous message on a receive that found nothing, or branching on the
+    /// result to decide whether to.
+    Receive {
+        dst: Place,
+        inbox: Place,
+        into: Place,
+        ty: TypeId,
+        site: Site,
+    },
     /// The code address of a named procedure, in a place of `Procedure` type.
     ///
     /// The only way to make one [7.2]: "a procedure parameter ... can be passed to other
@@ -1256,6 +1288,32 @@ pub fn instr_text(i: &Instr) -> String {
         ),
         Instr::Nil { dst } => format!("nil {}", place_text(*dst)),
         Instr::Release { place, site } => format!("release {} @{}", place_text(*place), site.0),
+        Instr::Send {
+            target,
+            message,
+            ty,
+            site,
+        } => format!(
+            "send {}, {} : t{} @{}",
+            place_text(*target),
+            place_text(*message),
+            ty.0,
+            site.0
+        ),
+        Instr::Receive {
+            dst,
+            inbox,
+            into,
+            ty,
+            site,
+        } => format!(
+            "{} = receive {}, {} : t{} @{}",
+            place_text(*dst),
+            place_text(*inbox),
+            place_text(*into),
+            ty.0,
+            site.0
+        ),
         Instr::Int {
             op,
             dst,

@@ -1,0 +1,200 @@
+program main=Full
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=5000
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Full::Big { pad:2@1 }
+  1 int
+  2 refarray 1
+  3 char
+  4 refarray 3
+  5 bool
+  6 refarray 4
+  7 taparray 3
+  8 named Full::Big 0
+  9 inbox 8
+  10 ref 8
+  11 File
+  12 task
+  13 proc()
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 3500
+  10 text "child done"
+  11 text "sent"
+  12 text "the message did not fit the receiver"
+  13 int 255
+module std (elided: see conformance__std.ir)
+module Full
+  proc Full::worker params=1 result=- places=1 defers=0
+    slot 0 : 9 param
+    slot 1 : 10 owns
+    slot 2 : 10 owns
+    slot 3 : 1
+    slot 4 : 2 owns
+    slot 5 : 11
+    slot 6 : 4 owns
+    site 0 "new(Big)"
+    site 1 "hog := new(Big)"
+    site 2 "hog.pad"
+    site 3 "new(array of int, 3500)"
+    site 4 "hog.pad := new(array of int, 3500)"
+    site 5 "sync()"
+    site 6 "writeLine(\"child done\")"
+    site 7 "\"child done\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s2 8 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s2
+      chargedyn release s2
+      release s2 @1
+      charge 1 stmt
+      p0 = field s1 0 ref @2
+      load s3 k9
+      charge 220 copy
+      newarray s4 1 s3 @3
+      chargedyn release p0
+      release p0 @3
+      move p0 s4
+      chargedyn release s4
+      release s4 @4
+      charge 1 stmt
+      call std::sync() @5
+      charge 1 stmt
+      call std::sync() @5
+      charge 1 stmt
+      s5 = call std::stdout() @6
+      charge 2 copy
+      newtext s6 k10 @7
+      call std::writeLine(s5, s6) @6
+      chargedyn release s6
+      release s6 @6
+      ret
+  proc Full::start params=0 result=1 places=1 defers=0
+    slot 0 : 12
+    slot 1 : 10 owns
+    slot 2 : 13
+    slot 3 : 1
+    slot 4 : 12
+    slot 5 : 10 owns
+    slot 6 : 1
+    slot 7 : 2 owns
+    slot 8 : 11
+    slot 9 : 4 owns
+    slot 10 : 11
+    slot 11 : 4 owns
+    slot 12 : 1
+    slot 13 : 1
+    slot 14 : 1
+    slot 15 : 5
+    slot 16 : 1
+    slot 17 : 5
+    region 0
+      catch ::OutOfMemory -> L2
+    site 0 "spawn(worker)"
+    site 1 "new(Big)"
+    site 2 "m := new(Big)"
+    site 3 "m.pad"
+    site 4 "new(array of int, 3500)"
+    site 5 "m.pad := new(array of int, 3500)"
+    site 6 "sync()"
+    site 7 "send(h, m)"
+    site 8 "writeLine(\"sent\")"
+    site 9 "\"sent\""
+    site 10 "writeLine(\"the message did not fit the receiver\")"
+    site 11 "\"the message did not fit the receiver\""
+    site 12 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      procof s2 Full::worker
+      load s3 k1
+      charge 1 spawn
+      s4 = call std::spawn(s2, s3) @0
+      copy s0 s4
+      charge 1 stmt
+      charge 2 copy
+      new s5 8 @1
+      chargedyn release s1
+      release s1 @1
+      move s1 s5
+      chargedyn release s5
+      release s5 @2
+      charge 1 stmt
+      p0 = field s1 0 ref @3
+      load s6 k9
+      charge 220 copy
+      newarray s7 1 s6 @4
+      chargedyn release p0
+      release p0 @4
+      move p0 s7
+      chargedyn release s7
+      release s7 @5
+      charge 1 stmt
+      call std::sync() @6
+      charge 1 stmt
+      send s0, s1 : t10 @7
+      tryenter 0
+      charge 1 stmt
+      call std::sync() @6
+      charge 1 stmt
+      s8 = call std::stdout() @8
+      charge 2 copy
+      newtext s9 k11 @9
+      call std::writeLine(s8, s9) @8
+      chargedyn release s9
+      release s9 @8
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      s10 = call std::stdout() @10
+      charge 4 copy
+      newtext s11 k12 @11
+      call std::writeLine(s10, s11) @10
+      chargedyn release s11
+      release s11 @10
+      br L1
+    L1:
+      charge 1 stmt
+      call std::sync() @6
+      charge 1 stmt
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L3 L4
+    L3:
+      load s16 k13
+      le s17 s12 s16
+      brif s17 L5 L4
+    L4:
+      raise ::Overflow @12
+    L5:
+      ret s12
+    L6:
+      ret

@@ -1525,6 +1525,44 @@ impl Function<'_, '_, '_> {
                 self.store(*place, "ptr", "null")
             }
 
+            // -- §3.9 Tasks ------------------------------------------------
+            Instr::Send {
+                target,
+                message,
+                ty,
+                site,
+            } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                let queue = self.place_ptr(*target)?;
+                let graph = self.place_ptr(*message)?;
+                self.store_site(*site);
+                let callee = self.e.library("send")?;
+                // No `%out`: `send` answers nothing [8.2], so the convention's result
+                // pointer is absent and the status is the whole answer (abi §12).
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!("ptr {queue}, ptr {graph}, ptr {descriptor}"),
+                )
+            }
+            Instr::Receive {
+                dst,
+                inbox,
+                into,
+                ty,
+                site,
+            } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                let queue = self.place_ptr(*inbox)?;
+                let variable = self.place_ptr(*into)?;
+                let out = self.place_ptr(*dst)?;
+                self.store_site(*site);
+                let callee = self.e.library("receive")?;
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!("ptr {out}, ptr {queue}, ptr {variable}, ptr {descriptor}"),
+                )
+            }
+
             // -- §3.6 Exceptions -------------------------------------------
             // A region is not a run-time object. ir §3.6 makes the open-region stack a
             // static property of each block and §8.5 proves it, so there is nothing to

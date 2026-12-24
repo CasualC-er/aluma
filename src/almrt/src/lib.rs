@@ -20,6 +20,7 @@ use alm_core::abi;
 
 mod dec;
 pub mod file;
+mod message;
 mod report;
 mod sched;
 mod stdlib;
@@ -196,6 +197,21 @@ pub struct TaskState {
     /// "if more than one child has failed, the one with the lowest number is kept". A
     /// second failure is therefore not lost by accident -- it is dropped by the rule.
     failure: Option<Failure>,
+    /// Has this task's body returned? [8.1]: "A task **finishes** when its body returns
+    /// or an exception leaves it."
+    finished: bool,
+    /// An exception this task is owed at its next delivery point [8.2].
+    ///
+    /// Its own, unlike `failure`: a message of its own that did not fit the receiver's
+    /// limit. One slot, because a second `OutOfMemory` owed to a task that has not yet
+    /// reached a `sync` says nothing the first did not.
+    owed: Option<i64>,
+    /// Messages this task may receive [8.2]. Appended to only at a boundary, so
+    /// everything in it is already receivable.
+    queue: message::Queue,
+    /// How many messages this task has sent this round, which is [8.3] step 5's "send
+    /// order". Per sender for the reason `spawned` is per creator.
+    sent: u64,
     /// How many tasks this one has created, which is [8.1]'s "creation order".
     ///
     /// Per creator and not program-wide: [8.1] orders new tasks "by the creator's number
@@ -232,17 +248,32 @@ impl TaskState {
         self.failure.take()
     }
 
+    /// Take the exception this task is owed, if any [8.2].
+    pub(crate) fn take_owed(&mut self) -> Option<i64> {
+        self.owed.take()
+    }
+
     /// A fresh task, numbered `number`, with nothing allocated and no files open.
+    ///
+    /// The per-task limits of [8.9] are set *here* and not when a thread picks the task up.
+    /// Step 4 numbers a task and step 5 appends messages to it in the same boundary, before
+    /// any thread of its own has run, and [8.5] charges a queued message against "the
+    /// receiving task's memory limit" -- which with a limit of zero refuses every message
+    /// ever sent to a task in the round it was spawned in.
     fn new(number: i64) -> Box<Self> {
+        let mut flags = 0;
+        if option("strict_steps") != 0 {
+            flags |= abi::task::FLAG_STRICT_STEPS as i64;
+        }
         Box::new(Self {
             block: Task {
-                steps: 0,
+                steps: option("steps"),
                 frames: std::ptr::null_mut(),
                 live: 0,
-                limit: 0,
+                limit: option("memory"),
                 depth: 0,
                 number,
-                flags: 0,
+                flags,
                 inflight: -1,
                 pad: 0,
             },
@@ -252,6 +283,10 @@ impl TaskState {
             opened: 0,
             report: None,
             failure: None,
+            finished: false,
+            owed: None,
+            queue: message::Queue::new(),
+            sent: 0,
             spawned: 0,
             #[cfg(debug_assertions)]
             owner: None,
@@ -279,6 +314,15 @@ impl TaskState {
 /// would have a reused slot answer for the task that used to be in it.
 pub(crate) struct Slot {
     generation: i64,
+    /// Has the task that held this slot ended? [8.10], [8.2].
+    ///
+    /// Kept apart from "the slot holds no state", which it is not the same as. A slot with
+    /// no state in it is *also* one a `spawn` has reserved and step 4 has not filled yet,
+    /// and a task that does not exist yet is emphatically not one that has ended: [8.2]
+    /// makes sending to a task "that has not ended" succeed, and a `send` in the same
+    /// round as the `spawn` is the ordinary case. Inferring one from the other made every
+    /// such `send` raise `DeadTask`.
+    ended: bool,
     // `vec_box` says the `Box` is unnecessary because a `Vec` is already on the heap. It
     // is necessary for the opposite reason: a `Vec<TaskState>` keeps its elements *in*
     // that one allocation and moves every one of them when it grows, and abi §2 lets
@@ -342,8 +386,14 @@ impl Slot {
     pub(crate) fn reserved() -> Self {
         Self {
             generation: 0,
+            ended: false,
             state: None,
         }
+    }
+
+    /// Record that this slot's task has ended. Step 3 of the boundary [8.3].
+    pub(crate) fn end(&mut self) {
+        self.ended = true;
     }
 
     /// Put a numbered task in this slot and give it the next generation.
@@ -396,6 +446,165 @@ impl TaskState {
     pub(crate) fn number_at_boundary(&mut self) -> i64 {
         self.block.number
     }
+
+    /// This task's message queue, for step 5 of the boundary [8.3].
+    pub(crate) fn queue_at_boundary(&mut self) -> &mut message::Queue {
+        debug_assert!(
+            sched::crossing(),
+            "a task's queue is reached from another thread only at a boundary (ADR-017)"
+        );
+        &mut self.queue
+    }
+
+    /// Take a detached object into this task's heap, answering its handle (abi §11).
+    ///
+    /// The one way an object enters a heap other than through `alm_new`: a message's
+    /// objects are allocated by the *sender* and belong to the receiver only once a
+    /// boundary has put them here [8.2]. The entry is what makes it an ordinary object of
+    /// this heap -- a `tap` of it resolves here, and `alm_release` frees it here.
+    pub(crate) fn adopt_object(&mut self, base: *mut u8, bytes: usize, align: usize) -> usize {
+        let payload = unsafe { base.add(PREFIX) };
+        match self.free.pop() {
+            Some(h) => {
+                self.objects[h] = Entry {
+                    payload,
+                    // As in `alm_new`: the generation moved on at the release, so the
+                    // entry already names one no live tap holds.
+                    generation: self.objects[h].generation,
+                    bytes,
+                    align,
+                };
+                h
+            }
+            None => {
+                self.objects.push(Entry {
+                    payload,
+                    generation: 1,
+                    bytes,
+                    align,
+                });
+                self.objects.len() - 1
+            }
+        }
+    }
+}
+
+/// The registry slot a handle names, or `None` if its task has ended [8.2], [8.10].
+///
+/// A handle is `(slot << 32) | generation` (abi §12.4) and the generation is what makes
+/// the answer honest: a slot is reused, so a handle to a task that has ended must not be
+/// answered by whatever is in its slot now. [8.2]: "Sending to a task that ended in an
+/// earlier round raises `DeadTask`."
+///
+/// The **slot** and not the task's number, because a `send` in the round the task was
+/// spawned in has no number to read -- [8.1] assigns numbers at the boundary -- and that
+/// send must succeed: the task "has not ended". So what a handle resolves to is a place in
+/// the registry, and the boundary is what turns it into a task.
+///
+/// Read from a running task's thread, so it reads the registry outside a boundary. Sound
+/// for the vector itself under ADR-017 rule 3 -- it grows only at step 4, while every task
+/// is parked, so no push can race this read -- and both fields it reads are written only
+/// at a boundary.
+pub(crate) fn slot_of_handle(handle: i64) -> Option<usize> {
+    let slot = (handle >> 32) as usize;
+    let generation = handle & 0xffff_ffff;
+    let table = registry();
+    let Some(entry) = table.get(slot) else {
+        // Past the end of the vector: a slot a `spawn` reserved in this very round, which
+        // step 4 has not pushed yet (ADR-017 rule 3 -- only a boundary grows the vector).
+        // Its task has certainly not ended, so a `send` to it succeeds; the bound is the
+        // reservation counter, so that a handle out of thin air is still refused.
+        return (slot < sched::reserved_slots()).then_some(slot);
+    };
+    // A reserved slot has generation 0 and the handle names 1: the `spawn` that reserved it
+    // promised the generation step 4 will give it. Both are accepted, and nothing else is.
+    if entry.generation != generation && !(entry.generation == 0 && generation == 1) {
+        return None;
+    }
+    if entry.ended {
+        return None;
+    }
+    Some(slot)
+}
+
+/// The task in a registry slot, for the boundary phase, if it is there to receive.
+///
+/// `None` for a slot whose task has ended and for one that is still only reserved -- a
+/// message to either is discarded, which is what [8.2] says of a receiver that has ended:
+/// "a message that is still queued when a task ends is discarded". A reserved slot at step
+/// 5 is a task whose `spawn` was refused by a limit [8.1], so there is nobody to deliver
+/// to there either.
+pub(crate) fn live_task_at_boundary(slot: usize) -> Option<&'static mut TaskState> {
+    let table = slots_at_boundary();
+    let entry = table.get_mut(slot)?;
+    if entry.ended {
+        return None;
+    }
+    entry.state.as_deref_mut()
+}
+
+/// Mark this task as finished, for step 3 of the next boundary [8.3], [8.1].
+///
+/// "A task **finishes** when its body returns or an exception leaves it." Written from the
+/// task's own thread into its own state, which is ADR-017 rule 1; the boundary is what
+/// turns it into the slot's `ended`, because the slot belongs to the registry and not to
+/// any one task.
+pub(crate) fn mark_finished() {
+    state().finished = true;
+}
+
+/// Step 3 of the boundary [8.3]: "Tasks that ended are recorded."
+///
+/// Only the recording so far. Discarding their queues and ending their views, and the
+/// whole of [8.11]'s order -- children first, deferred calls last -- is the ending slice's.
+pub(crate) fn record_ended_tasks() {
+    for slot in slots_at_boundary() {
+        let finished = slot.state_mut().is_some_and(|state| state.finished);
+        if finished {
+            slot.end();
+        }
+    }
+}
+
+/// This task's own inbox value [8.2].
+///
+/// An `inbox of R` "can be used only by the task that owns it", so the value does not have
+/// to name anything a program could compute with -- it only has to be this task's. The
+/// handle word of its own slot is used because it is already a name for the task, and
+/// because a mismatch then says which task the inbox belonged to rather than only that it
+/// was wrong.
+pub(crate) fn own_inbox() -> i64 {
+    let number = task().number;
+    let table = registry();
+    for (slot, entry) in table.iter().enumerate() {
+        let Some(state) = entry.state.as_ref() else {
+            continue;
+        };
+        if state.block.number == number {
+            return ((slot as i64) << 32) | entry.generation;
+        }
+    }
+    0
+}
+
+/// Owe an exception to the task that sent a message which did not fit [8.2].
+///
+/// **Not** the pending-failure slot. That one holds a *child's* failure and keeps the
+/// lowest-numbered of several [8.6]; this is the task's own exception, which [8.2] hands
+/// to "its sender's next return from `sync` or `await`". Putting it in the failure slot
+/// would make the lowest-number rule decide between a child's failure and the task's own
+/// mistake, which is not a comparison [8.6] describes.
+///
+/// Called from inside the boundary phase, so reaching another task's state is ADR-017
+/// rule 2 rather than rule 1 broken. A sender that has already gone has nothing to be told
+/// and no `sync` left to tell it at.
+pub(crate) fn owe_exception(number: i64, exception: i64) {
+    for state in registry_at_boundary() {
+        if state.number_at_boundary() == number {
+            state.owed = Some(exception);
+            return;
+        }
+    }
 }
 
 /// Bind this thread to the task in `slot`, which step 4 has already numbered and filled.
@@ -422,12 +631,6 @@ pub(crate) fn bind_thread_to(slot: usize) {
             std::thread::current().id()
         );
         unsafe { (*current).owner = Some(std::thread::current().id()) };
-    }
-    let block = unsafe { &mut (*current).block };
-    block.steps = option("steps");
-    block.limit = option("memory");
-    if option("strict_steps") != 0 {
-        block.flags |= abi::task::FLAG_STRICT_STEPS as i64;
     }
     CURRENT.with(|c| c.set(current));
 }
@@ -1105,13 +1308,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // worst available failure here.
     stdlib::keep_arguments(argc, argv);
 
-    let t = task();
-    t.steps = option("steps");
-    t.limit = option("memory");
-    if option("strict_steps") != 0 {
-        t.flags |= abi::task::FLAG_STRICT_STEPS as i64;
-    }
-
+    // The limits are the task's own, set when the task was made: `state()` creates the
+    // initial task's entry on first use and `TaskState::new` reads the options there, so
+    // every task gets them the same way and there is one copy of that rule.
     let mut code: i64 = 0;
     let status = alm_start(&mut code);
     // [8.11]: "A task ends in a fixed order: everything it started ends first." The

@@ -56,35 +56,37 @@ module Undel
   proc Undel::start params=0 result=2 places=0 defers=0
     slot 0 : 7
     slot 1 : 8
-    slot 2 : 7
-    slot 3 : 2
+    slot 2 : 2
+    slot 3 : 7
     slot 4 : 2
     slot 5 : 2
-    slot 6 : 3
-    slot 7 : 2
-    slot 8 : 3
+    slot 6 : 2
+    slot 7 : 3
+    slot 8 : 2
+    slot 9 : 3
     site 0 "spawn(worker)"
     site 1 "0"
     L0:
       charge 1 entry
       charge 1 stmt
       procof s1 Undel::worker
+      load s2 k0
       charge 1 spawn
-      s2 = call std::spawn(s1) @0
-      copy s0 s2
+      s3 = call std::spawn(s1, s2) @0
+      copy s0 s3
       charge 1 stmt
-      load s4 k0
-      copy s3 s4
       load s5 k0
-      le s6 s5 s3
-      brif s6 L1 L2
+      copy s4 s5
+      load s6 k0
+      le s7 s6 s4
+      brif s7 L1 L2
     L1:
-      load s7 k10
-      le s8 s3 s7
-      brif s8 L3 L2
+      load s8 k10
+      le s9 s4 s8
+      brif s9 L3 L2
     L2:
       raise ::Overflow @1
     L3:
-      ret s3
+      ret s4
     L4:
       ret

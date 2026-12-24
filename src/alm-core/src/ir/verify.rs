@@ -1256,6 +1256,11 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         // the `callp` that consumes this is where that is charged, exactly as for a
         // `call`. Naming one costs nothing because nothing happens.
         Instr::ProcOf { .. } => None,
+        // `send` is priced by [8.4] at "the copy price of the objects copied" and
+        // `receive` by the release it may have to do first, and neither count exists until
+        // the runtime has walked the graph. Both are charged there, as a release is
+        // (ADR-006), so there is no charge in front of either for the verifier to place.
+        Instr::Send { .. } | Instr::Receive { .. } => None,
         // A library procedure whose own row [8.4] prices the call rather than the entry.
         // The name is the instruction here, because abi §12 gives `spawn` the same shape
         // as any other call and there is nothing else to tell them apart.
@@ -1395,6 +1400,14 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         }
         Instr::Nil { .. } | Instr::ProcOf { .. } => Vec::new(),
         Instr::Release { place, .. } => vec![(*place, "the place released")],
+        Instr::Send {
+            target, message, ..
+        } => vec![(*target, "the queue"), (*message, "the message")],
+        // `into` is read as well as written: the runtime releases what it held before it
+        // assigns [7.6], so a place that was never written is one this would walk.
+        Instr::Receive { inbox, into, .. } => {
+            vec![(*inbox, "the inbox"), (*into, "the variable")]
+        }
         Instr::Int { left, right, .. }
         | Instr::Dec { left, right, .. }
         | Instr::DecDiv { left, right, .. }

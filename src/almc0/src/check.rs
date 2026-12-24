@@ -1947,6 +1947,11 @@ impl Checker<'_, '_> {
             // `spawn(body, args...)` [8.1]. Its rules are about what may cross into
             // another task, so they are checked here and not by a signature.
             "spawn" => self.spawn(call),
+            // `send`, `receive` and `await` [8.2]. All three relate the message type to
+            // the queue's, which no signature can state: the `R` of `task of R` has to
+            // match the `R` of the message, and only the call site knows both.
+            "send" => self.send(call, &args),
+            "receive" | "await" => self.receive(call, &args),
             // "`len(a)`: length of any array" [9]. Unhidable [4.1], because the language
             // itself relies on it.
             "len" => {
@@ -2094,6 +2099,118 @@ impl Checker<'_, '_> {
             self.spawn_argument(*want_id, got, arg, i + 1, sig.span);
         }
         self.task_of(inbox)
+    }
+
+    /// `send(mb, m)` [8.2]: "takes a `mailbox of R` or a `task of R`".
+    ///
+    /// The second argument is the message, "a reference to a record of type `R`" -- and
+    /// the `R`s must agree. What may be *in* an `R` is not checked here: [8.2]'s rule
+    /// about `inbox`, `task`, `tap` and the rest is checked where the queue type is
+    /// written, so that the error names the line that has to change rather than every call
+    /// that sends one.
+    fn send(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[2], "`send(mb, m)`, a queue and a message") {
+            return Typed::Unknown;
+        }
+        let Some(want) = self.queue_message_type(call, args, 0, "send") else {
+            return Typed::Unknown;
+        };
+        self.message_arg(call, args, 1, want);
+        Typed::Unknown
+    }
+
+    /// `receive(inbox, m)` and `await(inbox, m)` [8.2].
+    ///
+    /// Both take the task's own `inbox of R` and a variable of type `ref R`, and both
+    /// answer a `bool` -- `receive` "returns true", and `await` blocks until it can. The
+    /// variable is assigned to, so it has to be one: a temporary would be written and
+    /// thrown away, which for an owning place means the message is leaked.
+    fn receive(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        let shape = "`receive(inbox, m)`, a queue and a variable";
+        if !self.arity(call, &[2], shape) {
+            return Typed::Unknown;
+        }
+        let bool_ = self.find_predefined(TypeKind::Bool);
+        let Some(want) = self.queue_message_type(call, args, 0, &call.callee.name.text) else {
+            return bool_;
+        };
+        if !matches!(call.args[1].kind, ExprKind::Designator(_)) {
+            self.diags.error(
+                call.args[1].span,
+                format!(
+                    "`{}` assigns the message to its second argument, so it must be a \
+                     variable [8.2]",
+                    call.callee.name.text
+                ),
+            );
+            return bool_;
+        }
+        self.message_arg(call, args, 1, want);
+        bool_
+    }
+
+    /// The `R` of a queue argument: the message type its end carries [8.2].
+    ///
+    /// `inbox of R` for the receiving end and `mailbox of R` or `task of R` for the
+    /// sending end. The three are not interchangeable and the error says which was given:
+    /// an `inbox` passed to `send` is a task trying to send to itself through the end it
+    /// receives on, which is a different mistake from passing an `int`.
+    fn queue_message_type(
+        &mut self,
+        call: &Call,
+        args: &[Typed],
+        at: usize,
+        what: &str,
+    ) -> Option<TypeId> {
+        let Typed::Known(id) = args[at] else {
+            return None;
+        };
+        let receiving = what != "send";
+        let kind = self.types.kind(self.types.underlying(id)).clone();
+        match (&kind, receiving) {
+            (TypeKind::Inbox(r), true) => Some(*r),
+            (TypeKind::Mailbox(r) | TypeKind::Task(Some(r)), false) => Some(*r),
+            _ => {
+                let want = if receiving {
+                    "an `inbox of R`"
+                } else {
+                    "a `mailbox of R` or a `task of R`"
+                };
+                self.diags.error(
+                    call.args[at].span,
+                    format!(
+                        "`{what}` takes {want}, and this is {} [8.2]",
+                        self.types.describe(id)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    /// The message argument: "a reference to a record of type `R`" [8.2].
+    fn message_arg(&mut self, call: &Call, args: &[Typed], at: usize, want: TypeId) {
+        let Typed::Known(got) = args[at] else {
+            return;
+        };
+        // A `ref R`, and not an `R`: a message is a reference, and the record itself is not
+        // a value a program can hold [7.6].
+        let reference = self.types.find(&TypeKind::Ref(want));
+        if reference == Some(got) {
+            return;
+        }
+        let shown = reference.map_or_else(
+            || format!("a reference to {}", self.types.describe(want)),
+            |id| self.types.describe(id),
+        );
+        self.diags.error(
+            call.args[at].span,
+            format!(
+                "the message must be {shown}, which is what this queue carries, and this \
+                 is {} [8.2]",
+                self.types.describe(got)
+            ),
+        );
     }
 
     /// `task of R` when the body has an inbox of `R`, and `task` when it has none [8.1].

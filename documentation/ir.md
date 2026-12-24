@@ -393,9 +393,25 @@ unwinder counts it (ADR-006).
 
 ### 3.9 Tasks, links, replies and views *(Phase 6)*
 
-Reserved: `send`, `receive`, `await`, `awaitend`, `cancel`, `disown`, `ended`, `failed`,
-`closing`, `link`, `replyto`, `answer`, `publish`, `newview`, `latest`, `version`,
-`awaitchange`, `round`.
+Reserved: `await`, `awaitend`, `cancel`, `disown`, `ended`, `failed`, `closing`, `link`,
+`replyto`, `answer`, `publish`, `newview`, `latest`, `version`, `awaitchange`, `round`.
+
+    send t, m : tR @site
+    d = receive q, m : tR @site
+
+`send` copies the graph at `m` into the queue `t` names [8.2]; `receive` takes the oldest
+receivable message into `m` and answers whether there was one. Both carry `tR`, the type
+`ref R` the queue's own type names — and that is why these two have instructions where
+`spawn` and `sync` are ordinary calls. A call passes places, and `R` is in *neither*
+argument's type: the queue is a `task of R` and the message a `ref R`, so only the pair
+together fixes it, and the backend needs it alone to emit the descriptor of abi §13.
+
+Neither carries a charge. [8.4] prices a `send` at "the copy price of the objects copied",
+and a `receive` pays for the release it may have to do first — both counts are the walk's,
+and the walk is the runtime's, exactly as for a release (ADR-006). `receive` releases
+because `m` is an owning place [7.6] and only the result says whether there is an
+assignment at all: releasing before the call frees the caller's previous message on a
+receive that finds nothing, and releasing after it means branching on the result.
 
 **`spawn` and `sync` are not among them, and no opcode will be added for them.** Both are
 library procedures [9], so abi §12 already gives them the ordinary calling convention and a

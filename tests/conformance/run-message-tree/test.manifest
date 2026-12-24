@@ -1,0 +1,25 @@
+# name: the copy is deep, and the sender cannot change it afterwards
+# source: documentation/language_reference.md:8.2
+mode = run
+main = Deep.alm
+# [8.2]: "It copies the objects reachable from `m` at the moment of the call, so later
+# changes by the sender do not affect the message." The sender sets `tree.key := 99` and
+# `count := 0` *after* the `send`, and the receiver prints 2 and 3 -- so the copy was taken
+# at the call, and taken all the way down.
+#
+# The graph is deliberately more than one object: a string, a three-node tree reached
+# through two levels of `ref`, and an `int` beside them. A copy that stopped at the root
+# would print 99 for the middle key; one that copied the root's fields but not the
+# grandchildren would print the keys the sender still holds.
+#
+# "the objects reachable from `m` form a tree ... so each is copied exactly once and no
+# sharing or cycle has to be reproduced" -- which is why the walk needs no visited set. The
+# language guarantees it: owners cannot alias [7.6] and a `tap` cannot be in a message.
+exit = 0
+
+[stdout]
+a tree
+count 3
+  1
+  2
+  3

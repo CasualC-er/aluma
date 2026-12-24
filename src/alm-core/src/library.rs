@@ -63,7 +63,18 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     // a thread. `spawn`'s one parameter is the body's address; its arguments are the
     // messages slice's.
     p("sync", 0, false),
-    p("spawn", 1, true),
+    // Two parameters: the body's address and a flag saying whether its first parameter is
+    // an `inbox of R`, which decides the signature the runtime calls it through [8.1]. The
+    // flag is the compiler's to supply -- it is the only part of the program that has read
+    // the body's declaration.
+    p("spawn", 2, true),
+    // `send` and `receive` take the message type's descriptor as a trailing argument, so
+    // their parameter counts here are one more than the source writes. `supplied` is what
+    // `almbe` asks before emitting a call, and these two are emitted from their own
+    // instructions rather than from a `Call`, so the count is only ever used to declare
+    // them (abi §12, §13).
+    p("send", 3, false),
+    p("receive", 3, true),
     // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
     // table, so none of them is one of [9]'s polymorphic built-ins.
     p("band", 2, true),

@@ -1,0 +1,16 @@
+# name: a message crosses from one task to another
+# source: documentation/language_reference.md:8.2
+mode = run
+main = Msg.alm
+# The smallest whole story [8.2] tells: a body whose first parameter is an `inbox of R` has
+# an inbox and the runtime binds it [8.1], `send` on the parent's `task of R` handle copies
+# the record, and `receive` takes it in the next round -- "A sent message becomes receivable
+# at the start of the next round", which is why the parent syncs twice.
+#
+# The `send` happens in the same round as the `spawn`, which is the ordinary case and was
+# once `DeadTask`: the handle names a registry slot the boundary has not filled in yet, and
+# a runtime that read "no state here" as "the task has ended" refused every such send.
+exit = 0
+
+[stdout]
+7

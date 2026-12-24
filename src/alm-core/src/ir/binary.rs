@@ -108,6 +108,11 @@ mod op {
     // §3.8 accounting
     pub const CHARGE: u8 = 0x5a;
     pub const CHARGE_DYN: u8 = 0x5b;
+    // §3.9 tasks. `spawn` and `sync` are not here and never will be: they are library
+    // procedures, so a `CALL` is the instruction that realizes them (abi §12). These two
+    // need opcodes because they carry the message type, which a call cannot.
+    pub const SEND: u8 = 0x60;
+    pub const RECEIVE: u8 = 0x61;
 }
 
 /// Constant-pool tags, in the order of `ir.md` §2.3.
@@ -622,6 +627,32 @@ impl Writer {
             Instr::Release { place, site } => {
                 self.byte(op::RELEASE);
                 self.place(*place);
+                self.site(*site);
+            }
+            Instr::Send {
+                target,
+                message,
+                ty,
+                site,
+            } => {
+                self.byte(op::SEND);
+                self.place(*target);
+                self.place(*message);
+                self.type_id(*ty);
+                self.site(*site);
+            }
+            Instr::Receive {
+                dst,
+                inbox,
+                into,
+                ty,
+                site,
+            } => {
+                self.byte(op::RECEIVE);
+                self.place(*dst);
+                self.place(*inbox);
+                self.place(*into);
+                self.type_id(*ty);
                 self.site(*site);
             }
             Instr::Int {
@@ -1375,6 +1406,19 @@ impl Reader<'_> {
             },
             op::RELEASE => Instr::Release {
                 place: self.place()?,
+                site: self.site()?,
+            },
+            op::SEND => Instr::Send {
+                target: self.place()?,
+                message: self.place()?,
+                ty: self.type_id("a message type")?,
+                site: self.site()?,
+            },
+            op::RECEIVE => Instr::Receive {
+                dst: self.place()?,
+                inbox: self.place()?,
+                into: self.place()?,
+                ty: self.type_id("a message type")?,
                 site: self.site()?,
             },
             op::INT => {

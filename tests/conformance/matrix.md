@@ -305,6 +305,20 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a task created in the last round is still numbered at that round's boundary [8.1] | `tests/conformance/run-spawn-undelivered` | tested (a `spawn` with no `sync` after it; without the final boundary the task is neither run nor failed and the case exits 0) |
 | over `--total-memory`, tasks fail in descending number order so the initial task survives (ADR-015) | `tests/conformance/run-spawn-memory-limit` | partial (a task created while the program is already at the cap is refused; failing a *running* task needs cancel, which is the ending slice) |
 | `spawn` arguments are copied as a message is, and `File`/`Listener`/`publisher` are moved [8.1] | — | todo (the messages slice owns the copy; `almc0` reports a `spawn` with arguments as not-yet-lowered) |
+| a body whose first parameter is an `inbox of R` has an inbox, bound by the runtime [8.1] | `tests/conformance/run-message` | tested |
+| `send` copies the objects reachable from the message at the moment of the call [8.2] | `tests/conformance/run-message-tree`, `almrt::message::tests::a_copy_takes_every_object_of_the_tree_exactly_once` | tested (mutation-tested: a shallow copy makes the receiver release the sender's objects and `alm_release`'s guard fires) |
+| later changes by the sender do not affect the message [8.2] | `tests/conformance/run-message-tree` | tested (the sender writes `key := 99` after the `send`; the receiver prints 2) |
+| the reachable set is a tree, so each object is copied exactly once [8.2, 7.6] | `almrt::message::tests::a_copy_takes_every_object_of_the_tree_exactly_once` | tested (the object count and the unit total, which [8.4] and [8.5] both price) |
+| a sent message becomes receivable at the start of the next round [8.2] | `tests/conformance/run-message` | tested (the parent syncs twice) |
+| sending to a task that has not ended succeeds, including in the round it was spawned in [8.2] | `tests/conformance/run-message` | tested (a reserved slot is a task that does not exist yet, not one that has ended) |
+| messages are appended ordered by sender number then send order [8.3] | `almrt::message::tests::messages_are_appended_by_sender_number_then_send_order` | partial (the order is computed and the counters are per sender; no case yet has two senders to one receiver) |
+| `receive` removes the oldest receivable message and returns true, or leaves `m` unchanged and returns false [8.2] | `tests/conformance/run-message` | partial (the true branch; the false branch is pinned only by the `if` in that case being taken once) |
+| a queued message counts against the receiver's limit, and one that does not fit is discarded and fails its sender at `sync` [8.2, 8.5] | `tests/conformance/run-message-full` | tested |
+| a detached message carries no handle until a boundary gives it one [8.2] | `almrt::message::tests::a_detached_object_has_no_handle_until_a_boundary_gives_it_one` | tested (0 would not do: it is a real handle) |
+| `send(mb, nil)` copies nothing and is still a message [8.2] | `almrt::message::tests::copying_nil_copies_nothing` | tested |
+| sending to a task that ended in an earlier round raises `DeadTask` [8.2] | — | todo (needs a task known to have ended, which is the ending slice's step 3) |
+| `await` blocks until a message is receivable, and is an interruption point [8.2] | — | todo |
+| `self`, `mailbox`, `replyTo` and `answer` [8.2] | — | todo (the reply slice) |
 | output is buffered until the end of the round [8.3] | `tests/conformance/run-read-line` (the prompt reaches the file before the echo) | tested |
 | `readLine` gives the next line without its terminator, and `nil` at end of input [9.2] | `tests/conformance/run-read-line` | tested |
 | input takes effect at a round boundary, so a read parks first [8.3 step 9] | `almrt::tests::a_yield_with_budget_to_spare_advances_exactly_one_round` (the boundary it crosses; read_line in almrt/src/stdlib.rs is the caller) | partial (the crossing is unobservable to a program in Phase 4: no round number is readable, and the budget refresh is one a charge would also do) |

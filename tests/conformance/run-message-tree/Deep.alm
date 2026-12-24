@@ -1,0 +1,58 @@
+type Node is record
+  key: int;
+  left: ref Node;
+  right: ref Node;
+end;
+
+type Msg is record
+  label: ref array of char;
+  tree: ref Node;
+  count: int;
+end;
+
+proc show(n: ref Node)
+begin
+  if not n ~ nil then
+    show(n.left);
+    writeLine(concat("  ", intStr(n.key)));
+    show(n.right);
+  end;
+end;
+
+proc worker(q: inbox of Msg)
+var m: ref Msg;
+begin
+  if receive(q, m) then
+    writeLine(m.label);
+    writeLine(concat("count ", intStr(m.count)));
+    show(m.tree);
+  end;
+end;
+
+proc leaf(k: int): ref Node
+var n: ref Node;
+begin
+  n := new(Node);
+  n.key := k;
+  return n;
+end;
+
+proc start(): int
+var h: task of Msg;
+var m: ref Msg;
+begin
+  h := spawn(worker);
+  m := new(Msg);
+  m.label := "a tree";
+  m.count := 3;
+  m.tree := leaf(2);
+  m.tree.left := leaf(1);
+  m.tree.right := leaf(3);
+  send(h, m);
+  # Changing the sender's copy afterwards must not change the message [8.2].
+  m.tree.key := 99;
+  m.count := 0;
+  sync();
+  sync();
+  return 0;
+end;

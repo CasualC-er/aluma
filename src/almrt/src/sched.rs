@@ -262,13 +262,16 @@ fn cross(step: Step, gate: &mut Gate) {
         Step::Output => crate::file::flush_at_boundary(),
         // 2. [8.11]'s backstop. Phase 6, the ending slice.
         Step::Grace => {}
-        // 3. Tasks that ended. Phase 6, the ending slice.
-        Step::Ended => {}
+        // 3. "Tasks that ended are recorded." Only the recording: discarding their
+        //    queues and ending their views is the ending slice's.
+        Step::Ended => crate::record_ended_tasks(),
         // 4. `spawn`'s new tasks are numbered [8.1], and [8.9]'s two program-wide
         //    limits are checked here, in that order.
         Step::Numbered => number_new_tasks(gate),
-        // 5. Messages are appended to their receivers' queues [8.2]. Phase 6, messages.
-        Step::Messages => {}
+        // 5. "Messages and answers sent in the round are appended to their receivers'
+        //    queues, ordered by the sender's task number and then by send order." Answers
+        //    are the reply slice's.
+        Step::Messages => crate::message::deliver(),
         // 6. Published versions become visible [8.12]. Phase 6, views.
         Step::Versions => {}
         // 7. Cancels and signals [8.11]. Phase 6, the ending slice.
@@ -320,12 +323,27 @@ fn refresh_budgets() {
 
 // -- Spawning [8.1] -------------------------------------------------------------
 
-/// A task body: a procedure with no result, called through its code address.
+/// A task body's code address [8.1].
 ///
 /// [8.1] makes a body "a procedure", and [7.2] makes procedures second-class, so the
-/// address comes from the `spawn` and is never stored anywhere a program can reach. The
-/// signature is abi §5's for a procedure with no parameters and no result.
-pub(crate) type Body = unsafe extern "C" fn() -> i32;
+/// address comes from the `spawn` and is never stored anywhere a program can reach.
+///
+/// Two shapes, because abi §5 gives every procedure an `%out` pointer and then one pointer
+/// per parameter, and a body with an `inbox of R` first parameter has one where a body
+/// without has none. Calling the one through the other's signature is not a detail the C
+/// ABI forgives in the direction that matters: too *many* arguments are ignored, too few
+/// leave the callee reading a register nothing wrote.
+pub(crate) type PlainBody = unsafe extern "C" fn(*mut i64) -> i32;
+pub(crate) type InboxBody = unsafe extern "C" fn(*mut i64, *const i64) -> i32;
+
+/// Which of the two a task's body is.
+#[derive(Clone, Copy)]
+pub(crate) enum Body {
+    /// No inbox: "Otherwise the task has no inbox" [8.1].
+    Plain(PlainBody),
+    /// An `inbox of R` first parameter, which the runtime binds [8.1].
+    WithInbox(InboxBody),
+}
 
 /// A task numbered at this boundary whose thread has not been started yet.
 struct Starting {
@@ -379,6 +397,11 @@ static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
 /// itself is only touched while everything is parked, so a reservation is a number and
 /// not a push. Starts at 1 because slot 0 is the initial task's.
 static NEXT_SLOT: AtomicUsize = AtomicUsize::new(1);
+
+/// How many registry slots have been reserved, which bounds any handle that can exist.
+pub(crate) fn reserved_slots() -> usize {
+    NEXT_SLOT.load(Ordering::Relaxed)
+}
 
 /// Create a task [8.1] and return the handle word for it.
 ///
@@ -587,10 +610,23 @@ fn start_threads(starting: Vec<Starting>) {
 /// to bind this thread to it, and then the body is an ordinary call.
 fn run_task(slot: usize, body: Body) {
     crate::bind_thread_to(slot);
-    // Sound: `body` is the code address of a procedure with no parameters and no result,
-    // taken by `ProcOf` from a name the checker resolved to exactly that shape [8.1].
-    let status = unsafe { body() };
+    // Sound: `body` is the code address of a procedure of exactly this shape, taken by
+    // `ProcOf` from a name the checker resolved [8.1], and the shape was chosen at the
+    // `spawn` from that same signature.
+    //
+    // `%out` is null because a task body has no result: [8.1] says "a task finishes, it
+    // does not return a value to its parent", and the checker rejects a body that declares
+    // one. Null and not a scratch word, for the reason abi §5 gives: a scratch word would
+    // let a `ret` that should not exist go unnoticed.
+    let status = match body {
+        Body::Plain(f) => unsafe { f(std::ptr::null_mut()) },
+        Body::WithInbox(f) => {
+            let inbox = crate::own_inbox();
+            unsafe { f(std::ptr::null_mut(), &inbox) }
+        }
+    };
     crate::finish_task(status);
+    crate::mark_finished();
     // One last boundary before leaving, so that step 1 writes this task's buffered output
     // in task-number order [8.3] rather than this thread writing it in finishing order.
     crate::park();
@@ -666,9 +702,126 @@ pub unsafe extern "C" fn sync() -> i32 {
     // "the parent observes it at `sync`, `await` or `awaitChange`". Taken after the park,
     // not before: a failure recorded at the boundary this call just crossed is one this
     // call has to deliver, and reading first would hold it back a round.
+    //
+    // This task's own owed exception comes before a child's failure. [8.2] hands a send
+    // that did not fit to "its sender's next return from `sync` or `await`" and [8.6]
+    // delivers a child's failure at the same place, and neither says which wins when both
+    // are waiting. The task's own is taken first because it is the task's own mistake; the
+    // child's failure stays pending and reaches the next delivery point.
+    if let Some(exception) = crate::state().take_owed() {
+        crate::raise_indexed(exception);
+        return abi::status::RAISED;
+    }
     if let Some(failure) = crate::state().take_failure() {
         crate::raise_indexed(failure.exception);
         return abi::status::RAISED;
+    }
+    abi::status::OK
+}
+
+/// `send(mb, m)` -- [8.2]: "It copies the objects reachable from `m` at the moment of the
+/// call, so later changes by the sender do not affect the message."
+///
+/// The copy happens here, in the sending round, and the boundary is what appends it (step
+/// 5). Copying at delivery instead would read the sender's objects a round after the call,
+/// which is the one thing the sentence above forbids.
+///
+/// # Safety
+/// `target` is a place holding a `task of R` or a `mailbox of R`, `root` a place holding a
+/// `ref R`, and `ty` the descriptor of `R` (abi §13).
+#[unsafe(export_name = "alm.std.send")]
+pub unsafe extern "C" fn send(
+    target: *const i64,
+    root: *const *mut u8,
+    ty: *const crate::TypeDesc,
+) -> i32 {
+    // Sound: both are places of the caller's, as abi §5 lays one out.
+    let handle = unsafe { target.read() };
+    let payload = unsafe { root.read() };
+    if handle == 0 {
+        // [8.10], [8.2]: "The zero value is `nil`, and using it raises `NilReference`."
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    let Some(to) = crate::slot_of_handle(handle) else {
+        // [8.2]: "Sending to a task that ended in an earlier round raises `DeadTask`."
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    };
+    // Sound: `payload` is a live object of this task's, or null, and a message type's graph
+    // is a tree [8.2].
+    let Some(copied) = (unsafe { crate::message::copy(payload, ty) }) else {
+        crate::raise(alm_core::Predefined::OutOfMemory);
+        return abi::status::RAISED;
+    };
+    // [8.4] prices `send` at "the copy price of the objects ... copied", and the price is
+    // not knowable before the walk: the graph's shape is the run's. Charged after the copy
+    // and before the call returns, which is where an operation that "cannot be interrupted"
+    // pays [8.4].
+    let status = crate::alm_charge(copied.price());
+    if status != abi::status::OK {
+        crate::message::discard(copied);
+        return status;
+    }
+    let state = crate::state();
+    let order = state.sent;
+    state.sent += 1;
+    let from = state.block.number;
+    crate::message::pend(to, from, order, copied);
+    abi::status::OK
+}
+
+/// `receive(inbox, m)` -- [8.2]: "removes the oldest receivable message, assigns it to the
+/// variable `m` and returns true. If there is none, it leaves `m` unchanged and returns
+/// false. It never waits."
+///
+/// # Safety
+/// `inbox` is a place holding this task's `inbox of R`, `out` the place for the `bool`
+/// result, and `m` the variable the message is assigned to.
+#[unsafe(export_name = "alm.std.receive")]
+pub unsafe extern "C" fn receive(
+    out: *mut i64,
+    inbox: *const i64,
+    m: *mut *mut u8,
+    ty: *const crate::TypeDesc,
+) -> i32 {
+    // The inbox value is this task's own and says so: [8.2] makes an `inbox` usable "only
+    // by the task that owns it", and the checker enforces that a program cannot name
+    // another task's. Reading it here is what makes a mismatch loud rather than silent.
+    let named = unsafe { inbox.read() };
+    if named != crate::own_inbox() {
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    match crate::message::receive() {
+        Some(root) => {
+            // "assigns it to the variable `m`", and `m` is an owning place, so whatever it
+            // held is released first -- [7.6]: "overwriting a non-`nil` owner releases what
+            // it held". The release is done here rather than emitted around the call
+            // because only the result says whether there is an assignment at all: a
+            // lowering that released beforehand would free the caller's previous message
+            // on a receive that found nothing, and one that released afterwards would need
+            // to branch on the result to know whether to.
+            //
+            // Charged as [8.4] charges any release, one step per object, by the same
+            // `alm_release` the compiler would have called.
+            let freed = unsafe { crate::alm_release(m, ty) };
+            let status = crate::alm_charge(freed);
+            if status != abi::status::OK {
+                // The release happened and the message is still ours. Writing it would
+                // hand the caller a value while its `receive` reports a raise, so it goes
+                // back on the front of the queue: `receive` either answers a message or
+                // leaves it receivable, never neither.
+                crate::message::unreceive(root);
+                return status;
+            }
+            unsafe { m.write(root) };
+            unsafe { out.write(1) };
+        }
+        // "it leaves `m` unchanged and returns false" -- so nothing is written to `m`, not
+        // even `nil`. A runtime that cleared it would release the caller's previous
+        // message on a failed receive.
+        None => unsafe { out.write(0) },
     }
     abi::status::OK
 }
@@ -679,10 +832,20 @@ pub unsafe extern "C" fn sync() -> i32 {
 /// `body` is the code address of a procedure with no parameters and no result, and `out`
 /// is the caller's place for the handle (abi §5).
 #[unsafe(export_name = "alm.std.spawn")]
-pub unsafe extern "C" fn spawn(out: *mut i64, body: *const Body) -> i32 {
-    // Sound: `body` is the caller's place for a procedure address, which `ProcOf` filled
-    // with the address of a procedure the artifact defines (ir §3.2).
-    let handle = create(unsafe { body.read() });
+pub unsafe extern "C" fn spawn(out: *mut i64, body: *const *const (), inbox: *const i64) -> i32 {
+    // Sound: both are places of the caller's. `body` holds the address of a procedure the
+    // artifact defines, which `ProcOf` put there (ir §3.2); `inbox` holds the flag the
+    // compiler wrote from the body's own signature, which is the only place that knows
+    // whether the first parameter is an `inbox of R` [8.1].
+    let address = unsafe { body.read() };
+    let shape = if unsafe { inbox.read() } != 0 {
+        // Sound: a code address of the artifact, and the flag says which signature it was
+        // declared with.
+        Body::WithInbox(unsafe { std::mem::transmute::<*const (), InboxBody>(address) })
+    } else {
+        Body::Plain(unsafe { std::mem::transmute::<*const (), PlainBody>(address) })
+    };
+    let handle = create(shape);
     // Sound: `out` is the caller's place for a `task`, a one-word value (abi §12.4).
     unsafe { out.write(handle) };
     abi::status::OK
@@ -782,7 +945,7 @@ mod tests {
 
     /// A body that does nothing, for the tests below: they are about the numbering, and a
     /// body that ran would need a thread and a round to run in.
-    unsafe extern "C" fn nothing() -> i32 {
+    unsafe extern "C" fn nothing(_out: *mut i64) -> i32 {
         abi::status::OK
     }
 
@@ -796,7 +959,7 @@ mod tests {
                 slot: 0,
                 creator: *creator,
                 order: *order,
-                body: nothing,
+                body: Body::Plain(nothing),
             })
             .collect();
         pending.sort_by_key(|p| (p.creator, p.order));

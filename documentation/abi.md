@@ -673,12 +673,36 @@ and the call passes a pointer to that slot. The runtime reads the address out of
 is no new convention and no new instruction; the `spawn` row of [8.4] is charged against
 the call itself, which `almc0` recognises by name and the verifier checks there.
 
+A body is called through one of **two** signatures, and `spawn` takes a flag saying
+which: `(ptr %out)` for a body with no parameters, and `(ptr %out, ptr inbox)` for one whose
+first parameter is an `inbox of R` [8.1]. `%out` is null either way — "a task finishes, it
+does not return a value to its parent" — and the inbox is the runtime's to supply, because
+an inbox "can be used only by the task that owns it" [8.2], so the one value that could be
+passed is the one the caller must not have. The flag is the compiler's because the body is
+a *name*: its declaration is known at the call and nothing at run time could discover it.
+Calling one shape through the other is not something the C ABI forgives in the direction
+that matters — too many arguments are ignored, too few leave the callee reading a register
+nothing wrote.
+
+`send` and `receive` take the descriptor of the message type as a trailing argument, which
+is why their parameter counts in `library::IN_RUNTIME` are one more than the source writes.
+`receive` also takes the place it assigns to, and releases what it held [7.6] before
+writing: see ir §3.9 for why that release is the runtime's and not the caller's.
+
 A **handle** is one word, `(slot << 32) | generation`, the split §11 gives a tap and §12.3
 gives a `File`, and `nil` is zero. The generation counts from 1, so no live task's handle
 is ever the `nil` word. It must survive the task it names: [8.10] makes `ended(h)` and
 `failed(h)` answerable about a child that has ended, while [8.1] releases a task's heap "at
 the end of the round in which it ends" — so the answer cannot be kept in the task's state,
 and a bare slot index would have a reused slot answer for whatever used to be in it.
+
+A handle therefore resolves to a **slot**, not to a number. A `send` in the round its
+receiver was spawned in has no number to name — the boundary has not assigned one — and
+[8.2] makes that send succeed, because the task "has not ended". Two consequences the
+runtime cannot shortcut: a slot past the end of the registry is a reservation this round
+rather than a bad handle, and "this slot holds no task" is not "this task has ended" — a
+reserved slot is a task that does not exist *yet*. Reading the second as the first made
+every `send` to a freshly spawned task raise `DeadTask`.
 
 The slot is reserved when `spawn` is called and filled at step 4 of the next boundary,
 where [8.1] assigns the number. **The slot is not the number.** Reservation order is

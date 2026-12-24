@@ -57,15 +57,16 @@ module Limit
   proc Limit::start params=0 result=2 places=0 defers=0
     slot 0 : 7
     slot 1 : 8
-    slot 2 : 7
-    slot 3 : 6
-    slot 4 : 1 owns
-    slot 5 : 2
+    slot 2 : 2
+    slot 3 : 7
+    slot 4 : 6
+    slot 5 : 1 owns
     slot 6 : 2
     slot 7 : 2
-    slot 8 : 3
-    slot 9 : 2
-    slot 10 : 3
+    slot 8 : 2
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 3
     region 0
       catch ::OutOfMemory -> L2
     site 0 "spawn(worker)"
@@ -77,9 +78,10 @@ module Limit
       charge 1 entry
       charge 1 stmt
       procof s1 Limit::worker
+      load s2 k0
       charge 1 spawn
-      s2 = call std::spawn(s1) @0
-      copy s0 s2
+      s3 = call std::spawn(s1, s2) @0
+      copy s0 s3
       tryenter 0
       charge 1 stmt
       call std::sync() @1
@@ -87,27 +89,27 @@ module Limit
       br L1
     L2:
       charge 1 stmt
-      s3 = call std::stdout() @2
+      s4 = call std::stdout() @2
       charge 2 copy
-      newtext s4 k10 @3
-      call std::writeLine(s3, s4) @2
-      chargedyn release s4
-      release s4 @2
+      newtext s5 k10 @3
+      call std::writeLine(s4, s5) @2
+      chargedyn release s5
+      release s5 @2
       br L1
     L1:
       charge 1 stmt
-      load s6 k0
-      copy s5 s6
       load s7 k0
-      le s8 s7 s5
-      brif s8 L3 L4
+      copy s6 s7
+      load s8 k0
+      le s9 s8 s6
+      brif s9 L3 L4
     L3:
-      load s9 k11
-      le s10 s5 s9
-      brif s10 L5 L4
+      load s10 k11
+      le s11 s6 s10
+      brif s11 L5 L4
     L4:
       raise ::Overflow @4
     L5:
-      ret s5
+      ret s6
     L6:
       ret

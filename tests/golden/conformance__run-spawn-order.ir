@@ -77,9 +77,11 @@ module Nest
     slot 1 : 6
     slot 2 : 1 owns
     slot 3 : 8
-    slot 4 : 7
-    slot 5 : 8
-    slot 6 : 7
+    slot 4 : 2
+    slot 5 : 7
+    slot 6 : 8
+    slot 7 : 2
+    slot 8 : 7
     site 0 "writeLine(\" mid\")"
     site 1 "\" mid\""
     site 2 "spawn(leaf1)"
@@ -96,14 +98,16 @@ module Nest
       release s2 @0
       charge 1 stmt
       procof s3 Nest::leaf1
+      load s4 k0
       charge 1 spawn
-      s4 = call std::spawn(s3) @2
-      copy s0 s4
+      s5 = call std::spawn(s3, s4) @2
+      copy s0 s5
       charge 1 stmt
-      procof s5 Nest::leaf2
+      procof s6 Nest::leaf2
+      load s7 k0
       charge 1 spawn
-      s6 = call std::spawn(s5) @3
-      copy s0 s6
+      s8 = call std::spawn(s6, s7) @3
+      copy s0 s8
       charge 1 stmt
       call std::sync() @4
       charge 1 stmt
@@ -129,15 +133,17 @@ module Nest
     slot 1 : 6
     slot 2 : 1 owns
     slot 3 : 8
-    slot 4 : 7
-    slot 5 : 8
-    slot 6 : 7
+    slot 4 : 2
+    slot 5 : 7
+    slot 6 : 8
     slot 7 : 2
-    slot 8 : 2
+    slot 8 : 7
     slot 9 : 2
-    slot 10 : 3
+    slot 10 : 2
     slot 11 : 2
     slot 12 : 3
+    slot 13 : 2
+    slot 14 : 3
     site 0 "writeLine(\"root\")"
     site 1 "\"root\""
     site 2 "spawn(mid)"
@@ -155,14 +161,16 @@ module Nest
       release s2 @0
       charge 1 stmt
       procof s3 Nest::mid
+      load s4 k0
       charge 1 spawn
-      s4 = call std::spawn(s3) @2
-      copy s0 s4
+      s5 = call std::spawn(s3, s4) @2
+      copy s0 s5
       charge 1 stmt
-      procof s5 Nest::other
+      procof s6 Nest::other
+      load s7 k0
       charge 1 spawn
-      s6 = call std::spawn(s5) @3
-      copy s0 s6
+      s8 = call std::spawn(s6, s7) @3
+      copy s0 s8
       charge 1 stmt
       call std::sync() @4
       charge 1 stmt
@@ -170,18 +178,18 @@ module Nest
       charge 1 stmt
       call std::sync() @4
       charge 1 stmt
-      load s8 k0
-      copy s7 s8
-      load s9 k0
-      le s10 s9 s7
-      brif s10 L1 L2
+      load s10 k0
+      copy s9 s10
+      load s11 k0
+      le s12 s11 s9
+      brif s12 L1 L2
     L1:
-      load s11 k14
-      le s12 s7 s11
-      brif s12 L3 L2
+      load s13 k14
+      le s14 s9 s13
+      brif s14 L3 L2
     L2:
       raise ::Overflow @5
     L3:
-      ret s7
+      ret s9
     L4:
       ret
