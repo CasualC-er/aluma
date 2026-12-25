@@ -145,13 +145,13 @@ module Two
       s5 = call std::self(s0) @1
       load s6 k1
       charge 1 spawn
-      s7 = spawn Two::child (s5, s6) @0
+      s7 = spawn Two::child (s5 link, s6) @0
       copy s1 s7
       charge 1 stmt
       s8 = call std::self(s0) @1
       load s9 k9
       charge 1 spawn
-      s10 = spawn Two::child (s8, s9) @2
+      s10 = spawn Two::child (s8 link, s9) @2
       copy s2 s10
       charge 1 stmt
       load s11 k0

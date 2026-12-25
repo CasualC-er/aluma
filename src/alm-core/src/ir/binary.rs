@@ -648,12 +648,13 @@ impl Writer {
                 self.uint(args.len() as u64);
                 for a in args {
                     self.place(a.word);
-                    match a.ty {
-                        Some(ty) => {
-                            self.bool(true);
+                    match a.kind {
+                        crate::ir::SpawnKind::Word => self.byte(0),
+                        crate::ir::SpawnKind::Mailbox => self.byte(1),
+                        crate::ir::SpawnKind::Graph(ty) => {
+                            self.byte(2);
                             self.type_id(ty);
                         }
-                        None => self.bool(false),
                     }
                 }
                 self.site(*site);
@@ -1450,12 +1451,20 @@ impl Reader<'_> {
                 let mut args = Vec::with_capacity(n);
                 for _ in 0..n {
                     let word = self.place()?;
-                    let ty = if self.bool("a copied-argument flag")? {
-                        Some(self.type_id("a spawn argument type")?)
-                    } else {
-                        None
+                    let at = self.at;
+                    let kind = match self.byte("a spawn argument kind")? {
+                        0 => crate::ir::SpawnKind::Word,
+                        1 => crate::ir::SpawnKind::Mailbox,
+                        2 => crate::ir::SpawnKind::Graph(self.type_id("a spawn argument type")?),
+                        other => {
+                            return Err(ReadError::Unknown {
+                                at,
+                                what: "spawn argument kind",
+                                tag: u64::from(other),
+                            });
+                        }
                     };
-                    args.push(crate::ir::SpawnArg { word, ty });
+                    args.push(crate::ir::SpawnArg { word, kind });
                 }
                 Instr::Spawn {
                     dst,

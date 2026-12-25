@@ -532,14 +532,30 @@ fn event_text(e: steps::Event) -> &'static str {
 
 /// One argument of an [`Instr::Spawn`], as abi §12.4 lays it out.
 ///
-/// `word` is a place of the caller's, read at the call. `ty` is the message type of a
-/// copied argument and `None` for one passed through: that split is [8.1]'s own, which
-/// copies "plain data ... as a message is copied (8.2)" while "`reply` and `view` values
-/// are copied by identity".
+/// `word` is a place of the caller's, read at the call, and `kind` says what the runtime
+/// does with it.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct SpawnArg {
     pub word: Place,
-    pub ty: Option<TypeId>,
+    pub kind: SpawnKind,
+}
+
+/// What a `spawn` argument's word is [8.1].
+///
+/// [8.1] divides them three ways and the runtime has to tell them apart: "Plain data is
+/// copied as a message is copied (8.2), and `reply` and `view` values are copied by
+/// identity"; and separately, "a `mailbox` argument names a task and makes the new task a
+/// holder of it (8.10)". A mailbox and an `int` are both one word passed through, so the
+/// kind is what distinguishes them -- without it the runtime would have to guess which
+/// words were handles, and the holder graph [8.10] is built from exactly those.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpawnKind {
+    /// A scalar, a `reply` or a `view`: the word is its own identity.
+    Word,
+    /// A `mailbox of R`: a word, and the new task becomes a holder of the task it names.
+    Mailbox,
+    /// A `ref R`: the graph is copied through this descriptor.
+    Graph(TypeId),
 }
 
 /// One IR instruction (`ir.md` §3).
@@ -1349,9 +1365,10 @@ pub fn instr_text(i: &Instr) -> String {
             place_text(*dst),
             if *inbox { " inbox" } else { "" },
             args.iter()
-                .map(|a| match a.ty {
-                    Some(ty) => format!("{} : t{}", place_text(a.word), ty.0),
-                    None => place_text(a.word),
+                .map(|a| match a.kind {
+                    SpawnKind::Graph(ty) => format!("{} : t{}", place_text(a.word), ty.0),
+                    SpawnKind::Mailbox => format!("{} link", place_text(a.word)),
+                    SpawnKind::Word => place_text(a.word),
                 })
                 .collect::<Vec<_>>()
                 .join(", "),

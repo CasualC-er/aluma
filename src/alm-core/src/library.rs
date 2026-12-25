@@ -71,6 +71,14 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     // `replyTo(queue, n)` always arrives with both arguments: [8.2] makes `replyTo(queue)`
     // the one-answer case, and lowering supplies the 1 rather than the runtime guessing.
     p("replyTo", 2, true),
+    // The handle operations of [8.10], all one-argument. `cancel`, `disown` and `awaitEnd`
+    // answer nothing; `ended`, `closing` and `failed` answer a `bool`.
+    p("cancel", 1, false),
+    p("disown", 1, false),
+    p("awaitEnd", 1, false),
+    p("ended", 1, true),
+    p("closing", 1, true),
+    p("failed", 1, true),
     // `spawn` is **not** here. It is realized by an instruction (ir §3.9) and its callee is
     // declared by the backend by hand, because its parameters are not all pointers: the
     // inbox flag and the argument count are immediates, where abi §5 passes every Alúma

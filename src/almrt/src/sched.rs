@@ -275,7 +275,7 @@ fn cross(step: Step, gate: &mut Gate) {
         // 6. Published versions become visible [8.12]. Phase 6, views.
         Step::Versions => {}
         // 7. Cancels and signals [8.11]. Phase 6, the ending slice.
-        Step::Cancels => {}
+        Step::Cancels => apply_cancels(),
         // 8. The failures of tasks that ended [8.6]. So far only of tasks that never
         //    ran: the rest waits on the ending slice.
         Step::Failures => deliver_failures(),
@@ -338,12 +338,17 @@ fn refresh_budgets() {
 /// problem solved by enumeration up to one.
 pub(crate) type Body = unsafe extern "C" fn(*mut i64, *const i64) -> i32;
 
-/// One argument of a `spawn`, as abi §12.4 lays it out: the word, and the descriptor of
-/// the graph to copy, or null for a word passed through.
+/// One argument of a `spawn`, as abi §12.4 lays it out.
+///
+/// `kind` is 0 for a word passed through, 1 for a `mailbox` -- also a word, but one that
+/// names a task and makes the new one a holder of it [8.10] -- and 2 for a graph copied
+/// through `ty`. A mailbox and an `int` are indistinguishable without it, and the holder
+/// graph is built from exactly the mailboxes.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct SpawnArg {
     word: i64,
+    kind: i64,
     ty: *const crate::TypeDesc,
 }
 
@@ -353,9 +358,13 @@ pub struct SpawnArg {
 /// copied", and a message's objects belong to the *receiving* task's table, which step 4
 /// has not made yet. So the copy travels detached, exactly as a message does.
 pub(crate) enum Argument {
-    /// A scalar, a `reply`, a `view` or a `mailbox`: "`reply` and `view` values are copied
-    /// by identity" [8.1], and a word is its own identity.
+    /// A scalar, a `reply` or a `view`: "`reply` and `view` values are copied by identity"
+    /// [8.1], and a word is its own identity.
     Word(i64),
+    /// A `mailbox of R`, carrying the registry slot of the task it names: the new task
+    /// becomes a holder of that task [8.10], which step 4 records once it has a slot of
+    /// its own to record.
+    Link { word: i64, held: usize },
     /// Plain data, "copied as a message is copied (8.2)" [8.1].
     Graph(crate::message::Copied),
 }
@@ -397,6 +406,9 @@ struct Pending {
     slot: usize,
     /// The creator's number, which [8.1] orders by first.
     creator: i64,
+    /// The creator's registry slot, for `status.parent` [8.11]. The slot and not the
+    /// number, because the closure walks the registry and a number is not an index.
+    creator_slot: usize,
     /// The creator's own count of the tasks it has created, which [8.1] orders by second.
     /// Per-creator and not global, so it does not depend on which task ran first.
     order: u64,
@@ -434,6 +446,7 @@ pub(crate) fn reserved_slots() -> usize {
 pub(crate) fn create(body: Body, inbox: bool, args: Vec<Argument>) -> i64 {
     let slot = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
     let block = crate::task();
+    let creator_slot = crate::own_slot();
     let order = {
         // The creator's own counter, so that two tasks spawning in the same round cannot
         // interleave into each other's order.
@@ -447,6 +460,7 @@ pub(crate) fn create(body: Body, inbox: bool, args: Vec<Argument>) -> i64 {
         .push(Pending {
             slot,
             creator: block.number,
+            creator_slot,
             order,
             body,
             inbox,
@@ -501,6 +515,18 @@ fn number_new_tasks(gate: &mut Gate) {
         gate.highest_number += 1;
         let number = gate.highest_number;
         let generation = table[p.slot].fill(crate::TaskState::new(number));
+        table[p.slot].status_mut().parent = p.creator_slot;
+        // [8.1]: "A task's number is therefore always greater than its parent's", which
+        // [8.10] then relies on -- "A task waits only for tasks with greater numbers, so
+        // the waits cannot form a cycle." It holds because numbers are handed out in
+        // increasing order and a creator was numbered in an earlier round or earlier in
+        // this one, but it is the premise of the whole termination argument, so it is
+        // checked rather than assumed.
+        debug_assert!(
+            number > p.creator,
+            "task {number}'s parent is task {}, which is not a lower number [8.1]",
+            p.creator
+        );
         debug_assert_eq!(
             generation, 1,
             "a slot is filled once per reservation, which is what `create` promised the handle"
@@ -542,6 +568,27 @@ fn number_new_tasks(gate: &mut Gate) {
         for a in p.args {
             match a {
                 Argument::Word(w) => words.push(w),
+                // "The runtime records them when `spawn` is called" [8.10] -- recorded
+                // here, at the boundary, because the holder is the *new* task and a slot
+                // is a task only once step 4 has filled it. The judgement that let it
+                // through was made at the call, where "the state at the start of the
+                // round" is what a running thread can see.
+                Argument::Link { word, held } => {
+                    if let Some(slot) = crate::slots_at_boundary().get_mut(held) {
+                        // [8.10]: "Every holder has a greater task number than the task it
+                        // holds a link to." It holds because a link reaches a task only as
+                        // an argument of a `spawn` *that task's holder made*, and a child
+                        // outnumbers its parent -- the same premise the waits rest on.
+                        debug_assert!(
+                            slot.state_mut()
+                                .is_none_or(|held| held.block.number < number),
+                            "task {number} holds a link to a task with a greater number \
+                             [8.10]"
+                        );
+                        slot.status_mut().holders.push(p.slot);
+                    }
+                    words.push(word);
+                }
                 Argument::Graph(copied) => {
                     let state = crate::live_task_at_boundary(p.slot)
                         .expect("the slot was filled immediately above");
@@ -811,6 +858,7 @@ fn deliver_to_self() -> i32 {
 /// `ref R`, and `ty` the descriptor of `R` (abi §13).
 #[unsafe(export_name = "alm.std.send")]
 pub unsafe extern "C" fn send(
+    _out: *mut i64,
     target: *const i64,
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
@@ -954,6 +1002,328 @@ pub unsafe extern "C" fn await_message(
     }
 }
 
+/// Cancels requested in this round, waiting for step 7 [8.11].
+///
+/// "`cancel(h)` is requested during a round and applied at step 7 of the boundary (8.3)."
+/// A list and not a flag per task, because a `cancel` happens while the program is running
+/// and ADR-017 rule 1 keeps a running task out of another's state.
+static CANCELS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// `cancel(h)` -- [8.11]: "ask the child to close. It takes effect at the next boundary."
+///
+/// # Safety
+/// `handle` is a place of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.cancel")]
+pub unsafe extern "C" fn cancel(_out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: a place of the caller's.
+    let word = unsafe { handle.read() };
+    if word == 0 {
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    let Some(slot) = slot_of_child(word) else {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    };
+    // "On a child that has ended it still applies to the child's holders" [8.10], so an
+    // ended child is recorded like any other and the closure does the rest.
+    CANCELS.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+    abi::status::OK
+}
+
+/// Step 7 of the boundary [8.3], [8.11]: apply the round's cancels, close the marked set,
+/// and decide which tasks become closing.
+///
+/// Three things in one step because [8.11] defines them as one: "`cancel(h)` is requested
+/// during a round and applied at step 7 of the boundary (8.3). The closure then marks the
+/// child, its holders and their descendants."
+///
+/// Becoming closing is here too, though [8.3] does not name a step for it. It cannot be
+/// earlier: it asks whether every child and every holder has *ended*, which step 3 records.
+/// It cannot be later either, because step 8 delivers the failures of tasks that ended and
+/// a task that becomes closing this boundary has not. So it is the tail of step 7, after
+/// the closure it depends on.
+fn apply_cancels() {
+    let requested = std::mem::take(&mut *CANCELS.lock().unwrap_or_else(|e| e.into_inner()));
+    let table = crate::slots_at_boundary();
+    for slot in requested {
+        if let Some(entry) = table.get_mut(slot) {
+            entry.status_mut().cancelled = true;
+        }
+    }
+    close_the_marked_set();
+    become_closing();
+}
+
+/// "At every boundary, if X is cancelled then every holder of X and every descendant of X
+/// is cancelled, and if X is finished then every descendant of X is cancelled. A cancelled
+/// holder in turn cancels its own holders and descendants" [8.11].
+///
+/// A fixpoint, because "in turn": a task cancelled by the closure cancels its own holders,
+/// which may cancel theirs. It terminates because the set of cancelled tasks only grows and
+/// the registry is finite.
+///
+/// "A finished task does not cancel its holders, so they continue" -- which is the whole
+/// difference between the two halves, and the reason the walk asks which of the two a task
+/// is rather than only whether it is marked.
+fn close_the_marked_set() {
+    loop {
+        let table = crate::slots_at_boundary();
+        let mut added: Vec<usize> = Vec::new();
+        for slot in 0..table.len() {
+            let (cancelled, finished) = {
+                let status = table[slot].status();
+                (status.cancelled, status.finished)
+            };
+            if !(cancelled || finished) {
+                continue;
+            }
+            // Descendants, in both halves of the rule. Walked from the children's side
+            // because `parent` is what a task records; the alternative is a child list per
+            // task, which would have to be kept in step with it.
+            for (other, entry) in table.iter().enumerate() {
+                if other != slot && entry.status().parent == slot && !entry.status().cancelled {
+                    added.push(other);
+                }
+            }
+            // Holders, only when cancelled.
+            if cancelled {
+                let holders = table[slot].status().holders.clone();
+                for h in holders {
+                    if table.get(h).is_some_and(|e| !e.status().cancelled) {
+                        added.push(h);
+                    }
+                }
+            }
+        }
+        if added.is_empty() {
+            return;
+        }
+        let table = crate::slots_at_boundary();
+        for slot in added {
+            table[slot].status_mut().cancelled = true;
+        }
+    }
+}
+
+/// "A marked task becomes **closing** at the first boundary at which all its children have
+/// ended and, if it is cancelled, all its holders have ended" [8.11].
+///
+/// "Everything that becomes closing at the same boundary does so together, a **wave**" --
+/// which is what computing the whole set against the state as it stands, and only then
+/// writing it, is for. A loop that marked each task as it found it would let a parent that
+/// becomes closing in this wave count as "not ended" for one task and as closing for the
+/// next, which is a difference in the round a deferred call runs in.
+fn become_closing() {
+    let table = crate::slots_at_boundary();
+    let ended: Vec<bool> = table.iter().map(crate::Slot::has_ended).collect();
+    let mut wave: Vec<usize> = Vec::new();
+    for slot in 0..table.len() {
+        let status = table[slot].status();
+        if !status.marked() || status.closing || ended[slot] {
+            continue;
+        }
+        let children_gone = (0..table.len())
+            .filter(|&other| other != slot && table[other].status().parent == slot)
+            .all(|other| ended[other]);
+        let holders_gone = !status.cancelled
+            || status
+                .holders
+                .iter()
+                .all(|&h| ended.get(h).copied() == Some(true));
+        if children_gone && holders_gone {
+            wave.push(slot);
+        }
+    }
+    let table = crate::slots_at_boundary();
+    for slot in wave {
+        table[slot].status_mut().closing = true;
+    }
+}
+
+/// The registry slot a handle names, for the operations of [8.10].
+///
+/// Unlike `slot_of_handle`, an *ended* task still answers: [8.10] asks `ended(h)` and
+/// `failed(h)` precisely about one, and a cancel "on a child that has ended ... still
+/// applies to the child's holders". What is refused is `nil` and a word whose generation
+/// does not match -- a slot reused by a later task must not answer for the one before it.
+fn slot_of_child(handle: i64) -> Option<usize> {
+    if handle == 0 {
+        return None;
+    }
+    let slot = (handle >> 32) as usize;
+    let generation = handle & 0xffff_ffff;
+    match crate::registry().get(slot) {
+        Some(entry) => (entry.generation_is(generation)).then_some(slot),
+        // Past the end: a slot this round's `spawn` reserved, whose task is certainly
+        // neither ended nor closing.
+        None => (slot < reserved_slots()).then_some(slot),
+    }
+}
+
+/// The three questions [8.10] lets a parent ask about a child.
+#[derive(Clone, Copy)]
+enum Question {
+    Ended,
+    Closing,
+    Failed,
+}
+
+/// `ended(h)`, `closing(h)`, `failed(h)` -- [8.10]: "as of the start of the round".
+///
+/// One body for the three because the only thing that differs is the field, and because
+/// "as of the start of the round" is the part that has to be the same for all of them:
+/// every field it reads is written at a boundary and nowhere else, so a running task's
+/// thread reading them *is* reading the state the round began with. Nothing here has to
+/// snapshot anything.
+fn ask(out: *mut i64, handle: *const i64, question: Question) -> i32 {
+    // Sound: places of the caller's (abi §5).
+    let word = unsafe { handle.read() };
+    if word == 0 {
+        // [8.10]: "The zero value is `nil`, and using it raises `NilReference`."
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    let Some(slot) = slot_of_child(word) else {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    };
+    let answer = match crate::registry().get(slot) {
+        Some(entry) => match question {
+            Question::Ended => entry.has_ended(),
+            Question::Closing => entry.status().closing,
+            Question::Failed => entry.status().failed,
+        },
+        // A reservation: the task does not exist yet, so it has not ended, is not closing
+        // and has not failed.
+        None => false,
+    };
+    if matches!(question, Question::Failed) && answer {
+        // "Observing a failure this way counts as delivery (8.6)" [8.10]. So a `failed(h)`
+        // that answers true takes the failure out of the parent's pending slot, and the
+        // program's status does not become 1 for a failure its parent asked about.
+        observe_failure(slot);
+    }
+    // Sound: the caller's place for the `bool` result.
+    unsafe { out.write(i64::from(answer)) };
+    abi::status::OK
+}
+
+/// A failure the parent has now observed [8.6], [8.10].
+///
+/// Clears the pending slot *and* the program-wide undelivered flag's reason. The flag
+/// itself is the failure slice's to get right; what matters here is that an observation
+/// through `failed(h)` or `awaitEnd(h)` is one, as [8.10] says in as many words.
+fn observe_failure(slot: usize) {
+    let parent = crate::registry()
+        .get(slot)
+        .map_or(0, |entry| entry.status().parent);
+    if let Some(entry) = crate::registry().get_mut(parent)
+        && let Some(state) = entry.state_mut()
+    {
+        let _ = state.take_failure();
+    }
+    crate::clear_undelivered_failure();
+}
+
+#[unsafe(export_name = "alm.std.ended")]
+pub unsafe extern "C" fn ended(out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: the caller's places (abi §5).
+    ask(out, handle, Question::Ended)
+}
+
+#[unsafe(export_name = "alm.std.closing")]
+pub unsafe extern "C" fn closing(out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: the caller's places (abi §5).
+    ask(out, handle, Question::Closing)
+}
+
+#[unsafe(export_name = "alm.std.failed")]
+pub unsafe extern "C" fn failed(out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: the caller's places (abi §5).
+    ask(out, handle, Question::Failed)
+}
+
+/// `disown(h)` -- [8.10]: "the parent will not observe the child's failure".
+///
+/// "The failure is written to the report when it happens, is never pending, and does not
+/// affect the exit status." Writing the report is the child's own doing at the moment it
+/// fails, so what this has to undo is the other two -- and it may be called either before
+/// the child fails or after, so it both sets the flag and clears what is already pending.
+///
+/// # Safety
+/// `handle` is a place of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.disown")]
+pub unsafe extern "C" fn disown(_out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: a place of the caller's.
+    let word = unsafe { handle.read() };
+    if word == 0 {
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    let Some(slot) = slot_of_child(word) else {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    };
+    if let Some(entry) = crate::registry().get_mut(slot) {
+        entry.status_mut().disowned = true;
+    }
+    // "is never pending": a failure that already arrived stops being pending now.
+    observe_failure(slot);
+    abi::status::OK
+}
+
+/// `awaitEnd(h)` -- [8.10]: "block until the child has ended. It raises the child's failure
+/// if it failed and was not disowned (8.6). It is an interruption point".
+///
+/// A loop around the boundary, as `await` is, and it looks *before* it parks where `await`
+/// looks after: a child that ended at an earlier boundary has already ended, and a wait for
+/// it would be a wait for a boundary that has nothing to do with it.
+///
+/// Not done: `Closed` at this interruption point [8.11], and the grace backstop. A child
+/// that never ends is waited for through empty rounds.
+///
+/// # Safety
+/// `handle` is a place of the caller's (abi §5).
+#[unsafe(export_name = "alm.std.awaitEnd")]
+pub unsafe extern "C" fn await_end(_out: *mut i64, handle: *const i64) -> i32 {
+    // Sound: a place of the caller's.
+    let word = unsafe { handle.read() };
+    if word == 0 {
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    let Some(slot) = slot_of_child(word) else {
+        crate::raise(alm_core::Predefined::DeadTask);
+        return abi::status::RAISED;
+    };
+    loop {
+        let entry = crate::registry().get(slot);
+        if entry.is_some_and(crate::Slot::has_ended) {
+            break;
+        }
+        crate::park();
+        let status = deliver_to_self();
+        if status != abi::status::OK {
+            return status;
+        }
+    }
+    let (failed, exception, disowned) = match crate::registry().get(slot) {
+        Some(entry) => {
+            let status = entry.status();
+            (status.failed, status.exception, status.disowned)
+        }
+        None => (false, 0, false),
+    };
+    // "`awaitEnd(h)` on a disowned child returns normally" [8.10].
+    if failed && !disowned {
+        observe_failure(slot);
+        crate::raise_indexed(exception);
+        return abi::status::RAISED;
+    }
+    abi::status::OK
+}
+
 /// `replyTo(queue, n)` -- [8.2]: "returns a reply to the task's own inbox `queue` that
 /// takes up to `n`".
 ///
@@ -1001,6 +1371,7 @@ pub unsafe extern "C" fn reply_to(out: *mut i64, queue: *const i64, n: *const i6
 /// the descriptor of `R` (abi §13).
 #[unsafe(export_name = "alm.std.answer")]
 pub unsafe extern "C" fn answer(
+    _out: *mut i64,
     reply: *const i64,
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
@@ -1046,6 +1417,19 @@ pub unsafe extern "C" fn answer(
     let from = state.block.number;
     crate::message::pend_through(to, from, order, copied, Some(word));
     abi::status::OK
+}
+
+/// Throw away the copies a `spawn` had already made when a later argument refused.
+///
+/// "If `spawn` raises an exception, nothing is moved" [8.1] -- and nothing is copied
+/// either, as far as the program can tell. The copies exist, so they have to be freed:
+/// they belong to no task's table yet, so nothing else would ever free them.
+fn discard_arguments(values: Vec<Argument>) {
+    for v in values {
+        if let Argument::Graph(c) = v {
+            crate::message::discard(c);
+        }
+    }
 }
 
 /// `self(queue)` -- [8.2]: "returns a `mailbox of R` for the task's own inbox".
@@ -1139,19 +1523,39 @@ pub unsafe extern "C" fn spawn(
     for k in first..count {
         // Sound: `args` points at `argc` entries, which the backend both sized and filled.
         let a = unsafe { args.add(k).read() };
-        if a.ty.is_null() {
+        if a.kind == abi::spawn::WORD {
             values.push(Argument::Word(a.word));
+            continue;
+        }
+        if a.kind == abi::spawn::MAILBOX {
+            if a.word == 0 {
+                // [8.2]: "The zero value is `nil`, and sending to it raises
+                // `NilReference`." A `spawn` given one would make the new task a holder of
+                // nothing, and the refusal belongs at the call that can still be stopped.
+                discard_arguments(values);
+                crate::raise(alm_core::Predefined::NilReference);
+                return abi::status::RAISED;
+            }
+            // "`spawn` raises `DeadTask` if a mailbox argument names a task that is marked
+            // or has ended, judged by the state at the start of the round" [8.10]. Judged
+            // here and not at step 4 because that is what "at the start of the round"
+            // means: both fields change only at a boundary, so the call reads the state the
+            // round began with. "This is what stops new holders from appearing once a task
+            // is closing."
+            let Some(held) = crate::slot_of_handle(a.word).filter(|s| !crate::task_is_marked(*s))
+            else {
+                discard_arguments(values);
+                crate::raise(alm_core::Predefined::DeadTask);
+                return abi::status::RAISED;
+            };
+            values.push(Argument::Link { word: a.word, held });
             continue;
         }
         // Sound: a non-null descriptor marks a `ref R` argument, whose word is a live
         // object of this task's or null, and whose graph is a tree [8.2].
         let payload = a.word as *mut u8;
         let Some(copied) = (unsafe { crate::message::copy(payload, a.ty) }) else {
-            for v in values {
-                if let Argument::Graph(c) = v {
-                    crate::message::discard(c);
-                }
-            }
+            discard_arguments(values);
             crate::raise(alm_core::Predefined::OutOfMemory);
             return abi::status::RAISED;
         };
@@ -1164,11 +1568,7 @@ pub unsafe extern "C" fn spawn(
     if price > 0 {
         let status = crate::alm_charge(price);
         if status != abi::status::OK {
-            for v in values {
-                if let Argument::Graph(c) = v {
-                    crate::message::discard(c);
-                }
-            }
+            discard_arguments(values);
             return status;
         }
     }
@@ -1286,6 +1686,7 @@ mod tests {
                 slot: 0,
                 creator: *creator,
                 order: *order,
+                creator_slot: 0,
                 body: nothing,
                 inbox: false,
                 args: Vec::new(),

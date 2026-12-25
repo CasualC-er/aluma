@@ -302,9 +302,29 @@ is what makes "alongside" checkable.
       [8.1, 8.10]. Lowering reports each of the three resource types as not-yet-lowered,
       naming the move as what it waits for; a `mailbox` argument passes as a word today, so
       what is missing there is the *recording*, not the passing.
-- [ ] Handles: `send`, `link`, `cancel`, `awaitEnd`, `ended`, `closing`, `failed`, `disown` [8.10]
-- [ ] Holder graph and the task-number invariants; assert them in debug builds [8.10]
-- [ ] Cancel closure at the boundary; marked / closing / ended; waves [8.11]
+- [x] Handles: `send`, `link`, `cancel`, `awaitEnd`, `ended`, `closing`, `failed`, `disown`
+      [8.10]. Every answer lives in the registry **slot**, not in the task: [8.10] asks
+      `ended(h)` and `failed(h)` about a child that has ended, and [8.1] releases its heap
+      "at the end of the round in which it ends", so a field of the state would be gone
+      exactly when the questions start. "As of the start of the round" needs no snapshot:
+      every field it reads is written at a boundary and nowhere else.
+- [x] Holder graph and the task-number invariants; asserted in debug builds [8.10]. A
+      `mailbox` argument carries its own kind through abi §12.4, because a mailbox and an
+      `int` are both one word passed through and the holder graph is built from exactly the
+      mailboxes. Recorded at step 4, since the holder is the *new* task; judged at the call,
+      because "judged by the state at the start of the round" is what a running thread can
+      see.
+- [x] Cancel closure at the boundary; marked / closing / ended; waves [8.11]. The closure
+      is a fixpoint because "a cancelled holder in turn cancels its own holders and
+      descendants", and it keeps the two halves apart: "a finished task does not cancel its
+      holders, so they continue". The closing wave is computed against one state and written
+      after, so a parent that becomes closing in this wave cannot count as not-ended for one
+      task and as closing for the next -- which would be a difference in the round a
+      deferred call runs in.
+- [ ] `Closed` itself: raised in a closing task at an interruption point, sticky, suppressed
+      inside deferred calls, winning over a ready message [8.11]. Until this exists a
+      `cancel` is observable only through `closing(h)`: the task keeps running to its own
+      end.
 - [ ] New-work rule: `spawn` and `Net::accept` raise a catchable `Closed` in a marked task; `Net::connect` allowed [8.11]
 - [ ] Sticky `Closed` at interruption points; precedence over ready messages/children/versions; never inside deferred calls [8.11]
 - [ ] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`; `Timeout` then stop; runtime closes files, listeners, publishers [8.11]

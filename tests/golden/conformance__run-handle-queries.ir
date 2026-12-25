@@ -1,0 +1,193 @@
+program main=Handle
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 File
+  7 task
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "child ran"
+  10 text " yes"
+  11 text " no"
+  12 text "ended before"
+  13 text "ended after"
+  14 text "failed"
+  15 text "closing"
+  16 int 255
+module std (elided: see conformance__std.ir)
+module Handle
+  proc Handle::quiet params=0 result=- places=0 defers=0
+    slot 0 : 6
+    slot 1 : 1 owns
+    site 0 "writeLine(\"child ran\")"
+    site 1 "\"child ran\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s0 = call std::stdout() @0
+      charge 2 copy
+      newtext s1 k9 @1
+      call std::writeLine(s0, s1) @0
+      chargedyn release s1
+      release s1 @0
+      ret
+  proc Handle::say params=2 result=- places=0 defers=0
+    slot 0 : 1 param
+    slot 1 : 3 param
+    slot 2 : 6
+    slot 3 : 1 owns
+    slot 4 : 1 owns
+    slot 5 : 6
+    slot 6 : 1 owns
+    slot 7 : 1 owns
+    site 0 "writeLine(concat(label, \" yes\"))"
+    site 1 "\" yes\""
+    site 2 "concat(label, \" yes\")"
+    site 3 "writeLine(concat(label, \" no\"))"
+    site 4 "\" no\""
+    site 5 "concat(label, \" no\")"
+    L0:
+      charge 1 entry
+      charge 1 cond
+      brif s1 L2 L3
+    L2:
+      charge 1 stmt
+      s2 = call std::stdout() @0
+      charge 2 copy
+      newtext s4 k10 @1
+      s3 = call std::concat(s0, s4) @2
+      call std::writeLine(s2, s3) @0
+      chargedyn release s4
+      release s4 @0
+      chargedyn release s3
+      release s3 @0
+      br L1
+    L3:
+      charge 1 stmt
+      s5 = call std::stdout() @3
+      charge 2 copy
+      newtext s7 k11 @4
+      s6 = call std::concat(s0, s7) @5
+      call std::writeLine(s5, s6) @3
+      chargedyn release s7
+      release s7 @3
+      chargedyn release s6
+      release s6 @3
+      br L1
+    L1:
+      ret
+  proc Handle::start params=0 result=2 places=0 defers=0
+    slot 0 : 7
+    slot 1 : 7
+    slot 2 : 1 owns
+    slot 3 : 3
+    slot 4 : 1 owns
+    slot 5 : 3
+    slot 6 : 1 owns
+    slot 7 : 3
+    slot 8 : 1 owns
+    slot 9 : 3
+    slot 10 : 2
+    slot 11 : 2
+    slot 12 : 2
+    slot 13 : 3
+    slot 14 : 2
+    slot 15 : 3
+    site 0 "spawn(quiet)"
+    site 1 "\"ended before\""
+    site 2 "ended(h)"
+    site 3 "say(\"ended before\", ended(h))"
+    site 4 "awaitEnd(h)"
+    site 5 "\"ended after\""
+    site 6 "say(\"ended after\", ended(h))"
+    site 7 "\"failed\""
+    site 8 "failed(h)"
+    site 9 "say(\"failed\", failed(h))"
+    site 10 "\"closing\""
+    site 11 "closing(h)"
+    site 12 "say(\"closing\", closing(h))"
+    site 13 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 spawn
+      s1 = spawn Handle::quiet () @0
+      copy s0 s1
+      charge 1 stmt
+      charge 2 copy
+      newtext s2 k12 @1
+      charge 1 task
+      s3 = call std::ended(s0) @2
+      call Handle::say(s2, s3) @3
+      chargedyn release s2
+      release s2 @3
+      charge 1 stmt
+      charge 1 task
+      call std::awaitEnd(s0) @4
+      charge 1 stmt
+      charge 2 copy
+      newtext s4 k13 @5
+      charge 1 task
+      s5 = call std::ended(s0) @2
+      call Handle::say(s4, s5) @6
+      chargedyn release s4
+      release s4 @6
+      charge 1 stmt
+      charge 2 copy
+      newtext s6 k14 @7
+      charge 1 task
+      s7 = call std::failed(s0) @8
+      call Handle::say(s6, s7) @9
+      chargedyn release s6
+      release s6 @9
+      charge 1 stmt
+      charge 2 copy
+      newtext s8 k15 @10
+      charge 1 task
+      s9 = call std::closing(s0) @11
+      call Handle::say(s8, s9) @12
+      chargedyn release s8
+      release s8 @12
+      charge 1 stmt
+      load s11 k0
+      copy s10 s11
+      load s12 k0
+      le s13 s12 s10
+      brif s13 L1 L2
+    L1:
+      load s14 k16
+      le s15 s10 s14
+      brif s15 L3 L2
+    L2:
+      raise ::Overflow @13
+    L3:
+      ret s10
+    L4:
+      ret

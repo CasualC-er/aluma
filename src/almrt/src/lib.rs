@@ -323,6 +323,14 @@ pub(crate) struct Slot {
     /// round as the `spawn` is the ordinary case. Inferring one from the other made every
     /// such `send` raise `DeadTask`.
     ended: bool,
+    /// Everything about this task that has to outlive it [8.10], [8.11].
+    ///
+    /// In the slot and not in `TaskState`, for the reason `ended` is: [8.10] makes
+    /// `ended(h)` and `failed(h)` answerable about a child that has ended, [8.11] keeps
+    /// applying a cancel "on a child that has ended ... to the child's holders", and [8.1]
+    /// releases a task's heap at the end of the round in which it ends. A field of the
+    /// state would be gone exactly when the questions start being asked.
+    status: Status,
     // `vec_box` says the `Box` is unnecessary because a `Vec` is already on the heap. It
     // is necessary for the opposite reason: a `Vec<TaskState>` keeps its elements *in*
     // that one allocation and moves every one of them when it grows, and abi §2 lets
@@ -358,6 +366,17 @@ pub(crate) fn slots_at_boundary() -> &'static mut Vec<Slot> {
 /// gone.
 static UNDELIVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A failure somebody has now observed [8.6], [8.10].
+///
+/// The flag is program-wide where the failures are per task, which is the shape the
+/// failure slice will have to fix: it is set by whichever task fails and cleared by
+/// whichever observation comes first, so a program with *two* failures, one observed and
+/// one not, exits 0. Honest about the gap rather than silently right in the one-failure
+/// case -- `TODO.md` names it.
+pub(crate) fn clear_undelivered_failure() {
+    UNDELIVERED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub(crate) fn note_undelivered_failure() {
     UNDELIVERED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
@@ -387,13 +406,35 @@ impl Slot {
         Self {
             generation: 0,
             ended: false,
+            status: Status::default(),
             state: None,
         }
+    }
+
+    pub(crate) fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub(crate) fn status_mut(&mut self) -> &mut Status {
+        &mut self.status
     }
 
     /// Record that this slot's task has ended. Step 3 of the boundary [8.3].
     pub(crate) fn end(&mut self) {
         self.ended = true;
+    }
+
+    pub(crate) fn has_ended(&self) -> bool {
+        self.ended
+    }
+
+    /// Does a handle's generation name *this* filling of the slot?
+    ///
+    /// A reserved slot has generation 0 and the handle names 1, which the `spawn` promised
+    /// on step 4's behalf -- the same pair `slot_of_handle` accepts, and for the same
+    /// reason: a handle is returned before the slot is filled.
+    pub(crate) fn generation_is(&self, generation: i64) -> bool {
+        self.generation == generation || (self.generation == 0 && generation == 1)
     }
 
     /// Put a numbered task in this slot and give it the next generation.
@@ -408,6 +449,49 @@ impl Slot {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.state.is_none()
+    }
+}
+
+/// What a handle can be asked about a task, alive or not [8.10], [8.11].
+///
+/// Every field here answers a question [8.10] puts in the hands of the *parent*, which is
+/// why none of them lives in the task: the parent asks after the child has ended, and the
+/// answers have to still be there.
+#[derive(Default)]
+pub(crate) struct Status {
+    /// The registry slot of the task that spawned this one. The initial task's parent is
+    /// "the runtime" [8.1], recorded as slot 0 -- which is also the initial task's own
+    /// slot, so the one task whose parent is itself is the one with no parent.
+    pub(crate) parent: usize,
+    /// "A task is **cancelled** if a `cancel` covers it" [8.11]: either `cancel(h)` named
+    /// it, or the closure reached it from a cancelled or finished task.
+    pub(crate) cancelled: bool,
+    /// "A task is **finished** when its body has returned or an exception has left it, and
+    /// it has not yet ended" [8.11]. Kept after it ends as well, because the closure asks
+    /// about a task that has ended -- what it stops being is *marked*, not finished.
+    pub(crate) finished: bool,
+    /// "A marked task becomes **closing** at the first boundary at which all its children
+    /// have ended and, if it is cancelled, all its holders have ended" [8.11].
+    pub(crate) closing: bool,
+    /// "true if the child ended by failure" [8.10]. Stays true after the failure has been
+    /// observed: the question is what the task *did*, not what is still pending.
+    pub(crate) failed: bool,
+    /// The exception the task failed with, for whoever observes it [8.6].
+    pub(crate) exception: i64,
+    /// "the parent will not observe the child's failure" [8.10].
+    pub(crate) disowned: bool,
+    /// The tasks to which a link to *this* task was passed as a `spawn` argument [8.10].
+    ///
+    /// "The runtime records them when `spawn` is called." Not the tasks this one holds
+    /// links to: the closure runs from a cancelled task to its holders, so this is the
+    /// direction it is walked in.
+    pub(crate) holders: Vec<usize>,
+}
+
+impl Status {
+    /// "A task is **marked** if it is cancelled or finished" [8.11].
+    pub(crate) fn marked(&self) -> bool {
+        self.cancelled || self.finished
     }
 }
 
@@ -540,6 +624,22 @@ pub(crate) fn task_has_ended(slot: usize) -> bool {
     registry().get(slot).is_none_or(|entry| entry.ended)
 }
 
+/// Is the task in this slot marked [8.11], or has it ended?
+///
+/// What `spawn` asks of a `mailbox` argument [8.10]: "`spawn` raises `DeadTask` if a
+/// mailbox argument names a task that is marked or has ended, judged by the state at the
+/// start of the round. This is what stops new holders from appearing once a task is
+/// closing."
+///
+/// Read from a running task's thread, which is "the state at the start of the round" by
+/// construction: both fields are written only at a boundary, and the vector grows only at
+/// step 4.
+pub(crate) fn task_is_marked(slot: usize) -> bool {
+    registry()
+        .get(slot)
+        .is_none_or(|entry| entry.has_ended() || entry.status().marked())
+}
+
 /// The task in a registry slot, for the boundary phase, if it is there to receive.
 ///
 /// `None` for a slot whose task has ended and for one that is still only reserved -- a
@@ -564,6 +664,14 @@ pub(crate) fn live_task_at_boundary(slot: usize) -> Option<&'static mut TaskStat
 /// any one task.
 pub(crate) fn mark_finished() {
     state().finished = true;
+    // "A task is **finished** when its body has returned or an exception has left it"
+    // [8.11]. In the slot as well, because the closure asks it of a task that has ended --
+    // "if X is finished then every descendant of X is cancelled" holds whether or not X is
+    // still there to be asked.
+    let slot = own_slot();
+    if let Some(entry) = registry().get_mut(slot) {
+        entry.status_mut().finished = true;
+    }
 }
 
 /// Step 3 of the boundary [8.3]: "Tasks that ended are recorded."
@@ -672,7 +780,36 @@ pub(crate) fn finish_task(status: i32) {
         report::write();
         let _ = std::io::Write::flush(&mut std::io::stderr());
         note_undelivered_failure();
+        // Recorded in the *slot*, not the state: [8.10] makes `failed(h)` answerable about
+        // a child that has ended, and the state is gone by then. The exception comes from
+        // the task block, where `alm_raise` left it -- this thread owns the task, so it is
+        // the one that can still read it.
+        let exception = i64::from(task().inflight);
+        let slot = own_slot();
+        if let Some(entry) = registry().get_mut(slot) {
+            let status = entry.status_mut();
+            status.failed = true;
+            status.exception = exception;
+        }
     }
+}
+
+/// This thread's own registry slot.
+///
+/// A scan, like `own_inbox`'s, and for the same reason: the thread-local holds the state's
+/// address and not its index. "Optimise later" -- the slice that gives a thread its slot
+/// number directly is the one that stops this being O(tasks).
+pub(crate) fn own_slot() -> usize {
+    let number = task().number;
+    registry()
+        .iter()
+        .position(|entry| {
+            entry
+                .state
+                .as_deref()
+                .is_some_and(|state| state.block.number == number)
+        })
+        .unwrap_or(0)
 }
 
 /// Close this task's files, once a boundary has written what they held.

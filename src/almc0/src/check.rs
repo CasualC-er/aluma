@@ -327,7 +327,7 @@ pub fn check(
 /// name, `divide(a, b, 2);` as a statement compiled in silence, against [7.2].
 fn builtin_has_result(name: &str) -> Option<bool> {
     // Every arm of `Checker::call` that yields a type other than `Typed::Unknown`.
-    const WITH_RESULT: [&str; 20] = [
+    const WITH_RESULT: [&str; 23] = [
         "divide",
         "rescale",
         "strFixed",
@@ -346,6 +346,9 @@ fn builtin_has_result(name: &str) -> Option<bool> {
         "self",
         "link",
         "replyTo",
+        "ended",
+        "closing",
+        "failed",
         "len",
         "fixedStr",
     ];
@@ -1958,6 +1961,14 @@ impl Checker<'_, '_> {
             // `replyTo(queue)` and `answer(r, m)` [8.2]. Both relate a `reply of R` to a
             // queue or a message, which is the same thing no signature can state.
             "replyTo" => self.reply_to(call, &args),
+            // The handle operations of [8.10]. Each takes a `task` -- with or without an
+            // `R`, unlike `send` and `link` -- and `ended`, `closing` and `failed` answer
+            // a `bool` where `cancel`, `disown` and `awaitEnd` answer nothing.
+            "ended" | "closing" | "failed" => self.handle_query(call, &args),
+            "cancel" | "disown" | "awaitEnd" => {
+                self.handle_act(call, &args);
+                Typed::Unknown
+            }
             "answer" => self.answer(call, &args),
             // `send`, `receive` and `await` [8.2]. All three relate the message type to
             // the queue's, which no signature can state: the `R` of `task of R` has to
@@ -2261,6 +2272,44 @@ impl Checker<'_, '_> {
         let want = *r;
         self.message_arg(call, args, 1, want);
         Typed::Unknown
+    }
+
+    /// `ended(h)`, `closing(h)` and `failed(h)` [8.10]: questions about a child.
+    ///
+    /// The answer is a `bool` whether or not the argument checked out: a second error
+    /// about the `if` around it would name a line that is not the one to change.
+    fn handle_query(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        self.handle_act(call, args);
+        self.find_predefined(TypeKind::Bool)
+    }
+
+    /// The shared part: one argument, and it has to be a task handle.
+    ///
+    /// A `task` without an `R` is accepted here where `send` and `link` refuse it: [8.10]
+    /// marks only those two "only for a `task of R`", and the rest are about the task
+    /// rather than about its queue.
+    fn handle_act(&mut self, call: &Call, args: &[Typed]) -> bool {
+        let name = &call.callee.name.text;
+        if !self.arity(call, &[1], &format!("`{name}(h)`, a handle to a child")) {
+            return false;
+        }
+        let Typed::Known(got) = args[0] else {
+            return false;
+        };
+        if !matches!(
+            self.types.kind(self.types.underlying(got)),
+            TypeKind::Task(_)
+        ) {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`{name}(h)` takes a handle to a child, and this is {} [8.10]",
+                    self.types.describe(got)
+                ),
+            );
+            return false;
+        }
+        true
     }
 
     /// `send(mb, m)` [8.2]: "takes a `mailbox of R` or a `task of R`".

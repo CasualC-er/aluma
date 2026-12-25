@@ -2236,6 +2236,12 @@ impl Body<'_, '_, '_> {
         if name == "replyTo" {
             return Some(self.reply_to(call, want));
         }
+        if matches!(
+            name,
+            "cancel" | "disown" | "awaitEnd" | "ended" | "closing" | "failed"
+        ) {
+            return Some(self.handle_op(call, name));
+        }
         if name == "receive" || name == "await" {
             return Some(self.receive(call, name == "await"));
         }
@@ -2287,6 +2293,36 @@ impl Body<'_, '_, '_> {
             self.charge(steps::Event::TaskOperation);
         }
         self.library_call(name, &[arg], ty, site)
+    }
+
+    /// The handle operations of [8.10]: `cancel`, `disown`, `awaitEnd`, `ended`,
+    /// `closing`, `failed`.
+    ///
+    /// Ordinary library calls, each priced by [8.4]'s one-step row, so each needs the
+    /// charge in front of its call -- which is the only reason they are not on the ordinary
+    /// argument path.
+    fn handle_op(&mut self, call: &Call, name: &str) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        if call.args.len() != 1 {
+            self.low
+                .gave_up(call.span, &format!("`{name}` with the wrong arity"));
+            return None;
+        }
+        let handle = self.value(&call.args[0], None)?;
+        self.charge(steps::Event::TaskOperation);
+        let answers = matches!(name, "ended" | "closing" | "failed");
+        if !answers {
+            self.push(ir::Instr::Call {
+                dst: None,
+                module: alm_core::library::MODULE.to_owned(),
+                name: name.to_owned(),
+                args: vec![handle],
+                site,
+            });
+            return None;
+        }
+        let bool_ = self.low.ir_types.intern(ir::IrType::Bool);
+        self.library_call(name, &[handle], bool_, site)
     }
 
     /// Is this parameter an `inbox of R`? [8.1] binds such a first parameter itself.
@@ -2465,7 +2501,7 @@ impl Body<'_, '_, '_> {
             let ty = want?;
             args.push(ir::SpawnArg {
                 word: place,
-                ty: self.spawn_argument_kind(ty, a.span)?,
+                kind: self.spawn_argument_kind(ty, a.span)?,
             });
         }
         let task = self.low.ir_types.intern(ir::IrType::Task);
@@ -2494,22 +2530,24 @@ impl Body<'_, '_, '_> {
         &mut self,
         ty: ir::TypeId,
         span: alm_core::span::Span,
-    ) -> Option<Option<ir::TypeId>> {
+    ) -> Option<ir::SpawnKind> {
         let under = self.low.ir_types.underlying(ty);
         match self.low.ir_types.get(under) {
             // Plain data behind a reference: the graph is copied, and the descriptor of
             // the *reference* type is what names the object on the other side (abi §13).
-            ir::IrType::Ref(_) | ir::IrType::RefArray(_) => Some(Some(ty)),
-            // One word, and its own identity. A `mailbox` is the case [8.1] singles out --
-            // "a `mailbox` argument names a task and makes the new task a holder of it" --
-            // and the holder half of that is the handle slice's, not this one.
+            ir::IrType::Ref(_) | ir::IrType::RefArray(_) => Some(ir::SpawnKind::Graph(ty)),
+            // "A `mailbox` argument names a task and makes the new task a holder of it
+            // (8.10)" [8.1]. A word like the ones below, but the runtime has to know which
+            // words are handles: the holder graph is built from exactly these.
+            ir::IrType::Mailbox(_) => Some(ir::SpawnKind::Mailbox),
+            // One word, and its own identity: "`reply` and `view` values are copied by
+            // identity" [8.1], and a scalar is its own value.
             ir::IrType::Int
             | ir::IrType::Bool
             | ir::IrType::Char
             | ir::IrType::Byte
-            | ir::IrType::Mailbox(_)
             | ir::IrType::Reply(_)
-            | ir::IrType::View(_) => Some(None),
+            | ir::IrType::View(_) => Some(ir::SpawnKind::Word),
             // "An `inbox` or a `task` cannot be an argument" [8.1]; the checker reports it,
             // and lowering one would hand another task a queue it must not have.
             ir::IrType::Inbox(_) | ir::IrType::Task => {

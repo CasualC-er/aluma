@@ -276,7 +276,7 @@ module TasksAStoreAndAClient
       s4 = call std::link(s1) @2
       s5 = call std::self(s0) @3
       charge 1 spawn
-      s6 = spawn TasksAStoreAndAClient::client inbox (s4, s5) @1
+      s6 = spawn TasksAStoreAndAClient::client inbox (s4 link, s5 link) @1
       charge 1 stmt
       s7 = await s0, s2 : t15 @4
       charge 1 stmt

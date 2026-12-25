@@ -363,3 +363,102 @@ fn nothing_emitted_carries_an_attribute_section_eight_forbids() {
     assert!(checked > 0, "nothing was checked at all");
     eprintln!("attributes: {checked} programs carry none of {FORBIDDEN:?}");
 }
+
+/// Every `declare` in the emitted module has the arity its call sites use.
+///
+/// The System V ABI reads the *call site* and nothing else, so a declaration that says four
+/// pointers where the call passes three links, runs and gives the right answer — until
+/// somebody writes the callee in Rust with the declared signature, reads the first argument,
+/// and gets whatever the second register held. `alm.std.send` was declared with four and
+/// called with three from the day it was written, and the first entry point to copy the
+/// pattern segfaulted on its own handle.
+///
+/// Checked over the text rather than at the point of emission because that is where the
+/// two can disagree: the declaration comes from `library::IN_RUNTIME`'s parameter count and
+/// the call site from whichever arm emits the call, and nothing else relates them.
+#[test]
+fn every_declaration_has_the_arity_its_calls_use() {
+    let root = repo_root();
+    let cases = compiling_cases(&root);
+    assert!(!cases.is_empty(), "no compiling cases found");
+    let mut checked = 0;
+    let mut wrong: Vec<String> = Vec::new();
+    for (dir, main) in &cases {
+        let Ok(text) = emit_case(dir, main) else {
+            continue;
+        };
+        checked += 1;
+        let shown = dir
+            .strip_prefix(root.join("tests"))
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .into_owned();
+        // name -> declared parameter count. A variadic declaration would need excluding;
+        // `almbe` emits none, and `...` in the list is what would say so.
+        let mut declared: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("declare ") else {
+                continue;
+            };
+            let Some(open) = rest.find('(') else { continue };
+            let Some(close) = rest.rfind(')') else {
+                continue;
+            };
+            let name = rest[..open].rsplit(' ').next().unwrap_or("").to_owned();
+            let params = rest[open + 1..close].trim();
+            let n = if params.is_empty() {
+                0
+            } else {
+                params.split(',').count()
+            };
+            declared.insert(name, n);
+        }
+        for (n, line) in text.lines().enumerate() {
+            let line = line.trim();
+            let Some(at) = line.find("call ") else {
+                continue;
+            };
+            let after = &line[at + "call ".len()..];
+            let Some(open) = after.find('(') else {
+                continue;
+            };
+            let Some(close) = after.rfind(')') else {
+                continue;
+            };
+            let callee = after[..open].rsplit(' ').next().unwrap_or("");
+            let Some(want) = declared.get(callee) else {
+                continue;
+            };
+            let argv = after[open + 1..close].trim();
+            // Arguments never nest here: `almbe` passes registers and globals, never an
+            // inline `getelementptr` or a struct literal. A comma inside one would need
+            // real bracket counting, and an argument list that grows one is a reason to
+            // revisit this, not to trust it.
+            assert!(
+                !argv.contains('('),
+                "{shown}:{}: a nested argument this counter cannot read: {line}",
+                n + 1
+            );
+            let got = if argv.is_empty() {
+                0
+            } else {
+                argv.split(',').count()
+            };
+            if got != *want {
+                wrong.push(format!(
+                    "{shown}:{}: {callee} is declared with {want} parameter(s) and called \
+                     with {got}: {line}",
+                    n + 1
+                ));
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "a declaration and its call site disagree:\n  {}",
+        wrong.join("\n  ")
+    );
+    assert!(checked > 0, "nothing was checked at all");
+    eprintln!("arity: {checked} programs agree with their own declarations");
+}

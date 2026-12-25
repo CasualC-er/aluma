@@ -172,6 +172,17 @@ pub mod status {
 }
 
 /// The symbols generated code may call (`abi.md` §7). Nothing else.
+/// What a `spawn` argument's word is (§12.4), as the `kind` field holds it.
+pub mod spawn {
+    /// A scalar, a `reply` or a `view`: the word is passed through.
+    pub const WORD: i64 = 0;
+    /// A `mailbox of R`: a word, and the new task becomes a holder of the task it names
+    /// [8.10].
+    pub const MAILBOX: i64 = 1;
+    /// A `ref R`: the graph is copied through the descriptor in the same entry.
+    pub const GRAPH: i64 = 2;
+}
+
 pub mod sym {
     /// `() -> ptr` — the current task block.
     pub const TASK: &str = "alm_task";

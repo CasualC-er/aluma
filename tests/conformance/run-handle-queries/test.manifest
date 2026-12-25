@@ -1,0 +1,23 @@
+# name: `ended`, `failed` and `awaitEnd` on a child's handle
+# source: documentation/language_reference.md:8.10
+mode = run
+main = Handle.alm
+# [8.10]'s questions, answered "as of the start of the round": `ended(h)` is false in the
+# round the `spawn` happened in, because the child does not start until the next one, and
+# true once `awaitEnd(h)` has returned.
+#
+# The child's own line lands between them, which is step 1 of [8.3] writing output in
+# task-number order: the parent's first line was written in round 1 and the child's in
+# round 2.
+#
+# The answers outlive the child. Its heap is released "at the end of the round in which it
+# ends" [8.1], so `ended(h)` and `failed(h)` are answered from the registry slot and not
+# from the task -- which is why they still answer here at all.
+exit = 0
+
+[stdout]
+ended before no
+child ran
+ended after yes
+failed no
+closing no

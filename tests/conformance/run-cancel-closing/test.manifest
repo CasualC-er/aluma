@@ -1,0 +1,21 @@
+# name: `cancel` takes effect at the next boundary
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Cancel.alm
+# "`cancel(h)` is requested during a round and applied at step 7 of the boundary (8.3)"
+# [8.11], so `closing(h)` is still false in the round the `cancel` was written in and true
+# after one `sync`. A runtime that marked the child at the call would print `yes` twice.
+#
+# The worker has no children and no holders, so it becomes closing at the first boundary
+# after it is cancelled -- "A marked task becomes closing at the first boundary at which all
+# its children have ended and, if it is cancelled, all its holders have ended".
+#
+# It still runs its body: "A marked task keeps running until it becomes closing" [8.11], and
+# this one has no interruption point for `Closed` to be raised at, so it finishes normally.
+exit = 0
+
+[stdout]
+closing at once no
+closing next round yes
+worker ran
+ended yes

@@ -1003,7 +1003,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         if let Some(n) = widest {
             let block = self.e.m.reg();
             self.e.m.line(format!(
-                "{block} = alloca [{} x {{ i64, ptr }}], align 8",
+                "{block} = alloca [{} x {{ i64, i64, ptr }}], align 8",
                 n.max(1)
             ));
             self.spawn_args = Some(block);
@@ -1693,14 +1693,17 @@ impl Function<'_, '_, '_> {
                 })?;
                 // The descriptors first: `descriptor_of` writes globals, and it must not
                 // run between the stores and the call.
-                let mut rows: Vec<(String, String)> = Vec::new();
+                let mut rows: Vec<(String, i64, String)> = Vec::new();
                 for a in args {
                     let word = self.as_word(a.word)?;
-                    let ty = match a.ty {
-                        Some(ty) => format!("ptr {}", self.e.descriptor_of(ty)?),
-                        None => "ptr null".to_owned(),
+                    let (kind, ty) = match a.kind {
+                        ir::SpawnKind::Word => (0, "ptr null".to_owned()),
+                        ir::SpawnKind::Mailbox => (1, "ptr null".to_owned()),
+                        ir::SpawnKind::Graph(ty) => {
+                            (2, format!("ptr {}", self.e.descriptor_of(ty)?))
+                        }
                     };
-                    rows.push((word, ty));
+                    rows.push((word, kind, ty));
                 }
                 let Some(block) = self.spawn_args else {
                     return Err(NotYet(
@@ -1711,17 +1714,23 @@ impl Function<'_, '_, '_> {
                 // Word 0 is the task's own inbox when the body has one, and the runtime
                 // fills it: the handle is the *child's*, and nothing here knows it yet.
                 let first = usize::from(*inbox);
-                for (k, (word, ty)) in rows.iter().enumerate() {
+                for (k, (word, kind, ty)) in rows.iter().enumerate() {
                     let row = self.e.m.reg();
                     self.e.m.line(format!(
-                        "{row} = getelementptr inbounds {{ i64, ptr }}, ptr {block}, i64 {}",
+                        "{row} = getelementptr inbounds {{ i64, i64, ptr }}, ptr {block}, i64 {}",
                         k + first
                     ));
                     self.e.m.line(format!("store i64 {word}, ptr {row}"));
+                    let at_kind = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{at_kind} = getelementptr inbounds i8, ptr {row}, i64 {}",
+                        abi::WORD
+                    ));
+                    self.e.m.line(format!("store i64 {kind}, ptr {at_kind}"));
                     let at = self.e.m.reg();
                     self.e.m.line(format!(
                         "{at} = getelementptr inbounds i8, ptr {row}, i64 {}",
-                        abi::WORD
+                        2 * abi::WORD
                     ));
                     self.e.m.line(format!("store {ty}, ptr {at}"));
                 }
@@ -1753,11 +1762,15 @@ impl Function<'_, '_, '_> {
                 let graph = self.place_ptr(*message)?;
                 self.store_site(*site);
                 let callee = self.e.library(if *reply { "answer" } else { "send" })?;
-                // No `%out`: `send` answers nothing [8.2], so the convention's result
-                // pointer is absent and the status is the whole answer (abi §12).
+                // `%out` is null and not absent. `send` answers nothing [8.2], but abi §5
+                // gives *every* procedure the result pointer and a result-less one is
+                // called with null -- which is what an ordinary `call` with no `dst`
+                // already does. Leaving it out made the declaration and the call site
+                // disagree about the arity: four pointers declared, three passed. Nothing
+                // noticed, because the System V ABI only reads the call site.
                 self.called(
                     &format!("@\"{callee}\""),
-                    &format!("ptr {queue}, ptr {graph}, ptr {descriptor}"),
+                    &format!("ptr null, ptr {queue}, ptr {graph}, ptr {descriptor}"),
                 )
             }
             Instr::Receive {
