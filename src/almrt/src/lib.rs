@@ -248,6 +248,8 @@ pub struct TaskState {
 /// A child's failure, waiting for its parent to observe it [8.6].
 #[derive(Clone, Copy)]
 pub(crate) struct Failure {
+    /// The child's slot, so that raising this marks *that* failure delivered [8.6].
+    pub(crate) slot: usize,
     /// The child's number, which is what decides between two of them.
     pub(crate) number: i64,
     /// The exception, as an index into the artifact's exception table (ir §6).
@@ -256,16 +258,42 @@ pub(crate) struct Failure {
 
 impl TaskState {
     /// Record a child's failure, keeping the lowest-numbered one [8.6].
-    pub(crate) fn fail_child(&mut self, number: i64, exception: i64) {
+    pub(crate) fn fail_child(&mut self, slot: usize, number: i64, exception: i64) -> bool {
+        // "If the parent ... has no pending failure, the failure becomes the parent's
+        // pending failure. If several children of one parent fail at the same boundary, the
+        // lowest-numbered one takes that place. Any other failure is not raised" [8.6]. The
+        // answer says whether this one took the place, because a failure that did not is
+        // one nobody will raise, and [8.6] then makes it undelivered.
         match self.failure {
-            Some(held) if held.number <= number => {}
-            _ => self.failure = Some(Failure { number, exception }),
+            Some(held) if held.number <= number => false,
+            _ => {
+                self.failure = Some(Failure {
+                    slot,
+                    number,
+                    exception,
+                });
+                true
+            }
         }
     }
 
     /// Take the pending failure, if there is one. Observing it is delivery [8.6].
     pub(crate) fn take_failure(&mut self) -> Option<Failure> {
         self.failure.take()
+    }
+
+    /// Is this failure the one pending here? For `failed(h)` and `awaitEnd(h)`, which
+    /// "cease" a pending failure only when it is the one they are about [8.6].
+    pub(crate) fn pending_failure_is(&self, slot: usize) -> bool {
+        self.failure.is_some_and(|f| f.slot == slot)
+    }
+
+    /// Is something already waiting to be raised here? For [8.6]'s `Deadlock`.
+    ///
+    /// A task with an owed exception or a pending child failure is not waiting for anything
+    /// that will never come: `deliver_to_self` hands it over the moment the task wakes.
+    pub(crate) fn is_owed_something(&self) -> bool {
+        self.owed.is_some() || self.failure.is_some()
     }
 
     /// Take the exception this task is owed, if any [8.2].
@@ -388,32 +416,30 @@ pub(crate) fn slots_at_boundary() -> &'static mut Vec<Slot> {
     registry()
 }
 
-/// A failure that no task can observe [8.6].
-///
-/// "A failure that is never delivered makes the program's exit status 1." Program-wide and
-/// not per task, because the task it would have been delivered to is the thing that is
-/// gone.
-static UNDELIVERED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// A failure somebody has now observed [8.6], [8.10].
-///
-/// The flag is program-wide where the failures are per task, which is the shape the
-/// failure slice will have to fix: it is set by whichever task fails and cleared by
-/// whichever observation comes first, so a program with *two* failures, one observed and
-/// one not, exits 0. Honest about the gap rather than silently right in the one-failure
-/// case -- `TODO.md` names it.
-pub(crate) fn clear_undelivered_failure() {
-    UNDELIVERED.store(false, std::sync::atomic::Ordering::Relaxed);
+/// A failure has been delivered or observed [8.6]: it will not set the exit status.
+pub(crate) fn settle_failure(slot: usize) {
+    if let Some(entry) = registry().get_mut(slot) {
+        entry.status_mut().settled = true;
+    }
 }
 
-pub(crate) fn note_undelivered_failure() {
-    UNDELIVERED.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-/// Read only by `main`, which is not compiled into the test binary.
+/// Is any failure undelivered? [8.6]
+///
+/// "A failure is undelivered if it was not raised in the parent and the parent did not
+/// observe it with `failed(h)` or `awaitEnd(h)`. A disowned child's failure is exempt."
+/// Asked of every failed task, not of one program-wide flag: a program can deliver one
+/// child's failure and never look at another's, and the second sets the exit status whatever
+/// happened to the first. The flag recorded only the *last* answer, so a later observation
+/// cleared an earlier failure nobody had seen.
+///
+/// Read from `main` once every other thread has left the party, which is the one moment the
+/// registry is quiet without a boundary to make it so.
 #[cfg_attr(test, allow(dead_code))]
-fn had_undelivered_failure() -> bool {
-    UNDELIVERED.load(std::sync::atomic::Ordering::Relaxed)
+fn any_failure_undelivered() -> bool {
+    registry().iter().any(|entry| {
+        let status = entry.status();
+        status.failed && !status.settled && !status.disowned
+    })
 }
 
 impl Slot {
@@ -499,6 +525,26 @@ pub(crate) struct Status {
     /// it has not yet ended" [8.11]. Kept after it ends as well, because the closure asks
     /// about a task that has ended -- what it stops being is *marked*, not finished.
     pub(crate) finished: bool,
+    /// This task's number [8.1], kept beside its slot.
+    ///
+    /// The state holds it too, but the state is gone once a task that never ran is emptied
+    /// and step 8 still has to name it: [8.6]'s rule between two failures at one boundary is
+    /// "the lowest-numbered one", and the report names the task.
+    pub(crate) number: i64,
+    /// Has this task's failure been delivered or observed? [8.6]
+    ///
+    /// "A failure is undelivered if it was not raised in the parent and the parent did not
+    /// observe it with `failed(h)` or `awaitEnd(h)`." Per failure and not one flag for the
+    /// program, because the question is asked of each one separately: a program can deliver
+    /// one child's failure and never look at another's, and [8.6] makes the second set the
+    /// exit status whatever happened to the first.
+    ///
+    /// A disowned child is exempt, which is recorded by settling it when the `disown`
+    /// happens rather than by asking twice.
+    pub(crate) settled: bool,
+    /// Has step 8 handled this failure yet? Written once, so that a task that stays in the
+    /// registry after it ended is not reported again at every later boundary.
+    pub(crate) handled: bool,
     /// Stopped by [8.11]'s backstop, which is not the same as having ended on its own.
     ///
     /// Its thread is still alive -- a thread cannot be unwound from outside through
@@ -911,15 +957,15 @@ pub(crate) fn finish_task(status: i32) {
         return;
     }
     if status != abi::status::OK {
-        // Written where it happened, which is what [8.6] asks for a failure nobody has
-        // asked to observe yet. Delivery to the parent is the failure slice's.
-        report::write();
-        let _ = std::io::Write::flush(&mut std::io::stderr());
-        note_undelivered_failure();
-        // Recorded in the *slot*, not the state: [8.10] makes `failed(h)` answerable about
-        // a child that has ended, and the state is gone by then. The exception comes from
-        // the task block, where `alm_raise` left it -- this thread owns the task, so it is
-        // the one that can still read it.
+        // Recorded, not written. [8.6] puts the report at step 8 -- "When a failed task has
+        // ended, its failure is handled at step 8 of the boundary" -- and it has to be
+        // there, because the report names the parent, and whether this task has even ended
+        // depends on children of its own [8.11].
+        //
+        // Recorded in the *slot* and not the state: [8.10] makes `failed(h)` answerable
+        // about a child that has ended, and the state is gone by then. The exception comes
+        // from the task block, where `alm_raise` left it -- this thread owns the task, so
+        // it is the one that can still read it.
         let exception = i64::from(task().inflight);
         let slot = own_slot();
         if let Some(entry) = registry().get_mut(slot) {
@@ -1145,6 +1191,10 @@ pub(crate) fn state() -> &'static mut TaskState {
             // [8.1]: "The program starts with one task, the initial task, number 1".
             let mut slot = Slot::reserved();
             slot.fill(TaskState::new(1));
+            // Beside the slot as well, for the reason step 4 records it for every other
+            // task: a report names the parent by number, and the initial task is the parent
+            // of everything the program starts.
+            slot.status_mut().number = 1;
             table.push(slot);
         }
         current = std::ptr::from_mut(
@@ -1784,13 +1834,6 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // looping on `await` has no other way to stop.
     mark_finished();
     sched::wait_until_no_tasks();
-    // A failure still sitting in this task's slot is one nothing ever observed. [8.6]
-    // delivers a child's failure "at `sync`, `await` or `awaitChange`", and a program that
-    // reaches its end without calling any of them has not observed it -- so it is
-    // undelivered, by the same rule as one whose parent was already gone.
-    if state().take_failure().is_some() {
-        note_undelivered_failure();
-    }
     // "A task's files are closed, in the order opened, when the task ends" [9.3] -- and
     // the program is a task. Closing flushes, so this is also the last boundary.
     file::close_all();
@@ -1802,7 +1845,7 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // [8.6]: "A failure that is never delivered makes the program's exit status 1." The
     // program's own result is otherwise whatever `start` returned, so a child that failed
     // with nobody watching is not silent.
-    if had_undelivered_failure() {
+    if any_failure_undelivered() {
         return 1;
     }
     // [9.1]: "A `proc` form exits with status 0, and an `int` form exits with the value

@@ -1,0 +1,19 @@
+# A disowned child's failure is exempt from the exit status [8.6, 8.10].
+
+exception Bad;
+
+proc worker()
+begin
+  raise Bad;
+end;
+
+proc start(): int
+  var w: task;
+begin
+  w := spawn(worker);
+  disown(w);
+  sync();
+  sync();
+  writeLine("nothing was raised here");
+  return 0;
+end;

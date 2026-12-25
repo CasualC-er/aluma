@@ -8,8 +8,13 @@ proc start(): int
 var h: task;
 begin
   h := spawn(worker);
-  sync();
-  sync();
+  try
+    sync();
+    sync();
+    writeLine("wrong: nothing was raised");
+  catch Overflow do
+    writeLine("the parent was told");
+  end;
   writeLine("parent done");
   return 0;
 end;

@@ -128,6 +128,28 @@ pub fn write() {
     let Some(record) = held().as_ref() else {
         return;
     };
+    emit(record, "uncaught", None);
+}
+
+/// The same report for a failed *task* [8.6]: "with `failed` in place of `uncaught` and a
+/// last line `  parent: task N`".
+///
+/// Written at step 8 of the boundary, from the thread running the steps, so it takes the
+/// record rather than looking it up: the task whose record it is has ended and its own
+/// thread is gone or going.
+pub(crate) fn write_failure(record: &Record, parent: i64) {
+    emit(record, "failed", Some(parent));
+}
+
+/// The record one task captured, read from the boundary phase.
+///
+/// Step 8 writes another task's report, so it cannot go through `held`, which is this
+/// thread's.
+pub(crate) fn held_by(state: &mut crate::TaskState) -> Option<&Record> {
+    state.report.as_ref()
+}
+
+fn emit(record: &Record, lead: &str, parent: Option<i64>) {
     let name = alm_core::Predefined::ALL
         .get(record.exception as usize)
         .map_or_else(
@@ -142,7 +164,7 @@ pub fn write() {
         Some(first) => {
             let _ = writeln!(
                 out,
-                "uncaught {name} in {} (task {})",
+                "{lead} {name} in {} (task {})",
                 first.procedure, record.task
             );
             if !first.evaluating.is_empty() {
@@ -155,8 +177,11 @@ pub fn write() {
         // Raised with no frame live: `alm_enter` failing is the case, since the frame it
         // refused is not on the list.
         None => {
-            let _ = writeln!(out, "uncaught {name} (task {})", record.task);
+            let _ = writeln!(out, "{lead} {name} (task {})", record.task);
         }
+    }
+    if let Some(parent) = parent {
+        let _ = writeln!(out, "  parent: task {parent}");
     }
     let _ = std::io::stderr().write_all(&out);
     let _ = std::io::stderr().flush();

@@ -48,6 +48,20 @@ pub(crate) enum Parked {
     /// Blocked on an outside event [8.3]: a read, `open`, a write waiting for buffer
     /// space. Prevents `Deadlock` [8.6], because the event is pending.
     Outside,
+    /// Blocked in `await` [8.2]: waiting for a message.
+    ///
+    /// One of the two reasons `Deadlock` is about. [8.6] is explicit that the others are
+    /// not: "A task that has merely yielded or used up its budget is runnable, so it prevents
+    /// this", and a task waiting for the outside world is waiting for an event that is
+    /// pending.
+    Blocked,
+    /// Blocked in `awaitEnd(h)` [8.10]: waiting for the task in this slot.
+    ///
+    /// *Which* task, because [8.3] step 10 makes "a child it waits for has ended" one of the
+    /// conditions that wake a blocked task. Without the slot, a parent whose child ended at
+    /// this very boundary still looks blocked, and every two-task program in the corpus
+    /// deadlocked one round before it finished.
+    AwaitingEnd(usize),
     // An `Ended` reason belongs here too, but the ending slice is what gives it a meaning:
     // a thread that leaves changes the party, and nothing yet changes the party. A variant
     // no code can construct is a promise, not a fact, so it is added with the step 3 that
@@ -315,10 +329,109 @@ fn cross(step: Step, gate: &mut Gate) {
         //     budget: "At the start of every round each live task's budget is increased by
         //     `N`, capped at `N`".
         Step::Next => {
+            // [8.6] puts `Deadlock` "at the end of a round", and this is where that is: every
+            // step that could make a task runnable -- messages at 5, cancels at 7, outside
+            // events at 9 -- has already run, so what is still blocked is blocked for good.
+            detect_deadlock(gate);
             gate.round += 1;
             refresh_budgets();
         }
     }
+}
+
+/// [8.6]'s `Deadlock`, judged at the end of a round.
+///
+/// "If at the end of a round every live task is blocked in `await`, `awaitChange` or
+/// `awaitEnd`, no message is pending, no outside event is pending ... and no ending step is
+/// pending ..., `Deadlock` is raised from the blocked call of the lowest-numbered live task."
+///
+/// Owed rather than raised: the tasks are parked, and the one that is to receive it is inside
+/// a blocking call that will ask `deliver_to_self` the moment it wakes. That is the same
+/// delivery point [8.2] uses for a message that did not fit, and it is the only place from
+/// which an exception can enter a task without another thread writing its frames.
+fn detect_deadlock(gate: &Gate) {
+    // A task numbered at this very boundary runs in the round about to begin, so the program
+    // is not out of things to do.
+    if !gate.starting.is_empty() {
+        return;
+    }
+    // Read first and judge after. Whether one blocked task is really blocked depends on
+    // another slot -- `awaitEnd` on a child that ended at this boundary is a task about to
+    // wake -- so there is no order in which the question can be answered one slot at a time.
+    struct Seen {
+        number: i64,
+        ended: bool,
+        ending: bool,
+        reserved: bool,
+        runnable: bool,
+        parked: Parked,
+        has_message: bool,
+    }
+    let seen: Vec<Seen> = crate::slots_at_boundary()
+        .iter_mut()
+        .map(|entry| {
+            let ended = entry.has_ended();
+            // "no ending step is pending (a pending `Closed`, a marked task about to become
+            // closing, or a running grace budget)". A marked task is all three cases at once:
+            // it is about to become closing, or closing with `Closed` pending and a counter
+            // running.
+            let ending = !ended && (entry.status().closing || entry.status().marked());
+            let number = entry.status().number;
+            let reserved = !ended && entry.state_mut().is_none();
+            match entry.state_mut() {
+                Some(state) => Seen {
+                    number,
+                    ended,
+                    ending,
+                    reserved,
+                    // An exception already owed, or a child's failure already pending, is
+                    // raised the moment this task wakes -- so it is not waiting for anything
+                    // that will never come.
+                    runnable: state.is_owed_something(),
+                    parked: state.parked,
+                    has_message: !state.queue_at_boundary().is_empty(),
+                },
+                None => Seen {
+                    number,
+                    ended,
+                    ending,
+                    reserved,
+                    runnable: false,
+                    parked: Parked::Yielded,
+                    has_message: false,
+                },
+            }
+        })
+        .collect();
+
+    let mut lowest: Option<i64> = None;
+    for task in seen.iter().filter(|t| !t.ended) {
+        // A slot a `spawn` reserved: its task starts next round, which is work still to do.
+        if task.ending || task.reserved || task.runnable {
+            return;
+        }
+        let waiting = match task.parked {
+            // "no message is pending": a task with something receivable is not blocked,
+            // whatever it parked as -- step 5 has already appended this round's.
+            Parked::Blocked => !task.has_message,
+            // [8.3] step 10: a blocked task becomes runnable if "a child it waits for has
+            // ended". It ends this round, at step 3, several steps before this one.
+            Parked::AwaitingEnd(child) => seen.get(child).is_none_or(|c| !c.ended),
+            // Yielded, Repaying, Outside: all runnable or waiting for the outside world.
+            _ => false,
+        };
+        if !waiting {
+            return;
+        }
+        if lowest.is_none_or(|low| task.number < low) {
+            lowest = Some(task.number);
+        }
+    }
+    let Some(number) = lowest else {
+        // No live task at all: the program is ending, not deadlocked.
+        return;
+    };
+    crate::owe_exception(number, alm_core::Predefined::Deadlock as i64);
 }
 
 /// [8.4]'s refresh: add `N` to every live task's balance and cap it at `N`.
@@ -400,9 +513,6 @@ pub(crate) enum Argument {
 struct Starting {
     slot: usize,
     number: i64,
-    /// Kept so that a thread the system refuses can be failed to its parent without
-    /// reading another task's state from a thread that does not own it.
-    parent: i64,
     body: Body,
     /// The bound parameters, in declaration order, ready for the thunk (abi §12.4). Built
     /// at step 4, because the inbox word and the adopted roots are both the child's.
@@ -419,11 +529,26 @@ struct Birth {
     /// The slot to empty. A task that failed before it ran has state but no thread.
     slot: usize,
     number: i64,
-    parent: i64,
     exception: i64,
 }
 
 static FAILURES: Mutex<Vec<Birth>> = Mutex::new(Vec::new());
+
+/// Slots `disown` named before step 4 had filled them [8.10].
+///
+/// A `disown` in the round of the `spawn` names a slot the registry does not hold yet: the
+/// vector grows only at step 4 (ADR-017 rule 3), so there is no `Status` to write the flag
+/// into. Writing it into `None` is what the first version did, and the disown was simply
+/// lost -- the child's failure then arrived at the parent, which had said it would not look.
+static DISOWNED_EARLY: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Record a disown of a slot that does not exist yet, for step 4 to apply.
+fn disown_when_filled(slot: usize) {
+    DISOWNED_EARLY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(slot);
+}
 
 /// A task created in this round and not yet numbered [8.1].
 struct Pending {
@@ -557,6 +682,15 @@ fn number_new_tasks(gate: &mut Gate) {
         let number = gate.highest_number;
         let generation = table[p.slot].fill(crate::TaskState::new(number));
         table[p.slot].status_mut().parent = p.creator_slot;
+        table[p.slot].status_mut().number = number;
+        // A `disown` from the round of the `spawn`, which had no slot to write into.
+        if DISOWNED_EARLY
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&p.slot)
+        {
+            table[p.slot].status_mut().disowned = true;
+        }
         // [8.1]: "A task's number is therefore always greater than its parent's", which
         // [8.10] then relies on -- "A task waits only for tasks with greater numbers, so
         // the waits cannot form a cycle." It holds because numbers are handed out in
@@ -586,12 +720,7 @@ fn number_new_tasks(gate: &mut Gate) {
         let over_tasks = live + 1 > tasks_allowed;
         let over_memory = memory_allowed > 0 && total >= memory_allowed;
         if over_tasks || over_memory {
-            fail_at_birth(
-                p.slot,
-                number,
-                p.creator,
-                alm_core::Predefined::OutOfMemory as i64,
-            );
+            fail_at_birth(p.slot, number, alm_core::Predefined::OutOfMemory as i64);
             continue;
         }
         live += 1;
@@ -647,19 +776,13 @@ fn number_new_tasks(gate: &mut Gate) {
             // The task is numbered and exists; it simply cannot be given what it was
             // spawned with. [8.1] fails such a task "at once with `OutOfMemory`", which is
             // the same treatment as one over a program-wide limit.
-            fail_at_birth(
-                p.slot,
-                number,
-                p.creator,
-                alm_core::Predefined::OutOfMemory as i64,
-            );
+            fail_at_birth(p.slot, number, alm_core::Predefined::OutOfMemory as i64);
             live -= 1;
             continue;
         }
         gate.starting.push(Starting {
             slot: p.slot,
             number,
-            parent: p.creator,
             body: p.body,
             words,
         });
@@ -675,14 +798,13 @@ fn number_new_tasks(gate: &mut Gate) {
 /// Its slot is emptied, so nothing counts it as live and no thread is started for it, and
 /// the failure is left for its creator, which [8.1] routes "at `sync`, `await` or
 /// `awaitChange` like any other failure of a child (8.6)".
-fn fail_at_birth(slot: usize, number: i64, parent: i64, exception: i64) {
+fn fail_at_birth(slot: usize, number: i64, exception: i64) {
     FAILURES
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push(Birth {
             slot,
             number,
-            parent,
             exception,
         });
 }
@@ -693,29 +815,87 @@ fn fail_at_birth(slot: usize, number: i64, parent: i64, exception: i64) {
 /// whose thread the system refused. The failures of tasks that *ran* need the ending
 /// slice, which is what decides when a task has ended at all.
 fn deliver_failures() {
-    let failures = std::mem::take(&mut *FAILURES.lock().unwrap_or_else(|e| e.into_inner()));
-    if failures.is_empty() {
+    // A task the limits refused at step 4 [8.1]. It has state but never had a thread, so
+    // there is no report record for it and nothing it can still own -- which is why this is
+    // the one failure with no report of its own.
+    let births = std::mem::take(&mut *FAILURES.lock().unwrap_or_else(|e| e.into_inner()));
+    for birth in births {
+        let table = crate::slots_at_boundary();
+        let Some(entry) = table.get_mut(birth.slot) else {
+            continue;
+        };
+        entry.empty();
+        entry.end();
+        let status = entry.status_mut();
+        status.failed = true;
+        status.exception = birth.exception;
+        status.number = birth.number;
+        // Deliberately *not* marked handled: the pending-failure rules below are the same
+        // for it as for any other failure, and short-circuiting them here is what made
+        // `--tasks 1` exit 1 with nothing printed -- the parent was never told, so it never
+        // caught the `OutOfMemory` [8.1] promises it. All this loop does is end the task and
+        // record what it failed with; there is no report only because a task that never ran
+        // captured none.
+    }
+
+    // "When a failed task has ended, its failure is handled at step 8 of the boundary"
+    // [8.6]. In task-number order, because the rule between two of them is "the
+    // lowest-numbered one takes that place", and that cannot be decided one at a time.
+    let mut failed: Vec<(i64, usize)> = crate::slots_at_boundary()
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| entry.has_ended() && entry.status().failed && !entry.status().handled)
+        .map(|(slot, entry)| (entry.status().number, slot))
+        .collect();
+    failed.sort_unstable();
+    for (number, slot) in failed {
+        handle_failure(slot, number);
+    }
+}
+
+/// One failed task, at step 8 [8.6].
+///
+/// The report first and unconditionally -- "This happens for every failure, whatever happens
+/// to it next" -- and then the question of whether anybody will ever be told.
+fn handle_failure(slot: usize, number: i64) {
+    let table = crate::slots_at_boundary();
+    let (parent_slot, exception, disowned) = {
+        let status = table[slot].status();
+        (status.parent, status.exception, status.disowned)
+    };
+    let parent_number = table.get(parent_slot).map_or(0, |e| e.status().number);
+    if let Some(state) = table[slot].state_mut()
+        && let Some(record) = crate::report::held_by(state)
+    {
+        crate::report::write_failure(record, parent_number);
+    }
+    table[slot].status_mut().handled = true;
+
+    // "A disowned child's failure is exempt" [8.6]: nobody is going to be told, and nobody
+    // was meant to be, so it is settled where it stands.
+    if disowned {
+        table[slot].status_mut().settled = true;
         return;
     }
-    let table = crate::slots_at_boundary();
-    for birth in failures {
-        if birth.slot < table.len() {
-            table[birth.slot].empty();
-        }
-        let mut delivered = false;
-        for state in table.iter_mut().filter_map(crate::Slot::state_mut) {
-            if state.number_at_boundary() == birth.parent {
-                state.fail_child(birth.number, birth.exception);
-                delivered = true;
-                break;
-            }
-        }
-        if !delivered {
-            // Its parent is gone, so nothing can observe the failure. [8.6]: "A failure
-            // that is never delivered makes the program's exit status 1."
-            crate::note_undelivered_failure();
-        }
+    // "If the parent is not marked, the child has not been disowned and the parent has no
+    // pending failure, the failure becomes the parent's pending failure." A marked parent is
+    // on its way out: [8.6] says of this case that the failure "is not raised, and it is
+    // therefore undelivered and sets the exit status: a failure at shutdown is never
+    // silent".
+    let parent_marked = table
+        .get(parent_slot)
+        .is_none_or(|e| e.has_ended() || e.status().marked());
+    if parent_marked {
+        return;
     }
+    let took = table
+        .get_mut(parent_slot)
+        .and_then(crate::Slot::state_mut)
+        .is_some_and(|state| state.fail_child(slot, number, exception));
+    // A failure that did not take the pending place is one nobody will raise. It stays
+    // unsettled, which is exactly [8.6]'s "Any other failure is not raised" followed by its
+    // effect on the exit status.
+    let _ = took;
 }
 
 /// Start the threads of the tasks step 4 numbered.
@@ -730,7 +910,6 @@ fn start_threads(starting: Vec<Starting>) {
         let Starting {
             slot,
             number,
-            parent,
             body,
             words,
         } = task;
@@ -740,12 +919,7 @@ fn start_threads(starting: Vec<Starting>) {
         {
             continue;
         }
-        fail_at_birth(
-            slot,
-            number,
-            parent,
-            alm_core::Predefined::OutOfMemory as i64,
-        );
+        fail_at_birth(slot, number, alm_core::Predefined::OutOfMemory as i64);
         let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
         gate.expected = gate.expected.saturating_sub(1);
         let satisfied = gate.expected > 0 && gate.arrived >= gate.expected;
@@ -908,6 +1082,9 @@ fn deliver_to_self() -> i32 {
         return abi::status::RAISED;
     }
     if let Some(failure) = crate::state().take_failure() {
+        // Raised in the parent, which is delivery [8.6]: the child's failure will not set
+        // the exit status, whatever the parent now does with it.
+        crate::settle_failure(failure.slot);
         crate::raise_indexed(failure.exception);
         return abi::status::RAISED;
     }
@@ -1079,7 +1256,7 @@ pub unsafe extern "C" fn await_message(
         if unsafe { out.read() } != 0 {
             return abi::status::OK;
         }
-        crate::park();
+        crate::park_as(Parked::Blocked);
         let status = deliver_to_self();
         if status != abi::status::OK {
             return status;
@@ -1346,12 +1523,17 @@ fn observe_failure(slot: usize) {
     let parent = crate::registry()
         .get(slot)
         .map_or(0, |entry| entry.status().parent);
+    // "When `failed(h)` or `awaitEnd(h)` observes a failure that is pending, it ceases to be
+    // pending" [8.6]. Only when it is *this* child's: a parent with two failed children has
+    // one pending place, and asking about the one that did not get it must not throw away
+    // the one that did.
     if let Some(entry) = crate::registry().get_mut(parent)
         && let Some(state) = entry.state_mut()
+        && state.pending_failure_is(slot)
     {
         let _ = state.take_failure();
     }
-    crate::clear_undelivered_failure();
+    crate::settle_failure(slot);
 }
 
 #[unsafe(export_name = "alm.std.ended")]
@@ -1393,8 +1575,10 @@ pub unsafe extern "C" fn disown(_out: *mut i64, handle: *const i64) -> i32 {
         crate::raise(alm_core::Predefined::DeadTask);
         return abi::status::RAISED;
     };
-    if let Some(entry) = crate::registry().get_mut(slot) {
-        entry.status_mut().disowned = true;
+    match crate::registry().get_mut(slot) {
+        Some(entry) => entry.status_mut().disowned = true,
+        // A slot step 4 has not filled yet: the flag has nowhere to go until it has.
+        None => disown_when_filled(slot),
     }
     // "is never pending": a failure that already arrived stops being pending now.
     observe_failure(slot);
@@ -1444,7 +1628,7 @@ pub unsafe extern "C" fn await_end(_out: *mut i64, handle: *const i64) -> i32 {
         if entry.is_some_and(crate::Slot::has_ended) {
             break;
         }
-        crate::park();
+        crate::park_as(Parked::AwaitingEnd(slot));
         let status = deliver_to_self();
         if status != abi::status::OK {
             return status;

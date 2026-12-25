@@ -1,0 +1,22 @@
+# name: a failed child's failure is raised in its parent at `sync`
+# source: documentation/language_reference.md:8.6
+mode = run
+main = Deliver.alm
+# [8.6]: "A pending failure is raised from the parent's next `sync`, `await` or
+# `awaitChange`, and the parent then has none." Two `sync`s because the first ends the round
+# the worker runs in -- the failure is handled at step 8 of the boundary that records the
+# worker as ended, so the earliest the parent can be told is the `sync` after that.
+#
+# Exit 0 is half the claim: the failure was delivered, so it is not undelivered, so it does
+# not set the exit status. The report still goes to standard error for every failure,
+# "whatever happens to it next".
+exit = 0
+
+[stdout]
+the worker is about to fail
+Bad reached the parent
+
+[stderr]
+failed Deliver::Bad in Deliver::worker (task 2)
+  evaluating: raise Bad
+  parent: task 1

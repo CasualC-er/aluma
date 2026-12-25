@@ -1,0 +1,25 @@
+# Every live task blocked in `await` is a `Deadlock` [8.6].
+
+type Job is record
+  value: int;
+end;
+
+proc worker(queue: inbox of Job)
+  var job: ref Job;
+begin
+  await(queue, job);
+end;
+
+proc start(queue: inbox of Job): int
+  var w: task of Job;
+  var job: ref Job;
+begin
+  w := spawn(worker);
+  try
+    await(queue, job);
+    writeLine("wrong: a message arrived");
+  catch Deadlock do
+    writeLine("Deadlock in the initial task");
+  end;
+  return 0;
+end;

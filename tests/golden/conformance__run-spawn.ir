@@ -34,8 +34,10 @@ constants
   7 int 10
   8 int 13
   9 text "before"
-  10 text "parent done"
-  11 int 255
+  10 text "wrong: nothing was raised"
+  11 text "the parent was told"
+  12 text "parent done"
+  13 int 255
 module std (elided: see conformance__std.ir)
 module Boom
   proc Boom::worker params=0 result=- places=0 defers=0
@@ -62,47 +64,77 @@ module Boom
     slot 1 : 7
     slot 2 : 6
     slot 3 : 1 owns
-    slot 4 : 2
-    slot 5 : 2
-    slot 6 : 2
-    slot 7 : 3
+    slot 4 : 6
+    slot 5 : 1 owns
+    slot 6 : 6
+    slot 7 : 1 owns
     slot 8 : 2
-    slot 9 : 3
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 2
+    slot 13 : 3
+    region 0
+      catch ::Overflow -> L2
     site 0 "spawn(worker)"
     site 1 "sync()"
-    site 2 "writeLine(\"parent done\")"
-    site 3 "\"parent done\""
-    site 4 "0"
+    site 2 "writeLine(\"wrong: nothing was raised\")"
+    site 3 "\"wrong: nothing was raised\""
+    site 4 "writeLine(\"the parent was told\")"
+    site 5 "\"the parent was told\""
+    site 6 "writeLine(\"parent done\")"
+    site 7 "\"parent done\""
+    site 8 "0"
     L0:
       charge 1 entry
       charge 1 stmt
       charge 1 spawn
       s1 = spawn Boom::worker () @0
       copy s0 s1
+      tryenter 0
       charge 1 stmt
       call std::sync() @1
       charge 1 stmt
       call std::sync() @1
       charge 1 stmt
       s2 = call std::stdout() @2
-      charge 2 copy
+      charge 3 copy
       newtext s3 k10 @3
       call std::writeLine(s2, s3) @2
       chargedyn release s3
       release s3 @2
-      charge 1 stmt
-      load s5 k0
-      copy s4 s5
-      load s6 k0
-      le s7 s6 s4
-      brif s7 L1 L2
-    L1:
-      load s8 k11
-      le s9 s4 s8
-      brif s9 L3 L2
+      tryleave 0
+      br L1
     L2:
-      raise ::Overflow @4
+      charge 1 stmt
+      s4 = call std::stdout() @4
+      charge 3 copy
+      newtext s5 k11 @5
+      call std::writeLine(s4, s5) @4
+      chargedyn release s5
+      release s5 @4
+      br L1
+    L1:
+      charge 1 stmt
+      s6 = call std::stdout() @6
+      charge 2 copy
+      newtext s7 k12 @7
+      call std::writeLine(s6, s7) @6
+      chargedyn release s7
+      release s7 @6
+      charge 1 stmt
+      load s9 k0
+      copy s8 s9
+      load s10 k0
+      le s11 s10 s8
+      brif s11 L3 L4
     L3:
-      ret s4
+      load s12 k13
+      le s13 s8 s12
+      brif s13 L5 L4
     L4:
+      raise ::Overflow @8
+    L5:
+      ret s8
+    L6:
       ret

@@ -1,0 +1,38 @@
+# Two children fail at one boundary: only the lowest-numbered one is raised [8.6].
+
+exception First;
+exception Second;
+
+proc early()
+begin
+  raise First;
+end;
+
+proc late()
+begin
+  raise Second;
+end;
+
+proc start(): int
+  var a: task;
+  var b: task;
+begin
+  a := spawn(early);
+  b := spawn(late);
+  try
+    sync();
+    sync();
+    writeLine("wrong: nothing was raised");
+  catch First do
+    writeLine("the lower-numbered child was raised");
+  catch Second do
+    writeLine("wrong: the higher-numbered child was raised");
+  end;
+  if failed(a) then
+    writeLine("a failed");
+  end;
+  if failed(b) then
+    writeLine("b failed");
+  end;
+  return 0;
+end;

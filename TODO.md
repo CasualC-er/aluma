@@ -354,13 +354,22 @@ is what makes "alongside" checkable.
       not exist to be closed yet. Not done: [8.7]'s record of the budget's expiry as a timer
       event, which is Phase 7's, and no case yet puts a *closing* task into budget debt, which
       is the one state the counter must not count.
-- [ ] Failure handling: report at the boundary, single pending-failure slot,
-      lowest-numbered child wins, delivery at `sync`/`await`/`awaitChange`,
-      `failed`/`awaitEnd` as delivery, `disown`, undelivered → exit status 1 [8.6] —
-      **partly done.** The slot, the lowest-number rule, delivery at `sync` and the exit
-      status are in, for the failures of tasks that never ran. The failure of a task that
-      *ran* needs the ending slice, which is what decides when a task has ended.
-- [ ] `Deadlock` with its exact preconditions [8.6]
+- [x] Failure handling: report at the boundary, single pending-failure slot,
+      lowest-numbered child wins, delivery at `sync`/`await`, `failed`/`awaitEnd` as
+      delivery, `disown`, undelivered → exit status 1 [8.6]. The report moved out of the
+      failing task's own thread and into step 8, where [8.6] puts it, in the `failed` form
+      with the `parent: task N` line -- it has to be there, because the report names the
+      parent and because whether the task has even ended depends on children of its own.
+      `awaitChange` waits on views. Undelivered is now per failure: a program-wide flag
+      recorded only the last answer, so observing one child's failure cleared another's and
+      a program with two, one seen and one not, exited 0.
+- [x] `Deadlock` with its exact preconditions [8.6], at the end of a round, after every step
+      that could still make a task runnable. Owed rather than raised: the tasks are parked,
+      and the one to receive it is inside a blocking call that asks `deliver_to_self` the
+      moment it wakes. `Parked::Blocked` is what tells `await` apart from a `sync` -- [8.6] is
+      explicit that "a task that has merely yielded or used up its budget is runnable, so it
+      prevents this". The outside-event precondition is only as real as `Parked::Outside`,
+      which reads do not use yet.
 - [ ] Standard input with several readers: the lowest-numbered blocked task receives an arriving line and the others stay blocked; a blocked reader is waiting for an outside event, so it prevents `Deadlock` [9.2, 8.6]
 - [x] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11]. It is
       marked finished *before* the wait, and that is what makes the wait terminate rather
