@@ -253,6 +253,11 @@ impl TaskState {
         self.owed.take()
     }
 
+    /// The closing wave reached this task [8.11] (abi §2, bit 0).
+    pub(crate) fn set_closing(&mut self) {
+        self.block.flags |= abi::task::FLAG_CLOSING as i64;
+    }
+
     /// A fresh task, numbered `number`, with nothing allocated and no files open.
     ///
     /// The per-task limits of [8.9] are set *here* and not when a thread picks the task up.
@@ -470,6 +475,14 @@ pub(crate) struct Status {
     /// it has not yet ended" [8.11]. Kept after it ends as well, because the closure asks
     /// about a task that has ended -- what it stops being is *marked*, not finished.
     pub(crate) finished: bool,
+    /// The body *and its deferred calls* have run: the task is ready for step 3 to end it.
+    ///
+    /// Not the same as `finished`, and the difference is the whole of [8.11] step 6: "A task
+    /// ends when its deferred calls have run." A task is finished the moment its body
+    /// returns, which is when the closure starts cancelling its descendants; it is ready to
+    /// end only once the clean-up that waited for those descendants has itself run. Ending
+    /// on `finished` alone has `awaitEnd(h)` answer before the parent's clean-up.
+    pub(crate) returned: bool,
     /// "A marked task becomes **closing** at the first boundary at which all its children
     /// have ended and, if it is cancelled, all its holders have ended" [8.11].
     pub(crate) closing: bool,
@@ -624,6 +637,54 @@ pub(crate) fn task_has_ended(slot: usize) -> bool {
     registry().get(slot).is_none_or(|entry| entry.ended)
 }
 
+/// Has every child of the task in this slot ended? [8.11]
+pub(crate) fn children_have_ended(slot: usize) -> bool {
+    let table = registry();
+    let ended: Vec<bool> = table.iter().map(Slot::has_ended).collect();
+    (0..table.len())
+        .filter(|&other| other != slot && table[other].status().parent == slot)
+        .all(|other| ended[other])
+}
+
+/// Is this task closing, and not inside a deferred call? [8.11]
+///
+/// The two flags together are the whole rule. Bit 0 says the closing wave reached this
+/// task; bit 2 says generated code is running a deferred call, where "an interruption point
+/// ... never raises `Closed`, so clean-up can block". Without the second, a closing task
+/// whose clean-up blocks would raise `Closed` inside its own clean-up, for ever.
+pub(crate) fn closing_here() -> bool {
+    let flags = task().flags as u64;
+    flags & abi::task::FLAG_CLOSING != 0 && flags & abi::task::FLAG_TEARDOWN == 0
+}
+
+/// Is this task marked -- cancelled or finished [8.11]?
+///
+/// For the new-work rule, which fires earlier than `Closed` at an interruption point: a
+/// task is marked as soon as the closure reaches it, and becomes closing only once what it
+/// waits for has ended.
+pub(crate) fn marked_here() -> bool {
+    let slot = own_slot();
+    registry()
+        .get(slot)
+        .is_some_and(|entry| entry.status().marked())
+}
+
+/// Throw away this task's queued messages, for a `Closed` that wins over them [8.11].
+///
+/// "At `await` ... it is raised even if a message is receivable ... and the queued messages
+/// are discarded." Released rather than dropped: each is a graph of this task's own objects,
+/// and [7.6] frees a graph through its descriptor. The steps are not charged -- the task is
+/// closing and this is the runtime tidying up after it, not the program releasing anything.
+pub(crate) fn discard_own_queue(ty: *const TypeDesc) {
+    let roots: Vec<*mut u8> = state().queue.drain(..).collect();
+    for root in roots {
+        let mut place = root;
+        // Sound: each root is a live object of this task's, written by step 5's adoption,
+        // and `ty` is the descriptor of the queue's own message type.
+        let _ = unsafe { alm_release(&raw mut place, ty) };
+    }
+}
+
 /// Is the task in this slot marked [8.11], or has it ended?
 ///
 /// What `spawn` asks of a `mailbox` argument [8.10]: "`spawn` raises `DeadTask` if a
@@ -635,9 +696,17 @@ pub(crate) fn task_has_ended(slot: usize) -> bool {
 /// construction: both fields are written only at a boundary, and the vector grows only at
 /// step 4.
 pub(crate) fn task_is_marked(slot: usize) -> bool {
-    registry()
-        .get(slot)
-        .is_none_or(|entry| entry.has_ended() || entry.status().marked())
+    match registry().get(slot) {
+        // Past the end of the vector: a slot a `spawn` reserved in this very round, which
+        // step 4 has not pushed yet (ADR-017 rule 3). Such a task has not run a single
+        // statement, so it has neither finished nor been cancelled, and it is not marked.
+        // `slot_of_handle` has already refused a slot beyond the reservation counter, so
+        // this is a reservation and not a word out of thin air. Reading it the other way
+        // makes `spawn(client, link(s), ...)` raise `DeadTask` for a `store` spawned in the
+        // same round, which is [8.10]'s rule turned against the program it is there to help.
+        None => false,
+        Some(entry) => entry.has_ended() || entry.status().marked(),
+    }
 }
 
 /// The task in a registry slot, for the boundary phase, if it is there to receive.
@@ -662,6 +731,17 @@ pub(crate) fn live_task_at_boundary(slot: usize) -> Option<&'static mut TaskStat
 /// task's own thread into its own state, which is ADR-017 rule 1; the boundary is what
 /// turns it into the slot's `ended`, because the slot belongs to the registry and not to
 /// any one task.
+/// The thread is done with the task: its body has returned and its deferred calls have run.
+///
+/// Step 3 may end it from here on, which is what [8.11] step 6 makes ending mean. Separate
+/// from `mark_finished` because the body's own deferred calls run *between* the two.
+pub(crate) fn mark_returned() {
+    let slot = own_slot();
+    if let Some(entry) = registry().get_mut(slot) {
+        entry.status_mut().returned = true;
+    }
+}
+
 pub(crate) fn mark_finished() {
     state().finished = true;
     // "A task is **finished** when its body has returned or an exception has left it"
@@ -679,11 +759,29 @@ pub(crate) fn mark_finished() {
 /// Only the recording so far. Discarding their queues and ending their views, and the
 /// whole of [8.11]'s order -- children first, deferred calls last -- is the ending slice's.
 pub(crate) fn record_ended_tasks() {
-    for slot in slots_at_boundary() {
-        let finished = slot.state_mut().is_some_and(|state| state.finished);
-        if finished {
-            slot.end();
+    let table = slots_at_boundary();
+    let ended: Vec<bool> = table.iter().map(Slot::has_ended).collect();
+    let finished: Vec<bool> = table.iter().map(|slot| slot.status().returned).collect();
+    let mut now: Vec<usize> = Vec::new();
+    for slot in 0..table.len() {
+        if ended[slot] || !finished[slot] {
+            continue;
         }
+        // "A task ends in a fixed order: everything it started ends first" [8.11], and "A
+        // task ends when its deferred calls have run". Being *finished* is not being ended:
+        // a task whose body has returned waits here for its children, which is what makes
+        // `awaitEnd(h)` on a parent mean what [8.10] says it means. Ending it as soon as its
+        // body returned would have a parent answer `ended` while its own children still ran.
+        let children_gone = (0..table.len())
+            .filter(|&other| other != slot && table[other].status().parent == slot)
+            .all(|other| ended[other]);
+        if children_gone {
+            now.push(slot);
+        }
+    }
+    let table = slots_at_boundary();
+    for slot in now {
+        table[slot].end();
     }
 }
 
@@ -774,6 +872,13 @@ pub(crate) fn bind_thread_to(slot: usize) {
 /// may touch them. Ending proper -- waiting for what it started, running its outermost
 /// deferred calls -- is [8.11] and the ending slice's.
 pub(crate) fn finish_task(status: i32) {
+    // [8.11] step 6: "A task ended by `Closed` leaving its body counts as a normal end, and
+    // is not a failure." So it is not written to the report, it is not delivered to the
+    // parent, and it does not set the exit status -- the whole point of cancel is that a
+    // task stopped on purpose is not a task that went wrong.
+    if status != abi::status::OK && i64::from(task().inflight) == closed_exception() {
+        return;
+    }
     if status != abi::status::OK {
         // Written where it happened, which is what [8.6] asks for a failure nobody has
         // asked to observe yet. Delivery to the parent is the failure slice's.
@@ -792,6 +897,11 @@ pub(crate) fn finish_task(status: i32) {
             status.exception = exception;
         }
     }
+}
+
+/// The `Closed` exception's number, for the ending rules [8.11].
+pub(crate) fn closed_exception() -> i64 {
+    alm_core::Predefined::Closed as i64
 }
 
 /// This thread's own registry slot.
@@ -1475,8 +1585,15 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     let status = alm_start(&mut code);
     // [8.11]: "A task ends in a fixed order: everything it started ends first." The
     // initial task is a task, so it waits here for the tasks it spawned -- and leaves the
-    // round's party on the way in, or the boundary would wait for a task whose body has
-    // already returned. Cancelling them instead of waiting is the ending slice's.
+    // round's party on the way in, or the boundary would wait for a task whose task body
+    // has already returned.
+    //
+    // Marked finished first, and that is what makes the wait terminate rather than hang:
+    // "if X is finished then every descendant of X is cancelled" [8.11], so the closure at
+    // the next boundary cancels everything this program started, those tasks become closing
+    // a wave later, and each raises `Closed` at its next interruption point. A worker
+    // looping on `await` has no other way to stop.
+    mark_finished();
     sched::wait_until_no_tasks();
     // A failure still sitting in this task's slot is one nothing ever observed. [8.6]
     // delivers a child's failure "at `sync`, `await` or `awaitChange`", and a program that

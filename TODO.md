@@ -266,10 +266,10 @@ is what makes "alongside" checkable.
       that parks once per round, and parks *before* it looks, because a message sent this
       round becomes receivable at step 5 of the boundary the park crosses. A child's failure
       and an owed exception also end the wait, which is [8.6]'s second delivery point. Not
-      done: `Closed` at this interruption point [8.11] and `Deadlock` [8.6], so an `await`
-      that nothing can satisfy waits through empty rounds. The two doc examples that loop on
-      `await` for ever are marked `pending` in their manifests for exactly that, and the
-      harness fails if one of them starts passing.
+      done: `Deadlock` [8.6], so an `await` that nothing can satisfy *and nothing will
+      close* waits through empty rounds. `Closed` at this interruption point is done, and
+      with it the two doc examples that loop on `await` for ever: both now run to the end and
+      exit 0, and their `pending` markers are gone.
 - [x] `self(queue)` [8.2] and `link(h)` [8.10] — both answer the handle word the argument
       already holds, since an `inbox`, a `mailbox` and a `task` are one word and differ only
       in what a program may do with them. [8.4] prices `link` at a step and gives `self` no
@@ -321,14 +321,37 @@ is what makes "alongside" checkable.
       after, so a parent that becomes closing in this wave cannot count as not-ended for one
       task and as closing for the next -- which would be a difference in the round a
       deferred call runs in.
-- [ ] `Closed` itself: raised in a closing task at an interruption point, sticky, suppressed
-      inside deferred calls, winning over a ready message [8.11]. Until this exists a
-      `cancel` is observable only through `closing(h)`: the task keeps running to its own
-      end.
-- [ ] New-work rule: `spawn` and `Net::accept` raise a catchable `Closed` in a marked task; `Net::connect` allowed [8.11]
-- [ ] Sticky `Closed` at interruption points; precedence over ready messages/children/versions; never inside deferred calls [8.11]
-- [ ] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`; `Timeout` then stop; runtime closes files, listeners, publishers [8.11]
-- [ ] Ending order: children first, body deferred calls last; `Closed` leaving the body is a normal end [8.11]
+- [x] `Closed` itself [8.11]: raised at an interruption point in a closing task -- `sync`,
+      `await` and `awaitEnd` all ask before they do anything else -- sticky, because the test
+      is the task's state and not a one-shot flag, and never raised inside a deferred call.
+      That last exception is bit 2 of the task block's flags, which generated code sets
+      around the whole deferred-call sequence: without it a closing task whose clean-up
+      blocks raises `Closed` inside its own clean-up, for ever.
+- [x] Ending order [8.11]: a task's own deferred calls run after everything it started has
+      ended, and a task ends when they have run. Both halves needed something new. The wait
+      is `alm.std.endChildren`, emitted in front of the sequence, because a body's deferred
+      calls are emitted inline at its `ret` and nothing outside the body could run them
+      later. And *finished* and *returned* had to become separate marks: a task is finished
+      when its body returns, which is when the closure starts cancelling its descendants,
+      and ready to end only once the clean-up that waited for them has itself run. Ending on
+      `finished` alone had `awaitEnd(h)` answer before the parent's clean-up.
+- [x] `Closed` leaving a body is a normal end and not a failure [8.11, 8.6]: no report, no
+      delivery to the parent, no effect on the exit status. Cancel's whole point is that a
+      task stopped on purpose is not a task that went wrong.
+- [ ] New-work rule: `spawn` and `Net::accept` raise a catchable `Closed` in a marked task;
+      `Net::connect` allowed [8.11] — **partly done.** `spawn` raises it; `Net` is the
+      sockets slice's. No corpus case spawns from a task that is already marked.
+- [ ] `Closed`'s precedence over a *ready* message, child or version [8.11] — the check
+      precedes the queue and discards it, but no case yet has a receivable message waiting
+      when the task becomes closing, and `awaitChange` does not exist.
+- [ ] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`;
+      `Timeout` then stop; runtime closes files, listeners, publishers [8.11]. The counter is
+      step 2 of the boundary and has no home yet. Note what it will need: a task "stopped at
+      the boundary without running its remaining deferred calls" cannot be stopped by raising
+      -- an exception runs deferred calls, which is exactly what the backstop must not do --
+      and a thread cannot be unwound from outside through `nounwind` generated frames. The
+      implementation will have to be a `park` that never returns for that task, with the
+      runtime closing its files and recording it ended at that boundary.
 - [ ] Failure handling: report at the boundary, single pending-failure slot,
       lowest-numbered child wins, delivery at `sync`/`await`/`awaitChange`,
       `failed`/`awaitEnd` as delivery, `disown`, undelivered → exit status 1 [8.6] —
@@ -337,10 +360,12 @@ is what makes "alongside" checkable.
       *ran* needs the ending slice, which is what decides when a task has ended.
 - [ ] `Deadlock` with its exact preconditions [8.6]
 - [ ] Standard input with several readers: the lowest-numbered blocked task receives an arriving line and the others stay blocked; a blocked reader is waiting for an outside event, so it prevents `Deadlock` [9.2, 8.6]
-- [ ] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11] —
-      **partly done.** The initial task leaves the round's party and waits for what it
-      started, which is [8.11]'s "everything it started ends first". Closing what has not
-      finished is cancel's, and so is the grace backstop.
+- [x] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11]. It is
+      marked finished *before* the wait, and that is what makes the wait terminate rather
+      than hang: "if X is finished then every descendant of X is cancelled", so the closure
+      cancels everything the program started and each task raises `Closed` at its next
+      interruption point. A worker looping on `await` has no other way to stop. The grace
+      backstop, for a task that ignores the closing state, is still open above.
 - [ ] Signals as boundary events: cancel of the initial task, status 130/143, second signal immediate [8.11, 9.6]
 - [ ] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
 - [ ] Version immutability; `ReadOnly` on writes through a version reference [8.12]

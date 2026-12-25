@@ -2827,6 +2827,21 @@ impl Function<'_, '_, '_> {
             return Ok(());
         };
         self.e.m.line(format!("store i32 {status}, ptr {slot}"));
+        // "An interruption point inside a deferred call never raises `Closed`, so clean-up
+        // can block" [8.11]. Whether a call is a deferred one is a property of the path
+        // through this procedure, which only the compiler knows -- so the flag is set here
+        // and read by the runtime at every interruption point (abi §2).
+        // The body's own deferred calls "run last, after everything the task started has
+        // ended" [8.11]. The runtime decides whether this frame is a task body's -- it is
+        // the one at depth 1 -- and waits there; everywhere else this returns at once.
+        // Before the flag, because what it waits for is not clean-up of this task's.
+        if let Ok(callee) = self.e.library("endChildren") {
+            let status = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{status} = call i32 @\"{callee}\"(ptr null)"));
+        }
+        self.set_teardown_flag(true);
         for index in (0..self.defers.len()).rev() {
             let d = &self.defers[index];
             let (recorded, args, argc) = (d.recorded, d.args, d.argc);
@@ -2886,7 +2901,40 @@ impl Function<'_, '_, '_> {
             self.e.m.line(format!("br label %d{}", after.0));
             self.e.m.flush_left(format!("d{}:", after.0));
         }
+        self.set_teardown_flag(false);
         Ok(())
+    }
+
+    /// Set or clear `flags` bit 2, which suppresses `Closed` [8.11] (abi §2).
+    ///
+    /// Emitted around the whole deferred-call sequence rather than around each call: a
+    /// deferred call that itself defers is still inside this one, and the bit says "a
+    /// deferred call is running" and not "how many".
+    fn set_teardown_flag(&mut self, on: bool) {
+        if self.defers.is_empty() {
+            return;
+        }
+        let at = self.e.m.reg();
+        self.e.m.line(format!(
+            "{at} = getelementptr inbounds i8, ptr {}, i64 {}",
+            self.task,
+            abi::task::FLAGS
+        ));
+        let old = self.e.m.reg();
+        self.e.m.line(format!("{old} = load i64, ptr {at}"));
+        let new = self.e.m.reg();
+        if on {
+            self.e.m.line(format!(
+                "{new} = or i64 {old}, {}",
+                abi::task::FLAG_TEARDOWN
+            ));
+        } else {
+            self.e.m.line(format!(
+                "{new} = and i64 {old}, {}",
+                !abi::task::FLAG_TEARDOWN
+            ));
+        }
+        self.e.m.line(format!("store i64 {new}, ptr {at}"));
     }
 
     /// Leave the frame with a status: pop it, then return (abi §5, §6).

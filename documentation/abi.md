@@ -39,7 +39,7 @@ reaches it through a thread-local, loaded once per procedure and kept in a regis
 | 24 | `limit` | `i64` | the memory limit in units, from `--memory` |
 | 32 | `depth` | `i64` | frames entered, against `--depth` [8.9] |
 | 40 | `number` | `i64` | the task number [8.6], 0 for an initializer |
-| 48 | `flags` | `i64` | bit 0 closing [8.11], bit 1 strict steps [8.4] |
+| 48 | `flags` | `i64` | bit 0 closing [8.11], bit 1 strict steps [8.4], bit 2 teardown [8.11] |
 | 56 | `inflight` | `i32` | the exception now in flight, §6.1; four bytes of padding follow |
 
 `steps` is first because it is touched most: once per charge site, which is more often
@@ -296,6 +296,21 @@ the amendment exists to preserve.
 | `alm_dec_rescale` | `(ptr out, ptr a, i64 scale, i64 mode, i64 rounded) -> i32` | `rescale` [7.4] |
 | `alm_dec_fits` | `(ptr a, i64 precision, i64 scale) -> i32` | the range check at an assignment |
 | `alm_dec_scale` | `(ptr a) -> i64` | the scale of a stored decimal |
+
+**Bit 2, teardown**, is written by generated code and read by the runtime, which is the
+opposite direction from the other two. It is set around the whole deferred-call sequence of
+any procedure that has one, and cleared after it. The runtime raises `Closed` at an
+interruption point only when bit 0 is set and bit 2 is clear, because [8.11] says "an
+interruption point inside a deferred call never raises `Closed`, so clean-up can block" --
+and a closing task whose clean-up blocks would otherwise raise `Closed` inside its own
+clean-up, for ever.
+
+**`alm.std.endChildren()`** `(ptr) -> i32` is emitted immediately before that sequence, and
+nothing but the backend emits it. [8.11] step 4 runs "the deferred calls of the task body
+last, after everything the task started has ended", and a body's deferred calls are emitted
+inline at its `ret`, so nothing outside the body can run them later: the wait has to be
+inside the teardown, before they start. The runtime returns at once unless the frame is the
+task's outermost, which it judges by `depth == 1`. It raises nothing.
 
 **`alm_charge_quiet` is for a frame's teardown**: the frame-unwind row, the deferred
 calls and the owner releases of either exit. [8.4]'s "an operation cannot be interrupted"

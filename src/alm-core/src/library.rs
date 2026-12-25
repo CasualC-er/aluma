@@ -76,6 +76,9 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("cancel", 1, false),
     p("disown", 1, false),
     p("awaitEnd", 1, false),
+    // Not written in any program: the backend emits it in front of a procedure's deferred
+    // calls, so that a task body's own run after everything it started has ended [8.11].
+    p("endChildren", 0, false),
     p("ended", 1, true),
     p("closing", 1, true),
     p("failed", 1, true),

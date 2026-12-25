@@ -1,0 +1,29 @@
+# An interruption point inside a deferred call never raises `Closed` [8.11].
+
+type Job is record
+  value: int;
+end;
+
+proc cleanup()
+begin
+  sync();
+  writeLine("clean-up got past its sync");
+end;
+
+proc worker(queue: inbox of Job)
+  var job: ref Job;
+begin
+  defer cleanup();
+  await(queue, job);
+  writeLine("not reached");
+end;
+
+proc start()
+  var w: task of Job;
+begin
+  w := spawn(worker);
+  sync();
+  cancel(w);
+  awaitEnd(w);
+  writeLine("worker ended");
+end;

@@ -437,6 +437,20 @@ pub(crate) fn reserved_slots() -> usize {
     NEXT_SLOT.load(Ordering::Relaxed)
 }
 
+/// Has this task a child that step 4 has not numbered yet?
+///
+/// `children_have_ended` reads the registry, where a task created in the current round is
+/// not yet to be found, so on its own it would answer "yes, all of them" about a task whose
+/// `spawn` has only just run. Asked together with it, this is the whole question [8.11]'s
+/// hold-back has to ask.
+pub(crate) fn has_pending_children(slot: usize) -> bool {
+    PENDING
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .any(|p| p.creator_slot == slot)
+}
+
 /// Create a task [8.1] and return the handle word for it.
 ///
 /// The task is not numbered, has no state and has no thread yet: all three are step 4's,
@@ -744,9 +758,22 @@ fn run_task(slot: usize, body: Body, words: Vec<i64>) {
     let status = unsafe { body(std::ptr::null_mut(), words.as_ptr()) };
     crate::finish_task(status);
     crate::mark_finished();
+    crate::mark_returned();
     // One last boundary before leaving, so that step 1 writes this task's buffered output
-    // in task-number order [8.3] rather than this thread writing it in finishing order.
-    crate::park();
+    // in task-number order [8.3] rather than this thread writing it in finishing order --
+    // and then as many more as it takes for step 3 to record this task as ended, which it
+    // does only once every task this one started has ended [8.11]. The thread cannot leave
+    // before that: leaving takes it out of the round's party, and a parent waiting in
+    // `awaitEnd` would then wait for an end nobody will record.
+    loop {
+        crate::park();
+        if crate::registry()
+            .get(slot)
+            .is_some_and(crate::Slot::has_ended)
+        {
+            break;
+        }
+    }
     crate::close_task_files();
     leave();
 }
@@ -835,6 +862,20 @@ pub unsafe extern "C" fn sync() -> i32 {
 /// failure and the task's own owed exception in the other order, which is a difference in
 /// *which* exception a program sees, not in when.
 fn deliver_to_self() -> i32 {
+    // "A closing task has `Closed` pending" and "It wins over everything that is ready"
+    // [8.11]. First, therefore, and ahead of the two exceptions below as well: a task that
+    // is closing is on its way out, and handing it a child's failure instead would be
+    // telling it about work it will not do anything with. [8.11] says it wins over what is
+    // *ready*; the order against a pending exception is not stated, and this is the choice.
+    //
+    // Sticky by construction: nothing clears the flag, so "a handler that catches it does
+    // not clear it, and it is raised again at the next interruption point until the body
+    // ends". The suppression inside deferred calls is the other flag's doing, which is how
+    // the body ever gets to run them.
+    if crate::closing_here() {
+        crate::raise(alm_core::Predefined::Closed);
+        return abi::status::RAISED;
+    }
     if let Some(exception) = crate::state().take_owed() {
         crate::raise_indexed(exception);
         return abi::status::RAISED;
@@ -985,6 +1026,15 @@ pub unsafe extern "C" fn await_message(
     ty: *const crate::TypeDesc,
 ) -> i32 {
     loop {
+        // "At `await`, `awaitEnd` and `awaitChange` it is raised even if a message is
+        // receivable ... and the queued messages are discarded" [8.11]. Asked before the
+        // queue is looked at, because a `receive` that answered first would hand the task a
+        // message instead of the `Closed` that wins over it.
+        if crate::closing_here() {
+            crate::discard_own_queue(ty);
+            crate::raise(alm_core::Predefined::Closed);
+            return abi::status::RAISED;
+        }
         // Sound: the caller's places, exactly as `receive` requires them.
         let status = unsafe { receive(out, inbox, m, ty) };
         if status != abi::status::OK {
@@ -1000,6 +1050,44 @@ pub unsafe extern "C" fn await_message(
             return status;
         }
     }
+}
+
+/// `alm.std.endChildren()` -- wait, in a task body's teardown, for everything it started.
+///
+/// [8.11] step 5: the deferred calls of the body procedure "run at once if the task has no
+/// child that has not ended ... Otherwise they are held back, and run when the task becomes
+/// closing, after its children have ended." Emitted by the backend immediately before the
+/// deferred-call sequence of any procedure that has one, and a no-op in all but one case:
+/// the frame has to be the task's outermost, which is what `depth == 1` says.
+///
+/// It is the only way the hold-back can be expressed at all. A body's deferred calls are
+/// emitted inline at its `ret`, so nothing outside the body can run them later -- the wait
+/// has to be *inside* the teardown, before they start.
+///
+/// It raises nothing. `Closed` at an interruption point would be raised in a task whose body
+/// has already returned, and [8.11] ends such a task normally.
+///
+/// # Safety
+/// Called from generated code with the ordinary convention and nothing to read or write.
+#[unsafe(export_name = "alm.std.endChildren")]
+pub unsafe extern "C" fn end_children(_out: *mut i64) -> i32 {
+    if crate::task().depth != 1 {
+        // Not the task's outermost frame: these are an ordinary procedure's deferred calls,
+        // which [5.1] runs when that procedure exits and nothing holds back.
+        return abi::status::OK;
+    }
+    // The body has returned, which is exactly what [8.1] calls finishing -- "A task
+    // **finishes** when its body returns or an exception leaves it" -- and the mark has to
+    // be set *here*, before the wait, not after the thread is done with the task. The
+    // closure that cancels this task's descendants reads it ("if X is finished then every
+    // descendant of X is cancelled" [8.11]), so a wait that began before the mark would be
+    // a wait for children nothing had told to stop.
+    crate::mark_finished();
+    let slot = crate::own_slot();
+    while !crate::children_have_ended(slot) || has_pending_children(slot) {
+        crate::park();
+    }
+    abi::status::OK
 }
 
 /// Cancels requested in this round, waiting for step 7 [8.11].
@@ -1138,6 +1226,11 @@ fn become_closing() {
     let table = crate::slots_at_boundary();
     for slot in wave {
         table[slot].status_mut().closing = true;
+        // The same fact in the task block, where generated code and the runtime's own
+        // interruption points can see it without a registry scan (abi §2, bit 0).
+        if let Some(state) = table[slot].state_mut() {
+            state.set_closing();
+        }
     }
 }
 
@@ -1298,6 +1391,12 @@ pub unsafe extern "C" fn await_end(_out: *mut i64, handle: *const i64) -> i32 {
         return abi::status::RAISED;
     };
     loop {
+        // "At `await`, `awaitEnd` and `awaitChange` it is raised even if ... the child has
+        // ended" [8.11].
+        if crate::closing_here() {
+            crate::raise(alm_core::Predefined::Closed);
+            return abi::status::RAISED;
+        }
         let entry = crate::registry().get(slot);
         if entry.is_some_and(crate::Slot::has_ended) {
             break;
@@ -1510,6 +1609,16 @@ pub unsafe extern "C" fn spawn(
     argc: i64,
     args: *const SpawnArg,
 ) -> i32 {
+    // "New work stops in a marked task. `spawn` raises `Closed`" [8.11]. An ordinary
+    // exception at this call and not a pending state: "it can be caught, it is not
+    // repeated, and if it leaves the body the task finishes normally" -- so it is raised
+    // here rather than through `deliver_to_self`, and a *marked* task raises it where only
+    // a *closing* one raises at an interruption point. This is what makes the termination
+    // argument work: "A marked task can start no task and receive no new holder."
+    if crate::marked_here() {
+        crate::raise(alm_core::Predefined::Closed);
+        return abi::status::RAISED;
+    }
     // Sound: the address of a thunk the artifact defines, which has this shape by
     // construction (abi §12.4).
     let shape = unsafe { std::mem::transmute::<*const (), Body>(body) };

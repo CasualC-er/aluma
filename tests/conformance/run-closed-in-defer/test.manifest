@@ -1,0 +1,15 @@
+# name: an interruption point inside a deferred call never raises `Closed`
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Cleanup.alm
+# [8.11]: "An interruption point inside a deferred call never raises `Closed`, so clean-up
+# can block." The worker is closing with `Closed` already in flight -- it is what left the
+# `await` and unwound the frame -- and the deferred call still reaches its `sync` and the
+# line after it. Suppress nothing and the `sync` raises `Closed` a second time, which [5.1]
+# would then make "the exception from the last call that failed": the task would fail where
+# the spec has it end normally.
+exit = 0
+
+[stdout]
+clean-up got past its sync
+worker ended

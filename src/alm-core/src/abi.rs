@@ -36,7 +36,8 @@ pub mod task {
     pub const DEPTH: u64 = 32;
     /// The task number [8.6]; 0 for an initializer [4.2].
     pub const NUMBER: u64 = 40;
-    /// Bit 0: the task is closing [8.11]. Bit 1: `--strict-steps` [8.4].
+    /// Bit 0: the task is closing [8.11]. Bit 1: `--strict-steps` [8.4]. Bit 2: a deferred
+    /// call is running [8.11].
     pub const FLAGS: u64 = 48;
     /// The exception now in flight ([`super::exception_id`]), meaningful only while a
     /// status of 1 is propagating.
@@ -53,6 +54,15 @@ pub mod task {
     /// `flags` bit 1 — `--strict-steps` is on, so a spent budget raises `OutOfSteps`
     /// instead of parking [8.4].
     pub const FLAG_STRICT_STEPS: u64 = 2;
+    /// `flags` bit 2 — a deferred call is running, so an interruption point inside it does
+    /// not raise `Closed` [8.11]: "An interruption point inside a deferred call never
+    /// raises `Closed`, so clean-up can block."
+    ///
+    /// Set by generated code and read by the runtime, which is the only arrangement
+    /// available: whether a call is a deferred one is a property of the *path* through the
+    /// procedure, which the compiler knows and the runtime cannot see. A counter rather
+    /// than a flag is not needed -- a deferred call that defers is still inside this one.
+    pub const FLAG_TEARDOWN: u64 = 4;
 }
 
 /// The frame header of `abi.md` §3. The slots follow it.
