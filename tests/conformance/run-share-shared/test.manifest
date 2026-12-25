@@ -1,0 +1,21 @@
+# name: two tasks read one shared graph
+# source: documentation/language_reference.md:4.2
+mode = run
+main = Twice.alm
+# [4.2]: "A shared value is read-only data that every task can read without copying it" and
+# "A shared value can be read by every task at no cost ... The shared region lives as long
+# as the program, is never collected, and is not counted in any task's live size."
+#
+# The spawned task reads four cells it never allocated and that were never copied to it --
+# the one case in this language where two tasks hold the same storage. [8.1]'s "no reference
+# points from one heap into another" still holds, because the region is in no heap.
+#
+# The chain is four cells deep so that the read goes *through* references rather than
+# reading one word: a region that had sealed only the root would raise `NilReference` at the
+# second `.tail`.
+exit = 0
+
+[stdout]
+value 1
+task sees 1
+done

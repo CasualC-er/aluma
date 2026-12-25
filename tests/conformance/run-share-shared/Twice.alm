@@ -1,0 +1,38 @@
+type Node is record tail: ref Node; value: int; end;
+
+private proc chain(n: int): ref Node
+var head: ref Node;
+var cell: ref Node;
+var i: int;
+begin
+    head := new(Node);
+    head.value := 0;
+    i := 1;
+    while i < n do
+        cell := new(Node);
+        cell.value := i;
+        cell.tail := head;
+        head := cell;
+        i := i + 1;
+    end;
+    return head;
+end;
+
+share Shape: ref Node is chain(4);
+
+proc reader(v: int)
+begin
+    # "A shared value can be read by every task at no cost" [4.2], and the region "is not
+    # counted in any task's live size" -- so a second task reads the same objects, not a
+    # copy of them.
+    writeLine(concat("task sees ", intStr(Shape.tail.tail.value)));
+end;
+
+proc start()
+var h: task;
+begin
+    writeLine(concat("value ", intStr(Shape.tail.tail.value)));
+    h := spawn(reader, 0);
+    awaitEnd(h);
+    writeLine("done");
+end;

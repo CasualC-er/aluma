@@ -2419,8 +2419,7 @@ impl Checker<'_, '_> {
             );
             return;
         }
-        if let Some(bad) =
-            crate::restrict::offender(self.types, r, crate::restrict::Use::Published)
+        if let Some(bad) = crate::restrict::offender(self.types, r, crate::restrict::Use::Published)
         {
             self.diags.error(
                 call.args[1].span,

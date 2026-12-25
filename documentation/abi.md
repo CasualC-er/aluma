@@ -291,6 +291,7 @@ the amendment exists to preserve.
 | `alm_release_inline` | `(ptr place, ptr type) -> i64` | release the references **inside** storage the caller already holds; the storage itself is not freed |
 | `alm_raise` | `(i32 exception, ptr module, ptr name) -> void` | capture the record, set in flight |
 | `alm_report` | `() -> void` | write the [7.5] report for the in-flight exception |
+| `alm_share_init` | `(ptr init, ptr global, ptr ty) -> i32` | run one `share` initializer under the pseudo-task's limits and seal its result into the shared region [4.2] |
 | `alm_tap` | `(ptr payload) -> i64` | the tap word for a reference: `(handle << 32) | generation` |
 | `alm_deref` | `(i64 tap) -> ptr` | the payload a tap names, or null having raised `StaleTap` |
 | `alm_dec_literal` | `(ptr digits, i64 scale, i64 negative) -> ptr` | a `fixed` constant from its text |

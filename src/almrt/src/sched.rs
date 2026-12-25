@@ -1082,6 +1082,12 @@ pub(crate) fn wait_until_no_tasks() {
 /// have made it.
 #[unsafe(export_name = "alm.std.sync")]
 pub unsafe extern "C" fn sync() -> i32 {
+    if crate::share::refused() {
+        // "`sync` ... raise[s] `BadContext`" in a `share` initializer [4.2]. The whole
+        // task group is refused there: an initializer runs before round 1, so there is no
+        // round for it to yield to and no task for it to talk to.
+        return abi::status::RAISED;
+    }
     crate::park();
     // [8.6] makes `sync` one of the three places a child's failure reaches its parent:
     // "the parent observes it at `sync`, `await` or `awaitChange`". Taken after the park,
@@ -1148,6 +1154,9 @@ pub unsafe extern "C" fn send(
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: both are places of the caller's, as abi §5 lays one out.
     let handle = unsafe { target.read() };
     let payload = unsafe { root.read() };
@@ -1198,6 +1207,9 @@ pub unsafe extern "C" fn receive(
     m: *mut *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // The inbox value is this task's own and says so: [8.2] makes an `inbox` usable "only
     // by the task that owns it", and the checker enforces that a program cannot name
     // another task's. Reading it here is what makes a mismatch loud rather than silent.
@@ -1269,6 +1281,9 @@ pub unsafe extern "C" fn await_message(
     m: *mut *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     loop {
         // "At `await`, `awaitEnd` and `awaitChange` it is raised even if a message is
         // receivable ... and the queued messages are discarded" [8.11]. Asked before the
@@ -1355,6 +1370,9 @@ static CANCELS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
 /// `handle` is a place of the caller's (abi §5).
 #[unsafe(export_name = "alm.std.cancel")]
 pub unsafe extern "C" fn cancel(_out: *mut i64, handle: *const i64) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: a place of the caller's.
     let word = unsafe { handle.read() };
     if word == 0 {
@@ -1605,6 +1623,9 @@ pub unsafe extern "C" fn failed(out: *mut i64, handle: *const i64) -> i32 {
 /// `handle` is a place of the caller's (abi §5).
 #[unsafe(export_name = "alm.std.disown")]
 pub unsafe extern "C" fn disown(_out: *mut i64, handle: *const i64) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: a place of the caller's.
     let word = unsafe { handle.read() };
     if word == 0 {
@@ -1639,6 +1660,9 @@ pub unsafe extern "C" fn disown(_out: *mut i64, handle: *const i64) -> i32 {
 /// `handle` is a place of the caller's (abi §5).
 #[unsafe(export_name = "alm.std.awaitEnd")]
 pub unsafe extern "C" fn await_end(_out: *mut i64, handle: *const i64) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: a place of the caller's.
     let word = unsafe { handle.read() };
     if word == 0 {
@@ -1774,6 +1798,9 @@ pub unsafe extern "C" fn await_change(
 /// All three are places of the caller's (abi §5).
 #[unsafe(export_name = "alm.std.replyTo")]
 pub unsafe extern "C" fn reply_to(out: *mut i64, queue: *const i64, n: *const i64) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: places of the caller's.
     let named = unsafe { queue.read() };
     let count = unsafe { n.read() };
@@ -1819,6 +1846,9 @@ pub unsafe extern "C" fn answer(
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: both are places of the caller's, as abi §5 lays one out.
     let word = unsafe { reply.read() };
     let payload = unsafe { root.read() };
@@ -1887,6 +1917,9 @@ fn discard_arguments(values: Vec<Argument>) {
 /// Both are places of the caller's (abi §5).
 #[unsafe(export_name = "alm.std.self")]
 pub unsafe extern "C" fn own_mailbox(out: *mut i64, queue: *const i64) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: a place of the caller's, holding its own `inbox of R`.
     let word = unsafe { queue.read() };
     debug_assert_eq!(
@@ -1917,6 +1950,9 @@ pub unsafe extern "C" fn own_mailbox(out: *mut i64, queue: *const i64) -> i32 {
 /// Both are places of the caller's (abi §5).
 #[unsafe(export_name = "alm.std.link")]
 pub unsafe extern "C" fn link(out: *mut i64, handle: *const i64) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Sound: a place of the caller's, holding a `task of R`.
     let word = unsafe { handle.read() };
     if word == 0 {
@@ -1953,6 +1989,9 @@ pub unsafe extern "C" fn spawn(
     argc: i64,
     args: *const SpawnArg,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // "New work stops in a marked task. `spawn` raises `Closed`" [8.11]. An ordinary
     // exception at this call and not a pending state: "it can be caught, it is not
     // repeated, and if it leaves the body the task finishes normally" -- so it is raised

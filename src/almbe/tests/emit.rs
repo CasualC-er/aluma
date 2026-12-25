@@ -426,24 +426,33 @@ fn every_declaration_has_the_arity_its_calls_use() {
             let Some(close) = after.rfind(')') else {
                 continue;
             };
-            let callee = after[..open].rsplit(' ').next().unwrap_or("");
+            let callee = after[..open]
+                .rsplit(' ')
+                .next()
+                .unwrap_or("")
+                .trim_matches('"');
             let Some(want) = declared.get(callee) else {
                 continue;
             };
             let argv = after[open + 1..close].trim();
+            // A quoted name may hold anything an Alúma name may, and a `share`
+            // initializer's is `(initialization of M::N)` [4.2] -- parentheses, spaces and
+            // a `::`. So the quoted spans come out before the line is read as a call: what
+            // is left is registers, bare globals and types.
+            let bare = strip_quoted(argv);
             // Arguments never nest here: `almbe` passes registers and globals, never an
             // inline `getelementptr` or a struct literal. A comma inside one would need
             // real bracket counting, and an argument list that grows one is a reason to
             // revisit this, not to trust it.
             assert!(
-                !argv.contains('('),
+                !bare.contains('('),
                 "{shown}:{}: a nested argument this counter cannot read: {line}",
                 n + 1
             );
-            let got = if argv.is_empty() {
+            let got = if bare.trim().is_empty() {
                 0
             } else {
-                argv.split(',').count()
+                bare.split(',').count()
             };
             if got != *want {
                 wrong.push(format!(
@@ -461,4 +470,28 @@ fn every_declaration_has_the_arity_its_calls_use() {
     );
     assert!(checked > 0, "nothing was checked at all");
     eprintln!("arity: {checked} programs agree with their own declarations");
+}
+
+/// Replace every `"..."` span with a placeholder holding none of its punctuation.
+///
+/// LLVM quotes a name that is not an identifier, and `almbe` emits several: a `share`
+/// initializer's name is `(initialization of Module::Name)` [4.2], and the globals derived
+/// from it carry that text. Reading such a line as a call needs the quotes gone first, or
+/// the parenthesis inside a *name* looks like a nested argument.
+fn strip_quoted(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut inside = false;
+    for c in s.chars() {
+        if c == '"' {
+            if !inside {
+                out.push('q');
+            }
+            inside = !inside;
+            continue;
+        }
+        if !inside {
+            out.push(c);
+        }
+    }
+    out
 }

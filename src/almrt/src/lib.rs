@@ -23,6 +23,7 @@ pub mod file;
 mod message;
 mod report;
 mod sched;
+mod share;
 mod stdlib;
 mod text;
 mod view;
@@ -138,6 +139,11 @@ unsafe extern "C" {
     /// The program's `start`, in one signature whatever form [9.1] gave it (§10).
     #[link_name = "alm_start"]
     safe fn alm_start(code: *mut i64) -> i32;
+    /// Runs every `share` initializer, in [4.2]'s order, before round 1. `almbe` emits
+    /// it into every program -- including one with no `share`, where it returns 0 at once
+    /// -- because only the backend knows the initializers' symbols (abi §10).
+    #[link_name = "alm_shares"]
+    safe fn alm_shares() -> i32;
 }
 
 /// Read one option by its index in `abi::options::FIELDS`.
@@ -911,12 +917,43 @@ fn discard_queue_of(slot: usize) {
 }
 
 /// Is this task running a `share` initializer [4.2]?
-///
-/// Always false until the `share` slice: pseudo-task 0 does not exist yet, so no task can
-/// be in one. The three operations [8.12] refuses there ask this rather than nothing, so
-/// that filling the slice is one function and not a hunt through the view code.
 pub(crate) fn in_share_initializer() -> bool {
-    false
+    share::in_initializer()
+}
+
+/// `--shared-memory` [8.9]: "size limit of the shared region, in size units".
+pub(crate) fn shared_memory_limit() -> i64 {
+    option("shared_memory")
+}
+
+/// Give the pseudo-task of [4.2] its own limits.
+///
+/// "An initializer is limited by the step budget, the memory limit and the shared-region
+/// limit, all of them compiler options (8.9)", and two of the three are the initializer's
+/// own: `--init-steps` and `--init-memory`, not `--steps` and `--memory`. The initializers
+/// run before round 1 on the process's own thread, which is the thread the initial task
+/// will later run on, so the limits are set here and the initial task's are restored when
+/// the last initializer has run.
+pub(crate) fn begin_initializer() {
+    let block = state().block_at_boundary();
+    block.steps = option("init_steps");
+    block.limit = option("init_memory");
+    // "with a private heap": the units of the last initializer are not this one's. The
+    // objects themselves are not freed -- an initializer's heap goes away with its
+    // pseudo-task, and [4.2] gives the region what it sealed -- so this is a leak until the
+    // process exits, recorded in `TODO.md`.
+    block.live = 0;
+}
+
+/// Put the initial task's own limits back, once every initializer has run [4.2], [8.9].
+///
+/// Only `main` calls it, and `main` is not compiled under `cfg(test)`, so neither is this.
+#[cfg(not(test))]
+pub(crate) fn end_initializers() {
+    let block = state().block_at_boundary();
+    block.steps = option("steps");
+    block.limit = option("memory");
+    block.live = 0;
 }
 
 /// This task's own inbox value [8.2].
@@ -1885,6 +1922,24 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // The limits are the task's own, set when the task was made: `state()` creates the
     // initial task's entry on first use and `TaskState::new` reads the options there, so
     // every task gets them the same way and there is one copy of that rule.
+    // "Before round 1, the shared values are built" [4.2], [9.1]: before `start` runs, and
+    // before the boundary has a round to be in. "If an exception leaves an initializer, or
+    // a limit is exceeded, the program ends with status 1 before round 1, and the report
+    // gives `(initialization of Module::Name)` in place of the task number."
+    //
+    // The report's own text is the initializer procedure's *name* -- lowering gives it that
+    // form rather than a qualified one -- so nothing here has to compose it: the frame
+    // chain [7.5] reads it from the descriptor like any other procedure's.
+    if alm_shares() != abi::status::OK {
+        report::write();
+        let _ = std::io::stderr().flush();
+        // Nothing is flushed from the initializer's buffers and no file is closed: [4.2]
+        // makes a write in an initializer `BadContext`, so there is nothing of a program's
+        // to lose, and the round boundary that would flush has not happened.
+        return 1;
+    }
+    end_initializers();
+
     let mut code: i64 = 0;
     let status = alm_start(&mut code);
     // [8.11]: "A task ends in a fixed order: everything it started ends first." The

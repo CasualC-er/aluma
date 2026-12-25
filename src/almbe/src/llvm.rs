@@ -57,6 +57,7 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
     }
     e.options();
     e.exceptions();
+    e.share_globals();
 
     for module in &p.modules {
         for proc in &module.procedures {
@@ -67,6 +68,7 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
         }
     }
     e.thunks()?;
+    e.share_driver()?;
     e.start()?;
     Ok(e.m.finish())
 }
@@ -128,6 +130,7 @@ impl Emitter<'_> {
             ),
             (abi::sym::RAISE, "void @alm_raise(i32, ptr, ptr)"),
             (abi::sym::REPORT, "void @alm_report()"),
+            (abi::sym::SHARE_INIT, "i32 @alm_share_init(ptr, ptr, ptr)"),
             (abi::sym::TAP, "i64 @alm_tap(ptr)"),
             (abi::sym::DEREF, "ptr @alm_deref(i64)"),
             (abi::sym::DEC_LITERAL, "ptr @alm_dec_literal(ptr, i64, i64)"),
@@ -525,6 +528,116 @@ impl Emitter<'_> {
     /// [9.1] gives `start` four forms and the mangled name carries the *module*, which
     /// is the program's choice, so `almrt` cannot name the procedure itself. This is
     /// where the forms become one signature.
+    /// The symbol holding one shared value [4.2].
+    ///
+    /// Named from the module and the share, so the output stays a function of the IR
+    /// (ADR-008) and two modules may share a name without colliding. `$` for the reason
+    /// abi §12.1 uses it: no Alúma identifier can contain one, so this cannot collide with
+    /// a procedure either.
+    fn share_symbol(module: &str, name: &str) -> String {
+        format!("alm.share.{module}${name}")
+    }
+
+    /// One word per shared value, zero until its initializer has run.
+    ///
+    /// A word and not the value itself: [4.2] makes the shared region's objects the
+    /// runtime's, sealed out of the initializer's own heap, so what the program holds is a
+    /// reference to one -- or, for a value type, the value. Either way one word, which is
+    /// what `Instr::Shared` names a place for.
+    fn share_globals(&mut self) {
+        for module in &self.program.modules {
+            for share in &module.shares {
+                self.m.global(format!(
+                    "@\"{}\" = internal global i64 0, align 8",
+                    Self::share_symbol(&module.name, &share.name)
+                ));
+            }
+        }
+        if self.program.modules.iter().any(|m| !m.shares.is_empty()) {
+            self.m.global("");
+        }
+    }
+
+    /// `alm_shares`: run every initializer, in order, before round 1 [4.2].
+    ///
+    /// "Before round 1, the shared values are built one at a time. Modules are visited
+    /// depth first in the order of their `import` declarations, each once, starting from
+    /// the main module, and a module's own shared values are built from the top down." That
+    /// order is the IR's module order and each module's own share order -- ir §2 fixes it
+    /// there precisely so this function can be a walk and not a sort (ADR-008).
+    ///
+    /// The whole driver is one function and not a call per share from `main`, because
+    /// `main` is `almrt`'s: a Rust function cannot call a list of symbols it learns at link
+    /// time. This is the one place that knows them.
+    ///
+    /// Each initializer runs through `alm_share_init`, which brackets it with the
+    /// pseudo-task's limits and seals its result. A non-zero status stops the walk: "If an
+    /// exception leaves an initializer, or a limit is exceeded, the program ends with status
+    /// 1 before round 1."
+    fn share_driver(&mut self) -> Result<(), NotYet> {
+        let shares: Vec<(String, String, TypeId)> = self
+            .program
+            .modules
+            .iter()
+            .flat_map(|m| {
+                m.shares
+                    .iter()
+                    .map(|s| (m.name.clone(), s.name.clone(), s.ty))
+            })
+            .collect();
+        // The descriptors first: `descriptor_of` writes globals, and a global written
+        // between this function's lines would land inside its body.
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for (module, name, ty) in &shares {
+            // A value type is its own word and has nothing to seal [4.2]: "If its type is a
+            // value type (an `int`, a record, a fixed-length array)". Null descriptor, and
+            // the runtime stores the word through.
+            let descriptor = if self.program.types.owns_storage(*ty) {
+                format!("ptr {}", self.descriptor_of(*ty)?)
+            } else {
+                "ptr null".to_owned()
+            };
+            rows.push((
+                abi::mangle(module, &format!("(initialization of {module}::{name})")),
+                Self::share_symbol(module, name),
+                descriptor,
+            ));
+        }
+        self.m.begin_function(1);
+        self.m
+            .flush_left(format!("define i32 @{}() nounwind {{", abi::sym::SHARES));
+        self.m.flush_left("entry:");
+        if rows.is_empty() {
+            // A program with no `share` still defines the symbol: `almrt`'s `main` calls
+            // it unconditionally, and a weak definition per program is simpler than a
+            // runtime that asks whether there are any.
+            self.m.line("ret i32 0");
+        }
+        for (init, global, descriptor) in rows {
+            let status = self.m.reg();
+            self.m.line(format!(
+                "{status} = call i32 @{}(ptr @\"{init}\", ptr @\"{global}\", {descriptor})",
+                abi::sym::SHARE_INIT
+            ));
+            let failed = self.m.reg();
+            let next = self.m.reg();
+            self.m.line(format!("{failed} = icmp ne i32 {status}, 0"));
+            self.m.flush_left(format!(
+                "  br i1 {failed}, label %s{}, label %s{}",
+                failed.0, next.0
+            ));
+            self.m.flush_left(format!("s{}:", failed.0));
+            self.m.line(format!("ret i32 {status}"));
+            self.m.flush_left(format!("s{}:", next.0));
+        }
+        if !shares.is_empty() {
+            self.m.line("ret i32 0");
+        }
+        self.m.flush_left("}");
+        self.m.flush_left("");
+        Ok(())
+    }
+
     fn start(&mut self) -> Result<(), NotYet> {
         let main = self
             .program
@@ -1135,7 +1248,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         let slot_map = self.slot_map()?;
         let sites = self.site_table();
         let mangled = abi::mangle(&self.proc.module, &self.proc.name);
-        let desc = format!("@.d.{}", mangled.replace('.', "_"));
+        let desc = format!("@\".d.{}\"", mangled.replace('.', "_"));
         self.e.m.global(format!(
             "{desc} = private unnamed_addr constant {{ ptr, ptr, i32, i32, ptr, ptr }} \
              {{ ptr {module}, ptr {name}, i32 {}, i32 {}, ptr {slot_map}, ptr {sites} }}",
@@ -1147,7 +1260,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
 
     fn slot_map(&mut self) -> Result<String, NotYet> {
         let mangled = abi::mangle(&self.proc.module, &self.proc.name).replace('.', "_");
-        let name = format!("@.m.{mangled}");
+        let name = format!("@\".m.{mangled}\"");
         let mut rows = Vec::new();
         for (i, slot) in self.proc.slots.iter().enumerate() {
             let aggregate = matches!(
@@ -1184,7 +1297,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
 
     fn site_table(&mut self) -> String {
         let mangled = abi::mangle(&self.proc.module, &self.proc.name).replace('.', "_");
-        let name = format!("@.t.{mangled}");
+        let name = format!("@\".t.{mangled}\"");
         let texts: Vec<String> = self
             .proc
             .sites
@@ -1603,6 +1716,34 @@ impl Function<'_, '_, '_> {
                 self.store(*dst, "ptr", &address)
             }
             // -- §3.1 Places ----------------------------------------------
+            // §3.1: `p = shared M i` names module `M`'s share `i` [4.2]. The place is the
+            // global's address, which holds one word: a reference into the shared region,
+            // or the value itself for a value type.
+            Instr::Shared { dst, module, index } => {
+                let Some(share) = self
+                    .e
+                    .program
+                    .modules
+                    .iter()
+                    .find(|m| m.name == *module)
+                    .and_then(|m| m.shares.get(*index as usize))
+                else {
+                    return Err(NotYet(format!(
+                        "`shared {module} {index}`, which this program does not declare"
+                    )));
+                };
+                let symbol = Emitter::share_symbol(module, &share.name);
+                let at = self.e.m.reg();
+                // A `getelementptr` of nothing rather than the global itself, so that the
+                // place is an SSA register like every other and `place_ptr` needs no case
+                // for a global.
+                self.e.m.line(format!(
+                    "{at} = getelementptr inbounds i8, ptr @\"{symbol}\", i64 0"
+                ));
+                self.places.insert(*dst, at);
+                self.place_tys.insert(*dst, share.ty);
+                Ok(())
+            }
             Instr::Field {
                 dst,
                 base,

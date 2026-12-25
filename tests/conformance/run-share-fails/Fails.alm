@@ -1,0 +1,13 @@
+exception Unlucky;
+
+private proc refuse(): int
+begin
+    raise Unlucky;
+end;
+
+share Doomed: int is refuse();
+
+proc start()
+begin
+    writeLine("start must not run");
+end;

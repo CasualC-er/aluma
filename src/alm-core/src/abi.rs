@@ -275,6 +275,12 @@ pub mod sym {
     /// [9.1] gave it (`abi.md` §10). **Emitted by `almbe`, called by `almrt`**: the one
     /// symbol that goes the other way, which is why it is not in `ALL`.
     pub const START: &str = "alm_start";
+    /// `() -> i32` — run every `share` initializer, in [4.2]'s order, before round 1.
+    /// Emitted by `almbe` into every program, because only it knows the symbols.
+    pub const SHARES: &str = "alm_shares";
+    /// `(ptr init, ptr global, ptr ty) -> i32` — run one initializer under the pseudo-task's
+    /// limits and seal its result into the shared region [4.2].
+    pub const SHARE_INIT: &str = "alm_share_init";
     /// The options section of `abi.md` §9, likewise emitted and not called.
     pub const OPTIONS: &str = "alm_options";
     /// The declared exceptions' qualified names, in id order from the first declared id
@@ -285,7 +291,7 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 24] = [
         TASK,
         INBOX,
         ENTER,
@@ -297,6 +303,7 @@ pub mod sym {
         RELEASE_INLINE,
         RAISE,
         REPORT,
+        SHARE_INIT,
         TAP,
         DEREF,
         DEC_LITERAL,

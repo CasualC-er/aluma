@@ -392,7 +392,17 @@ is what makes "alongside" checkable.
       after-owner-ends charge to every task given the view [8.12]. Descriptor member kind 4
       is what lets the copy walk notice a `view` word inside a message, and spawn-argument
       kind 4 the same for a `spawn`.
-- [ ] `share` initialization: pseudo-task 0, depth-first module order, read-only copy into the shared region, `ReadOnly` on writes, the `BadContext` operation set, `--init-steps`/`--init-memory`/`--shared-memory`, init failure before round 1 [4.2]
+- [x] `share` initialization: pseudo-task 0, depth-first module order, read-only copy into
+      the shared region, `ReadOnly` on writes, the `BadContext` operation set,
+      `--init-steps`/`--init-memory`/`--shared-memory`, init failure before round 1 [4.2].
+      The region's copy is the *only* walk that carries a visited map: [4.2] requires
+      sharing and cycles to survive where a message's reachable set is a tree. `Net`,
+      `sleep` and `sleepRounds` are not in the `BadContext` guard because they do not
+      exist yet.
+- [ ] An initializer's heap is given back when its pseudo-task ends [4.2]. The live count
+      is reset for the next initializer but the objects are not freed: an initializer's own
+      graph is unreachable once its result is sealed, and nothing walks it. Given back at
+      process exit, like the other two.
 - [ ] A version's storage is reclaimed when the last reader drops its reference [8.12].
       Given back at process exit instead. Releasing a read-only object is a no-op -- it has
       to be, or the first reader to overwrite its variable would take the version from every

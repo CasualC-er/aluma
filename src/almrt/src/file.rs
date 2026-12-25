@@ -336,6 +336,13 @@ pub unsafe extern "C" fn open(out: *mut i64, path: *const *const u8, mode: *cons
         Ok(t) => t,
         Err(status) => return status,
     };
+    if unsafe { mode.read() } != abi::mode::READ && crate::share::refused() {
+        // "It can also call ... the reading operations (`open` for reading, `readLine`,
+        // `readBytes`, `close`, `stdin`, `exists`, `list`)" [4.2], so `open` is refused by
+        // its mode and not by its name: an initializer that reads a table out of a file is
+        // exactly what [4.2] means a `share` to be for.
+        return abi::status::RAISED;
+    }
     let Some(options) = options_for(unsafe { mode.read() }) else {
         // Unreachable from a well-formed program: the compiler writes the mode. A bad
         // one is a broken artifact, not a program error, and `IOError` is the honest
@@ -422,6 +429,12 @@ pub unsafe extern "C" fn close(_out: *mut u8, f: *const i64) -> i32 {
 
 /// Append `bytes` to a file's buffer [9.3]: "Writes are buffered".
 fn buffer_write(index: usize, bytes: &[u8]) -> i32 {
+    // "Writes (including standard output) ... raise `BadContext`" [4.2]. Here and not at
+    // each of the five entry points that write, because all five end here -- and a guard
+    // per entry point is a guard a sixth would be written without.
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     if let Some(status) = owed(index) {
         return status;
     }
@@ -886,6 +899,9 @@ pub unsafe extern "C" fn exists(out: *mut i64, path: *const *const u8) -> i32 {
 /// As `exists`, with no result.
 #[unsafe(export_name = "alm.std.delete")]
 pub unsafe extern "C" fn delete(_out: *mut u8, path: *const *const u8) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     let path = match unsafe { path_arg(path) } {
         Ok(p) => p,
         Err(status) => return status,
@@ -914,6 +930,9 @@ pub unsafe extern "C" fn rename(
     from: *const *const u8,
     to: *const *const u8,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Both strings read before the boundary is crossed, so the operation blocks once.
     let source = match unsafe { text::text_or_raise(from.read()) } {
         Ok(t) => t,
@@ -935,6 +954,9 @@ pub unsafe extern "C" fn rename(
 /// As `exists`, with no result.
 #[unsafe(export_name = "alm.std.mkdir")]
 pub unsafe extern "C" fn mkdir(_out: *mut u8, path: *const *const u8) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     let path = match unsafe { path_arg(path) } {
         Ok(p) => p,
         Err(status) => return status,

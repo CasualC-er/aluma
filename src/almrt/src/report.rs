@@ -149,6 +149,35 @@ pub(crate) fn held_by(state: &mut crate::TaskState) -> Option<&Record> {
     state.report.as_ref()
 }
 
+/// What goes where the task number goes.
+///
+/// [7.5] gives `(task N)`, and [4.2] replaces it: "the report gives
+/// `(initialization of Module::Name)` in place of the task number". The text itself is the
+/// initializer procedure's own name -- lowering gives it that form rather than a qualified
+/// one, precisely so that nothing here has to compose it -- and the initializer is the
+/// *outermost* frame, so it is the last of the chain and not the first.
+///
+/// Asked of the record and not of `share::in_initializer`, because the report is written
+/// after the initializer has been left: an initializer's frames are what identify it.
+fn whose(record: &Record) -> String {
+    match record.chain.last() {
+        Some(outermost) if outermost.procedure.contains("(initialization of ") => {
+            // The frame's name is `Module::(initialization of Module::Name)`: the
+            // procedure's qualified form, of a procedure whose own name is already
+            // parenthesized. The parentheses printed here are the ones `(task N)` has, so
+            // the name's own are stripped rather than nested.
+            let at = outermost
+                .procedure
+                .find("(initialization of ")
+                .expect("the match above found it");
+            outermost.procedure[at + 1..]
+                .trim_end_matches(')')
+                .to_owned()
+        }
+        _ => format!("task {}", record.task),
+    }
+}
+
 fn emit(record: &Record, lead: &str, parent: Option<i64>) {
     let name = alm_core::Predefined::ALL
         .get(record.exception as usize)
@@ -160,13 +189,10 @@ fn emit(record: &Record, lead: &str, parent: Option<i64>) {
             |p| p.name().to_owned(),
         );
     let mut out = Vec::new();
+    let whose = whose(record);
     match record.chain.first() {
         Some(first) => {
-            let _ = writeln!(
-                out,
-                "{lead} {name} in {} (task {})",
-                first.procedure, record.task
-            );
+            let _ = writeln!(out, "{lead} {name} in {} ({whose})", first.procedure);
             if !first.evaluating.is_empty() {
                 let _ = writeln!(out, "  evaluating: {}", first.evaluating);
             }
@@ -177,7 +203,7 @@ fn emit(record: &Record, lead: &str, parent: Option<i64>) {
         // Raised with no frame live: `alm_enter` failing is the case, since the frame it
         // refused is not on the list.
         None => {
-            let _ = writeln!(out, "{lead} {name} (task {})", record.task);
+            let _ = writeln!(out, "{lead} {name} ({whose})");
         }
     }
     if let Some(parent) = parent {
