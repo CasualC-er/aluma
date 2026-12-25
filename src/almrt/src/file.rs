@@ -189,6 +189,23 @@ pub(crate) fn flush_at_boundary() {
     }
 }
 
+/// Close one task's files from the boundary, for [8.11]'s backstop.
+///
+/// `close_all` does this for the task's own thread; a stopped task has no thread that will
+/// ever run again, so the runtime does it instead -- "The runtime closes its files and
+/// listeners and ends its publishers". Flushed first, in the order the files were opened,
+/// because closing is still the last write [9.3].
+pub(crate) fn close_table_at_boundary(table: &mut [Entry]) {
+    flush_table(table);
+    let mut order: Vec<usize> = (0..table.len()).collect();
+    order.sort_by_key(|i| table[*i].order);
+    for index in order {
+        if let Some(entry) = table.get_mut(index) {
+            entry.backing = None;
+        }
+    }
+}
+
 /// Write out one table's buffers, in the order its files were opened [9.3].
 fn flush_table(table: &mut [Entry]) {
     let mut order: Vec<usize> = (0..table.len()).collect();

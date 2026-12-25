@@ -1,0 +1,18 @@
+# name: the grace counter stops a closing task that has no interruption point
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Spin.alm
+options = --grace 3
+# [8.11]: "A loop with no interruption point is stopped by the counter alone." The spinner
+# never reaches a `sync` or an `await`, so `Closed` is never raised in it; what stops it is
+# step 2 of the boundary, after the three rounds `--grace` allows. Without the backstop the
+# `awaitEnd` waits for ever, because a parent waits for its children -- which is the hang
+# the backstop is the last link against in [8.11]'s termination argument.
+#
+# `this clean-up must not run` is the other half: a task stopped by the backstop is stopped
+# "without running its remaining deferred calls", so the `defer` is skipped. Print it and the
+# case fails on the output, not only on the hang.
+exit = 0
+
+[stdout]
+the backstop ended it

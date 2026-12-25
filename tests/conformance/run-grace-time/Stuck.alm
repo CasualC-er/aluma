@@ -1,0 +1,33 @@
+# The grace budget: a clean-up that blocks is given `Timeout` [8.11].
+
+type Job is record
+  value: int;
+end;
+
+proc flush(queue: inbox of Job)
+  var job: ref Job;
+begin
+  try
+    await(queue, job);
+    writeLine("the clean-up was not interrupted");
+  catch Timeout do
+    writeLine("clean-up timed out");
+  end;
+end;
+
+proc worker(queue: inbox of Job)
+  var job: ref Job;
+begin
+  defer flush(queue);
+  await(queue, job);
+end;
+
+proc start()
+  var w: task of Job;
+begin
+  w := spawn(worker);
+  sync();
+  cancel(w);
+  awaitEnd(w);
+  writeLine("worker ended");
+end;

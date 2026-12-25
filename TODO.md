@@ -344,14 +344,16 @@ is what makes "alongside" checkable.
 - [ ] `Closed`'s precedence over a *ready* message, child or version [8.11] — the check
       precedes the queue and discards it, but no case yet has a receivable message waiting
       when the task becomes closing, and `awaitChange` does not exist.
-- [ ] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`;
-      `Timeout` then stop; runtime closes files, listeners, publishers [8.11]. The counter is
-      step 2 of the boundary and has no home yet. Note what it will need: a task "stopped at
-      the boundary without running its remaining deferred calls" cannot be stopped by raising
-      -- an exception runs deferred calls, which is exactly what the backstop must not do --
-      and a thread cannot be unwound from outside through `nounwind` generated frames. The
-      implementation will have to be a `park` that never returns for that task, with the
-      runtime closing its files and recording it ended at that boundary.
+- [x] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`;
+      `Timeout` then stop; runtime closes files [8.11]. The stop is a `park` that never
+      returns: an exception would run the deferred calls the backstop exists to skip, and a
+      thread cannot be unwound from outside through `nounwind` generated frames. So a stopped
+      task leaves the round's party like one that ended, and its thread blocks for ever. What
+      it still owns is never released, which is a leak until the process exits -- and the
+      alternative is running the clean-up that is being skipped. Listeners and publishers do
+      not exist to be closed yet. Not done: [8.7]'s record of the budget's expiry as a timer
+      event, which is Phase 7's, and no case yet puts a *closing* task into budget debt, which
+      is the one state the counter must not count.
 - [ ] Failure handling: report at the boundary, single pending-failure slot,
       lowest-numbered child wins, delivery at `sync`/`await`/`awaitChange`,
       `failed`/`awaitEnd` as delivery, `disown`, undelivered → exit status 1 [8.6] —
@@ -366,7 +368,11 @@ is what makes "alongside" checkable.
       cancels everything the program started and each task raises `Closed` at its next
       interruption point. A worker looping on `await` has no other way to stop. The grace
       backstop, for a task that ignores the closing state, is still open above.
-- [ ] Signals as boundary events: cancel of the initial task, status 130/143, second signal immediate [8.11, 9.6]
+- [ ] Signals as boundary events: cancel of the initial task, status 130/143, second signal
+      immediate [8.11, 9.6]. It also owns the one hole the backstop leaves: the backstop skips
+      slot 0, because stopping a task is a thread that never runs again and that one is the
+      process's own. What the stop has to do for the initial task is exit with 130 or 143, and
+      a signal is the only thing that can make it closing.
 - [ ] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
 - [ ] Version immutability; `ReadOnly` on writes through a version reference [8.12]
 - [ ] View charging: owner, reader in full, message-carried references, and the after-owner-ends charge to every task given the view [8.12]

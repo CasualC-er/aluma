@@ -1,0 +1,22 @@
+# name: a clean-up that blocks is given `Timeout` when the grace budget runs out
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Stuck.alm
+options = --grace-time 0
+# [8.11]: "The budget is the time the task spends blocked while closing, for any reason, in
+# milliseconds. When it reaches `--grace-time`, the blocking call the task is in raises
+# `Timeout`." The `await` in the deferred call is the case the budget exists for: `Closed` is
+# suppressed inside a deferred call, so clean-up is allowed to block, and the budget is the
+# only thing that ever ends that wait. Nothing is ever sent to this queue.
+#
+# `--grace-time 0` so that the case does not depend on wall-clock time: the budget is used up
+# at the first boundary the task is blocked at while closing. A positive limit would be a race
+# between the clock and the grace counter, since rounds pass in microseconds.
+#
+# The worker ends normally: it catches the `Timeout`, so nothing leaves its clean-up, and
+# [8.11] step 6 makes the `Closed` that leaves its body "a normal end, and ... not a failure".
+exit = 0
+
+[stdout]
+clean-up timed out
+worker ended

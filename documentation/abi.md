@@ -312,6 +312,15 @@ inline at its `ret`, so nothing outside the body can run them later: the wait ha
 inside the teardown, before they start. The runtime returns at once unless the frame is the
 task's outermost, which it judges by `depth == 1`. It raises nothing.
 
+**The frame keeps its own copy of `inflight` across its deferred calls.** [5.1] has a
+procedure exit "with the exception from the last call that failed, in place of any exception
+already on its way out", and the task block holds one `inflight` field: a deferred call that
+raises and *catches* its own exception overwrites it and leaves nothing to restore. So the
+generated teardown saves the field before the sequence, overwrites the copy from any
+deferred call that returns `RAISED`, and stores the copy back at the end. Without it a
+`try ... catch` inside a deferred call changes the identity of the exception the frame is
+unwinding with, and a handler two frames away catches something that was already handled.
+
 **`alm_charge_quiet` is for a frame's teardown**: the frame-unwind row, the deferred
 calls and the owner releases of either exit. [8.4]'s "an operation cannot be interrupted"
 covers the exit, so the balance simply goes negative and the task stops at its next

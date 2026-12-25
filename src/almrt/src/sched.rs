@@ -196,6 +196,10 @@ pub(crate) fn set_expected(live: usize) {
 /// state the boundary owns.
 pub(crate) fn park(why: Parked) -> i64 {
     let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
+    // Under the lock, so that the thread running the steps reads it in order: step 2 asks
+    // every closing task whether it ran in the round that is ending [8.11].
+    crate::note_park_reason(why);
+    let waiting_since = std::time::Instant::now();
     let arrived_in = gate.round;
     gate.arrived += 1;
     if gate.arrived >= gate.expected {
@@ -212,16 +216,39 @@ pub(crate) fn park(why: Parked) -> i64 {
         // new task starts in the round after the one in which it was spawned" -- because
         // the round this returns is that next one.
         start_threads(starting);
-        return now;
+        // Checked here too: the thread that crossed may have stopped *itself* at step 2.
+        return stop_here_if_stopped(now, waiting_since);
     }
-    let _ = why;
     while gate.round == arrived_in {
         gate = BOUNDARY
             .next_round
             .wait(gate)
             .unwrap_or_else(|e| e.into_inner());
     }
-    gate.round
+    let now = gate.round;
+    drop(gate);
+    stop_here_if_stopped(now, waiting_since)
+}
+
+/// What a thread does when it wakes: charge its grace budget, and never return if the
+/// backstop stopped it [8.11].
+///
+/// Stopping cannot be a raise. An exception runs the frame's deferred calls, which is
+/// exactly what "stopped at the boundary without running its remaining deferred calls"
+/// forbids, and a thread cannot be unwound from outside through generated frames that are
+/// `nounwind`. So the stop is this: the task leaves the round's party, like one that ended,
+/// and its thread blocks for ever without touching the program again. Nothing it still owns
+/// is released, which is a leak until the process exits -- and the alternative is running
+/// the clean-up the backstop is there to skip.
+fn stop_here_if_stopped(now: i64, waiting_since: std::time::Instant) -> i64 {
+    crate::note_blocked_time(waiting_since.elapsed().as_millis());
+    if !crate::own_task_was_stopped() {
+        return now;
+    }
+    leave();
+    loop {
+        std::thread::park();
+    }
 }
 
 /// Walk the ten steps and advance the round, with the gate held [8.3].
@@ -260,8 +287,8 @@ fn cross(step: Step, gate: &mut Gate) {
         // 1. "Buffered output is written in task-number order, and socket output is
         //    offered to the operating system."
         Step::Output => crate::file::flush_at_boundary(),
-        // 2. [8.11]'s backstop. Phase 6, the ending slice.
-        Step::Grace => {}
+        // 2. "Closing tasks whose grace counter has reached `--grace` are stopped" [8.11].
+        Step::Grace => crate::run_the_backstop(),
         // 3. "Tasks that ended are recorded." Only the recording: discarding their
         //    queues and ending their views is the ending slice's.
         Step::Ended => crate::record_ended_tasks(),
@@ -1035,6 +1062,14 @@ pub unsafe extern "C" fn await_message(
             crate::raise(alm_core::Predefined::Closed);
             return abi::status::RAISED;
         }
+        // [8.11]'s grace budget: "When it reaches `--grace-time`, the blocking call the
+        // task is in raises `Timeout`, and so does every later blocking call it makes."
+        // This is the call a clean-up blocks in -- `Closed` is suppressed there, so the
+        // check above does not fire -- which is the whole case the budget exists for.
+        if crate::grace_time_used_up() {
+            crate::raise(alm_core::Predefined::Timeout);
+            return abi::status::RAISED;
+        }
         // Sound: the caller's places, exactly as `receive` requires them.
         let status = unsafe { receive(out, inbox, m, ty) };
         if status != abi::status::OK {
@@ -1395,6 +1430,14 @@ pub unsafe extern "C" fn await_end(_out: *mut i64, handle: *const i64) -> i32 {
         // ended" [8.11].
         if crate::closing_here() {
             crate::raise(alm_core::Predefined::Closed);
+            return abi::status::RAISED;
+        }
+        // [8.11]'s grace budget: "When it reaches `--grace-time`, the blocking call the
+        // task is in raises `Timeout`, and so does every later blocking call it makes."
+        // This is the call a clean-up blocks in -- `Closed` is suppressed there, so the
+        // check above does not fire -- which is the whole case the budget exists for.
+        if crate::grace_time_used_up() {
+            crate::raise(alm_core::Predefined::Timeout);
             return abi::status::RAISED;
         }
         let entry = crate::registry().get(slot);

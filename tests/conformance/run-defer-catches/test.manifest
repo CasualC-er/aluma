@@ -1,0 +1,16 @@
+# name: an exception raised and caught inside a deferred call does not replace the one leaving
+# source: documentation/language_reference.md:5.1
+mode = run
+main = Inner.alm
+# [5.1]: a procedure "exits with the exception from the last call that failed, in place of any
+# exception already on its way out". `noisy` does not fail -- it catches its own `Fizz` -- so
+# `inner` still leaves with `Boom`.
+#
+# The task block holds one `inflight` field and the raise inside the clean-up overwrites it,
+# so the frame has to keep its own copy across the deferred calls. Without that copy the
+# handler for `Fizz` runs, two frames away from the `raise` that was caught.
+exit = 0
+
+[stdout]
+the clean-up caught its own
+Boom is what came out

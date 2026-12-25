@@ -218,6 +218,26 @@ pub struct TaskState {
     /// and then by creation order", and a global counter would record the order the
     /// threads reached it in, which is exactly the thing that ordering exists to remove.
     spawned: u64,
+    /// Why this task is parked, as it told the gate [8.3].
+    ///
+    /// Written by the task's own thread while it holds the gate's lock and read by the
+    /// thread running the steps, so the mutex orders the two. [8.11]'s grace counter is
+    /// the reason it is recorded at all: the counter "advances at each boundary at which
+    /// the task is closing and ran in the round. A task that is idle repaying a budget
+    /// debt is not counted", and `Repaying` is how a task says it did not run.
+    parked: sched::Parked,
+    /// [8.11]'s grace counter: boundaries at which this task was closing and had run.
+    grace: i64,
+    /// [8.11]'s grace budget: milliseconds spent blocked while closing.
+    ///
+    /// Wall-clock, which makes it the one quantity in the language that is not a count of
+    /// something the program did. [8.11] means it that way -- "the time the task spends
+    /// blocked while closing, for any reason, in milliseconds" -- because what it bounds is
+    /// a wait on the outside world, which no number of rounds measures.
+    grace_blocked: i64,
+    /// Has the grace budget been used up? Sticky [8.11]: once it has, "the blocking call
+    /// the task is in raises `Timeout`, and so does every later blocking call it makes".
+    grace_timed_out: bool,
     /// Which thread may touch this between boundaries (ADR-017, rule 1), checked in debug
     /// builds. `None` before the task's thread starts and after it ends, when only the
     /// boundary phase reaches it.
@@ -293,6 +313,10 @@ impl TaskState {
             queue: message::Queue::new(),
             sent: 0,
             spawned: 0,
+            parked: sched::Parked::Yielded,
+            grace: 0,
+            grace_blocked: 0,
+            grace_timed_out: false,
             #[cfg(debug_assertions)]
             owner: None,
         })
@@ -475,6 +499,13 @@ pub(crate) struct Status {
     /// it has not yet ended" [8.11]. Kept after it ends as well, because the closure asks
     /// about a task that has ended -- what it stops being is *marked*, not finished.
     pub(crate) finished: bool,
+    /// Stopped by [8.11]'s backstop, which is not the same as having ended on its own.
+    ///
+    /// Its thread is still alive -- a thread cannot be unwound from outside through
+    /// `nounwind` generated frames, and an exception would run the deferred calls the
+    /// backstop exists to skip -- so the stop is a `park` that never returns. The flag is
+    /// what the thread reads to know that.
+    pub(crate) stopped: bool,
     /// The body *and its deferred calls* have run: the task is ready for step 3 to end it.
     ///
     /// Not the same as `finished`, and the difference is the whole of [8.11] step 6: "A task
@@ -904,6 +935,147 @@ pub(crate) fn closed_exception() -> i64 {
     alm_core::Predefined::Closed as i64
 }
 
+/// Step 2 of the boundary [8.3]: "Closing tasks whose grace counter has reached `--grace`
+/// are stopped."
+///
+/// The backstop is the last link in [8.11]'s termination argument. Everything else in that
+/// chain is structural -- the numbering forbids cycles of waits, and the new-work rule stops
+/// the tree growing -- but whether a *particular* closing task stops depends on code the
+/// program wrote. A loop with no interruption point never sees `Closed`; a clean-up blocked
+/// on a remote service never returns. Without the backstop either one hangs every task above
+/// it, since a parent waits for its children.
+pub(crate) fn run_the_backstop() {
+    let allowed = option("grace");
+    let mut stop: Vec<usize> = Vec::new();
+    for (slot, entry) in slots_at_boundary().iter_mut().enumerate() {
+        if entry.ended || !entry.status.closing {
+            continue;
+        }
+        // Slot 0 is the initial task, whose thread is the process's own. The stop is a
+        // thread that never runs again, and abandoning that one abandons the program: there
+        // would be no thread left to return an exit status. [8.11] does apply the backstop
+        // to it -- the initial task is a task -- but what the stop has to *do* for it is
+        // exit the process with 130 or 143, which is the signal slice's, and a signal is
+        // the only thing that can make it closing in the first place.
+        if slot == 0 {
+            continue;
+        }
+        let Some(state) = entry.state.as_deref_mut() else {
+            continue;
+        };
+        match judge_grace(state.parked, state.grace, allowed) {
+            Backstop::Untouched => {}
+            Backstop::Advanced(to) => state.grace = to,
+            Backstop::Stop => stop.push(slot),
+        }
+    }
+    for slot in stop {
+        stop_task(slot);
+    }
+}
+
+/// What step 2 does to one closing task [8.11].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Backstop {
+    /// Left alone: it did not run in the round that is ending.
+    Untouched,
+    /// Its counter advances to this.
+    Advanced(i64),
+    /// Its grace is spent.
+    Stop,
+}
+
+/// The backstop's decision about one task, as a rule and nothing else.
+///
+/// Separated from the registry, the threads and the files for the reason step 4's ordering
+/// is: the rule is what [8.11] states, and a test of it should not need a round to run in.
+pub(crate) fn judge_grace(parked: sched::Parked, counter: i64, allowed: i64) -> Backstop {
+    // "A task that is idle repaying a budget debt is not counted." Not counted and not
+    // judged either: the rounds it spent idle are not rounds it was given to finish in, so
+    // stopping it on them would charge it for time it never had.
+    if parked == sched::Parked::Repaying {
+        return Backstop::Untouched;
+    }
+    // Compared before the advance, which is what makes `--grace` mean what [8.9] calls it:
+    // "rounds a closing task may run before it is stopped". Advancing first would make 0 and
+    // 1 the same limit, and [8.9] allows 0 on purpose -- stop at the next boundary.
+    if counter >= allowed {
+        return Backstop::Stop;
+    }
+    Backstop::Advanced(counter + 1)
+}
+
+/// Stop one task at the boundary [8.11], without running its remaining deferred calls.
+///
+/// "The runtime closes its files and listeners and ends its publishers, and the task counts
+/// as ended at that boundary." Listeners and publishers do not exist yet; files do, and
+/// closing them here is the whole reason the runtime has to do it: the task's own clean-up
+/// is what is being skipped.
+fn stop_task(slot: usize) {
+    let table = slots_at_boundary();
+    let Some(entry) = table.get_mut(slot) else {
+        return;
+    };
+    if let Some(state) = entry.state.as_deref_mut() {
+        file::close_table_at_boundary(state.files_at_boundary());
+    }
+    entry.status_mut().stopped = true;
+    // Ended here and not left to step 3, which comes next: [8.11] says "the task counts as
+    // ended at that boundary", and step 3 would wait for children this task will now never
+    // outlive.
+    entry.end();
+}
+
+/// Has this task been stopped by the backstop? Read by its own thread, after a `park`.
+pub(crate) fn own_task_was_stopped() -> bool {
+    if state_if_bound().is_none() {
+        return false;
+    }
+    let slot = own_slot();
+    registry()
+        .get(slot)
+        .is_some_and(|entry| entry.status().stopped)
+}
+
+/// Record why this task is parked, for step 2 [8.11].
+///
+/// Called with the gate's lock held, which is what makes it sound for the thread running
+/// the steps to read: the mutex orders this write before that read.
+pub(crate) fn note_park_reason(why: sched::Parked) {
+    if let Some(state) = state_if_bound() {
+        state.parked = why;
+    }
+}
+
+/// Add to the grace budget the time this task has just spent parked [8.11].
+///
+/// Charged only while the task is closing, and *not* while it is in a deferred call: the
+/// budget is there to bound clean-up, and the teardown flag is how the runtime knows
+/// clean-up is what is running. Called by the task's own thread after it wakes.
+pub(crate) fn note_blocked_time(millis: u128) {
+    let Some(state) = state_if_bound() else {
+        return;
+    };
+    if state.block.flags as u64 & abi::task::FLAG_CLOSING == 0 {
+        return;
+    }
+    state.grace_blocked = state
+        .grace_blocked
+        .saturating_add(i64::try_from(millis).unwrap_or(i64::MAX));
+    if state.grace_blocked >= option("grace_time") {
+        state.grace_timed_out = true;
+    }
+}
+
+/// Has this task used up its grace budget? [8.11]
+///
+/// Sticky, and the stickiness is the rule rather than an implementation shortcut: "the
+/// blocking call the task is in raises `Timeout`, and so does every later blocking call it
+/// makes". A closing task stays closing, so there is nothing to clear it.
+pub(crate) fn grace_time_used_up() -> bool {
+    state_if_bound().is_some_and(|state| state.grace_timed_out)
+}
+
 /// This thread's own registry slot.
 ///
 /// A scan, like `own_inbox`'s, and for the same reason: the thread-local holds the state's
@@ -948,6 +1120,23 @@ thread_local! {
 /// which have no `main` to set one up and which must still be able to allocate and write
 /// -- and for a program, where `main` goes through here before anything else runs, so the
 /// entry exists before any compiled code can ask for it.
+/// This thread's task state, if it has one, and nothing if it has not.
+///
+/// `state()` creates and *claims* the initial task's entry when a thread has none, which is
+/// what the runtime's own tests need. The boundary's bookkeeping must not do that: a thread
+/// parked at the gate that is not bound to a task is not a task, and claiming entry 0 for it
+/// trips ADR-017 rule 1 -- which is a panic inside the gate, and a thread that panics there
+/// never arrives, so every other thread waits for a round that cannot end.
+pub(crate) fn state_if_bound() -> Option<&'static mut TaskState> {
+    let current = CURRENT.with(std::cell::Cell::get);
+    if current.is_null() {
+        return None;
+    }
+    // Sound: non-null means this thread was bound, and the entry it points at is owned by
+    // the registry for as long as the thread lives.
+    Some(unsafe { &mut *current })
+}
+
 pub(crate) fn state() -> &'static mut TaskState {
     let mut current = CURRENT.with(std::cell::Cell::get);
     if current.is_null() {
@@ -1625,6 +1814,33 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// [8.11]: "The counter advances at each boundary at which the task is closing and ran
+    /// in the round. A task that is idle repaying a budget debt is not counted. When the
+    /// counter reaches `--grace`, the task is stopped."
+    ///
+    /// No registry and no threads: the decision is the rule, and nothing about it needs a
+    /// round to happen in. The `Repaying` case is the one a corpus program cannot reach --
+    /// it takes an operation priced above a whole budget, in a task that is already closing.
+    #[test]
+    fn the_grace_counter_counts_only_the_rounds_a_closing_task_ran() {
+        use sched::Parked::{Outside, Repaying, Yielded};
+        // Ran, and has grace left: the counter advances and nothing else happens.
+        assert_eq!(judge_grace(Yielded, 0, 3), Backstop::Advanced(1));
+        assert_eq!(judge_grace(Yielded, 2, 3), Backstop::Advanced(3));
+        // Blocked on the outside world is still not idle: [8.11] excludes only the debt.
+        assert_eq!(judge_grace(Outside, 0, 3), Backstop::Advanced(1));
+        // Idle repaying a debt: not counted, and not stopped either.
+        assert_eq!(judge_grace(Repaying, 0, 3), Backstop::Untouched);
+        assert_eq!(judge_grace(Repaying, 3, 3), Backstop::Untouched);
+        // The counter has reached the limit.
+        assert_eq!(judge_grace(Yielded, 3, 3), Backstop::Stop);
+        assert_eq!(judge_grace(Yielded, 4, 3), Backstop::Stop);
+        // [8.9] allows `--grace 0` on purpose: stop at the next boundary. Advancing before
+        // the comparison would make this the same as 1, which is a round of grace.
+        assert_eq!(judge_grace(Yielded, 0, 0), Backstop::Stop);
+        assert_eq!(judge_grace(Yielded, 0, 1), Backstop::Advanced(1));
+    }
 
     /// The runtime's state — the task block, the object table, the free list — is one
     /// set per task, and a test exercises the initial task's. Rust's harness runs tests

@@ -725,6 +725,13 @@ struct Function<'p, 'e, 'a> {
     /// because the exit path is emitted as straight-line text and each record writes it
     /// conditionally.
     exit_status: Option<Reg>,
+    /// The exception on its way out of this frame, saved across the deferred calls.
+    ///
+    /// [5.1]: a procedure "exits with the exception from the last call that failed, in place
+    /// of any exception already on its way out" -- so a deferred call that raises *and*
+    /// catches its own exception must leave the outgoing one alone. The task block holds one
+    /// `inflight` field, which such a call overwrites, so the frame keeps its own copy.
+    saved_inflight: Option<Reg>,
     /// `[n x { i64, ptr }]`: the argument block a `spawn` hands the runtime (abi §12.4),
     /// one per procedure and sized for its widest `spawn`.
     ///
@@ -913,6 +920,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             teardown: false,
             defers: Vec::new(),
             exit_status: None,
+            saved_inflight: None,
             spawn_args: None,
         };
         f.body()
@@ -971,6 +979,9 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             let status = self.e.m.reg();
             self.e.m.line(format!("{status} = alloca i32, align 4"));
             self.exit_status = Some(status);
+            let saved = self.e.m.reg();
+            self.e.m.line(format!("{saved} = alloca i32, align 4"));
+            self.saved_inflight = Some(saved);
         }
         for (module, name, argc) in records {
             let recorded = self.e.m.reg();
@@ -2842,6 +2853,18 @@ impl Function<'_, '_, '_> {
                 .line(format!("{status} = call i32 @\"{callee}\"(ptr null)"));
         }
         self.set_teardown_flag(true);
+        // The exception this frame is leaving with, kept out of reach of the clean-up.
+        // A deferred call that raises and catches its own exception overwrites `inflight`,
+        // and without this the frame would unwind carrying whatever the clean-up raised:
+        // a `try ... catch Timeout` inside a deferred call turned a `Closed` that was on its
+        // way out into an uncaught `Timeout`, with a report and an exit status to match.
+        let saved = self.saved_inflight;
+        if let Some(saved) = saved {
+            let at = self.inflight_field();
+            let now = self.e.m.reg();
+            self.e.m.line(format!("{now} = load i32, ptr {at}"));
+            self.e.m.line(format!("store i32 {now}, ptr {saved}"));
+        }
         for index in (0..self.defers.len()).rev() {
             let d = &self.defers[index];
             let (recorded, args, argc) = (d.recorded, d.args, d.argc);
@@ -2896,13 +2919,38 @@ impl Function<'_, '_, '_> {
             self.e
                 .m
                 .line(format!("store i32 {}, ptr {slot}", abi::status::RAISED));
+            // "the exception from the last call that failed": this call's, taken now, so
+            // that a later clean-up that succeeds does not get the credit for it.
+            if let Some(saved) = saved {
+                let at = self.inflight_field();
+                let raised = self.e.m.reg();
+                self.e.m.line(format!("{raised} = load i32, ptr {at}"));
+                self.e.m.line(format!("store i32 {raised}, ptr {saved}"));
+            }
             self.e.m.line(format!("br label %d{}", keep.0));
             self.e.m.flush_left(format!("d{}:", keep.0));
             self.e.m.line(format!("br label %d{}", after.0));
             self.e.m.flush_left(format!("d{}:", after.0));
         }
+        if let Some(saved) = saved {
+            let at = self.inflight_field();
+            let out = self.e.m.reg();
+            self.e.m.line(format!("{out} = load i32, ptr {saved}"));
+            self.e.m.line(format!("store i32 {out}, ptr {at}"));
+        }
         self.set_teardown_flag(false);
         Ok(())
+    }
+
+    /// The address of the task block's `inflight` field (abi §2).
+    fn inflight_field(&mut self) -> Reg {
+        let at = self.e.m.reg();
+        self.e.m.line(format!(
+            "{at} = getelementptr inbounds i8, ptr {}, i64 {}",
+            self.task,
+            abi::task::INFLIGHT
+        ));
+        at
     }
 
     /// Set or clear `flags` bit 2, which suppresses `Closed` [8.11] (abi §2).
