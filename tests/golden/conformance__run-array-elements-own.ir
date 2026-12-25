@@ -29,7 +29,8 @@ types
   11 refarray 10
   12 fixed(20,2)
   13 refarray 12
-  14 File
+  14 fixed(2,2)
+  15 File
 constants
   0 int 0
   1 int 1
@@ -171,7 +172,7 @@ module Elements
     slot 3 : 7
     slot 4 : 2
     slot 5 : 2
-    slot 6 : 14
+    slot 6 : 15
     slot 7 : 6 owns
     slot 8 : 2
     slot 9 : 2

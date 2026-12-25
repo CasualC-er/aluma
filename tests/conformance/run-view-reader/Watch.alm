@@ -1,0 +1,35 @@
+type Price is record value: int; end;
+
+proc reader(v: view of Price)
+var seen: Version;
+var got: ref Price;
+begin
+    seen := 0;
+    while seen < 2 do
+        seen := awaitChange(v, seen);
+        got := latest(v);
+        writeLine(concat(concat("reader saw ", intStr(units(seen))), concat(": ", intStr(got.value))));
+    end;
+end;
+
+proc start()
+var p: publisher of Price;
+var v: view of Price;
+var board: ref Price;
+var r: task;
+begin
+    newView(p, v);
+    r := spawn(reader, v);
+
+    board := new(Price);
+    board.value := 7;
+    publish(p, board);
+    sync();
+
+    board.value := 8;
+    publish(p, board);
+    sync();
+
+    awaitEnd(r);
+    writeLine("done");
+end;

@@ -1063,7 +1063,17 @@ impl Body<'_, '_, '_> {
         } else {
             None
         };
-        let from = self.value(value, computed);
+        // "An `int` acts as a `fixed` of scale 0 when mixed with fixed values" [7.4], and
+        // an assignment is where the two mix: `a := 5` with `a` a `fixed` is the plainest
+        // case there is. A decimal in the heap is a decimal (abi §11.1), so the `int` has
+        // to become one -- the same conversion an argument gets, and for the same reason.
+        // Without it the literal was stored as a bare word where a reference belongs,
+        // which `clang` caught as `store ptr 5` and a program could not have survived.
+        let from = if self.wants_fixed(want) && self.is_int_expr(value) {
+            self.fixed_arg(value)
+        } else {
+            self.value(value, computed)
+        };
         let single = self.single_scale.is_some();
         self.single_scale = None;
         let Some(from) = from else {
@@ -2017,8 +2027,23 @@ impl Body<'_, '_, '_> {
                 .low
                 .expr_ty(left, None)
                 .or_else(|| self.low.expr_ty(right, None));
-            let l = self.value(left, operand)?;
-            let r = self.value(right, operand)?;
+            // "An `int` acts as a `fixed` of scale 0 when mixed with fixed values" [7.4],
+            // and a comparison is one of the places they mix: `seen < 2` with `seen` a
+            // `Version` is the plainest case. Each side is converted on its own, because
+            // either may be the `int` one -- and typing the `int` side at the other's
+            // `fixed` type, which is what this did before, stored a bare word where a
+            // reference belongs.
+            let mixed = self.wants_fixed(operand);
+            let l = if mixed && self.is_int_expr(left) {
+                self.fixed_arg(left)?
+            } else {
+                self.value(left, operand)?
+            };
+            let r = if mixed && self.is_int_expr(right) {
+                self.fixed_arg(right)?
+            } else {
+                self.value(right, operand)?
+            };
             let (l, r) = if swap { (r, l) } else { (l, r) };
             let out = self.temp(bool_);
             if op == BinOp::Identical {
@@ -2051,8 +2076,19 @@ impl Body<'_, '_, '_> {
         } else {
             (Some(ty), Some(ty))
         };
-        let l = self.value(left, lw)?;
-        let r = self.value(right, rw)?;
+        // [7.4] again, for arithmetic: `price + 1` mixes the two and the `int` side has to
+        // become a scale-0 `fixed` before the runtime sees it.
+        let mixed = self.low.ir_types.is_decimal(ty);
+        let l = if mixed && self.is_int_expr(left) {
+            self.fixed_arg(left)?
+        } else {
+            self.value(left, lw)?
+        };
+        let r = if mixed && self.is_int_expr(right) {
+            self.fixed_arg(right)?
+        } else {
+            self.value(right, rw)?
+        };
         let site = self.site(e.span);
         if self.low.ir_types.is_decimal(ty) {
             if op == BinOp::Divide {
@@ -2244,6 +2280,16 @@ impl Body<'_, '_, '_> {
         }
         if name == "receive" || name == "await" {
             return Some(self.receive(call, name == "await"));
+        }
+        // The view operations of [8.12]. `ended` is here only when its argument is a view:
+        // `ended(h)` is a different procedure under the same name, told apart by the type
+        // the checker recorded.
+        if matches!(
+            name,
+            "newView" | "publish" | "latest" | "version" | "awaitChange"
+        ) || (name == "ended" && self.arg_is_view(call))
+        {
+            return Some(self.view_op(call, name, want));
         }
         // `self(queue)` and `link(h)` [8.2], [8.10]. Ordinary library calls, but not on the
         // ordinary path: both answer a `mailbox of R` whose `R` comes from the argument's
@@ -2440,6 +2486,116 @@ impl Body<'_, '_, '_> {
         Some(self.low.ty(reference))
     }
 
+    /// Is this call's first argument a `view of R`? What tells `ended(v)` from `ended(h)`.
+    fn arg_is_view(&self, call: &Call) -> bool {
+        let Some(arg) = call.args.first() else {
+            return false;
+        };
+        let crate::check::Typed::Known(id) = self.low.facts.of(arg) else {
+            return false;
+        };
+        matches!(
+            self.low.types.kind(self.low.types.underlying(id)),
+            TypeKind::View(_)
+        )
+    }
+
+    /// The `R` a view end carries, as the `ref R` the runtime walks.
+    fn view_type(&mut self, end: &Expr) -> Option<ir::TypeId> {
+        let crate::check::Typed::Known(id) = self.low.facts.of(end) else {
+            self.low
+                .gave_up(end.span, "a view whose type the checker did not record");
+            return None;
+        };
+        let under = self.low.types.underlying(id);
+        let r = match self.low.types.kind(under) {
+            TypeKind::View(r) | TypeKind::Publisher(r) => *r,
+            _ => {
+                self.low
+                    .gave_up(end.span, "a view whose record type is not known");
+                return None;
+            }
+        };
+        let reference = self.low.types.find(&TypeKind::Ref(r))?;
+        Some(self.low.ty(reference))
+    }
+
+    /// The view operations of [8.12].
+    ///
+    /// Four of the six are ordinary library calls with a charge in front, for the reason
+    /// the handle operations are: [8.4] gives `newView`, `latest`, `version` and
+    /// `awaitChange` a row each in the thirteen one-step task operations. `publish` is an
+    /// instruction, because it carries the published type and is priced by the runtime
+    /// after the walk. `ended(v)` is emitted under `view$ended`, the name abi §12.1 gives
+    /// it, so that one symbol does not have to guess which `ended` was written.
+    fn view_op(&mut self, call: &Call, name: &str, want: Option<ir::TypeId>) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        if name == "publish" {
+            let publisher = self.value(&call.args[0], None)?;
+            let root = self.value(&call.args[1], None)?;
+            let ty = self.view_type(&call.args[0])?;
+            self.push(ir::Instr::Publish {
+                publisher,
+                root,
+                ty,
+                site,
+            });
+            return None;
+        }
+        if name == "newView" {
+            let publisher = self.value(&call.args[0], None)?;
+            let view = self.value(&call.args[1], None)?;
+            // [8.4]'s one-step row. The charge sits in front of the call, which is where
+            // ir §3.8 puts one for an event an instruction realizes.
+            self.charge(steps::Event::TaskOperation);
+            self.push(ir::Instr::Call {
+                dst: None,
+                module: alm_core::library::MODULE.to_owned(),
+                name: "newView".to_owned(),
+                args: vec![publisher, view],
+                site,
+            });
+            return None;
+        }
+        let view = self.value(&call.args[0], None)?;
+        let mut args = vec![view];
+        if name == "awaitChange" {
+            // `seen` is a `Version`, a `fixed(36, 0)`, so it arrives as a reference to a
+            // decimal object like any other `fixed` argument.
+            let seen = self.value(&call.args[1], None)?;
+            args.push(seen);
+        }
+        self.charge(steps::Event::TaskOperation);
+        let ty = match name {
+            // `latest` answers the `ref R` the view carries, which the checker worked out
+            // and the context holds -- a version is stored at a variable of that type.
+            "latest" => match want {
+                Some(ty) => ty,
+                None => {
+                    self.low.gave_up(
+                        call.span,
+                        "a `latest` whose result has no type to be stored at",
+                    );
+                    return None;
+                }
+            },
+            "ended" => self.low.ir_types.intern(ir::IrType::Bool),
+            // `version` and `awaitChange` answer a `Version`, which is a `fixed(36, 0)`.
+            _ => match want {
+                Some(ty) => ty,
+                None => {
+                    self.low.gave_up(
+                        call.span,
+                        &format!("a `{name}` whose result has no type to be stored at"),
+                    );
+                    return None;
+                }
+            },
+        };
+        let symbol = if name == "ended" { "view$ended" } else { name };
+        self.library_call(symbol, &args, ty, site)
+    }
+
     /// `spawn(body, args...)` [8.1].
     ///
     /// The body is an address, as a procedure argument is [7.2], and the handle comes back
@@ -2542,12 +2698,16 @@ impl Body<'_, '_, '_> {
             ir::IrType::Mailbox(_) => Some(ir::SpawnKind::Mailbox),
             // One word, and its own identity: "`reply` and `view` values are copied by
             // identity" [8.1], and a scalar is its own value.
+            // "`reply` and `view` values are copied by identity" [8.1], and a scalar is
+            // its own value. A `view` is one word like the rest and still needs a kind of
+            // its own: [8.12] clause (d) records the tasks a view was given to, so the
+            // runtime must be able to tell this word from an `int`.
+            ir::IrType::View(_) => Some(ir::SpawnKind::ViewWord),
             ir::IrType::Int
             | ir::IrType::Bool
             | ir::IrType::Char
             | ir::IrType::Byte
-            | ir::IrType::Reply(_)
-            | ir::IrType::View(_) => Some(ir::SpawnKind::Word),
+            | ir::IrType::Reply(_) => Some(ir::SpawnKind::Word),
             // "An `inbox` or a `task` cannot be an argument" [8.1]; the checker reports it,
             // and lowering one would hand another task a queue it must not have.
             ir::IrType::Inbox(_) | ir::IrType::Task => {
@@ -2555,13 +2715,17 @@ impl Body<'_, '_, '_> {
                     .gave_up(span, "an `inbox` or a `task` as a `spawn` argument");
                 None
             }
+            // "A `File`, `Listener` or `publisher` argument must be a variable. It is
+            // **moved**: the variable becomes `nil` when the call succeeds" [8.1], [8.12].
+            // The checker has already required the variable; what is left is to tell the
+            // runtime to empty it.
+            ir::IrType::File | ir::IrType::Listener | ir::IrType::Publisher(_) => {
+                Some(ir::SpawnKind::Moved)
+            }
             other => {
                 let what = match other {
                     ir::IrType::Fixed { .. } => {
                         "a `fixed`, whose limbs are heap storage                                                  with no descriptor of their own"
-                    }
-                    ir::IrType::File | ir::IrType::Listener | ir::IrType::Publisher(_) => {
-                        "a `File`, `Listener` or `publisher`, which [8.1] *moves* rather                          than copies"
                     }
                     ir::IrType::Tap(_) | ir::IrType::TapArray(_) => {
                         "a `tap`, which would name an object in another task's heap"
@@ -2821,6 +2985,16 @@ impl Body<'_, '_, '_> {
         }
         let want = self.low.expr_ty(e, None);
         self.value(e, want)
+    }
+
+    /// Does this destination hold a `fixed`, so that an `int` must be converted [7.4]?
+    fn wants_fixed(&self, want: Option<ir::TypeId>) -> bool {
+        want.is_some_and(|t| {
+            matches!(
+                self.low.ir_types.get(self.low.ir_types.underlying(t)),
+                ir::IrType::Fixed { .. }
+            )
+        })
     }
 
     /// Is this argument an `int` rather than a `fixed`?

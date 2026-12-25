@@ -297,7 +297,7 @@ is what makes "alongside" checkable.
       the call": a copy deferred to the boundary would see the rest of the creator's round.
 - [x] The `inbox` form of `start` [9.1] — the initial task has no `spawn` to have been bound
       at, so `alm_start` asks the runtime for its own inbox word (`alm_inbox`, abi §7).
-- [ ] `spawn`: moves of `File`/`Listener`/`publisher` with nothing moved on failure,
+- [x] `spawn`: moves of `File`/`Listener`/`publisher` with nothing moved on failure,
       `mailbox` holder registration, `DeadTask` refusal for marked or ended targets
       [8.1, 8.10]. Lowering reports each of the three resource types as not-yet-lowered,
       naming the move as what it waits for; a `mailbox` argument passes as a word today, so
@@ -382,10 +382,26 @@ is what makes "alongside" checkable.
       slot 0, because stopping a task is a thread that never runs again and that one is the
       process's own. What the stop has to do for the initial task is exit with 130 or 143, and
       a signal is the only thing that can make it closing.
-- [ ] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
-- [ ] Version immutability; `ReadOnly` on writes through a version reference [8.12]
-- [ ] View charging: owner, reader in full, message-carried references, and the after-owner-ends charge to every task given the view [8.12]
+- [x] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
+- [x] Version immutability; `ReadOnly` on writes through a version reference [8.12].
+      Every object of a version carries `READ_ONLY_HANDLE` (-2) in its prefix, and the
+      backend emits a load, a compare and a branch in front of every write *through a
+      reference* -- a frame slot cannot be in a version, which is what keeps the check off
+      every local assignment (abi SS12.5).
+- [x] View charging: owner, reader in full, message-carried references, and the
+      after-owner-ends charge to every task given the view [8.12]. Descriptor member kind 4
+      is what lets the copy walk notice a `view` word inside a message, and spawn-argument
+      kind 4 the same for a `spawn`.
 - [ ] `share` initialization: pseudo-task 0, depth-first module order, read-only copy into the shared region, `ReadOnly` on writes, the `BadContext` operation set, `--init-steps`/`--init-memory`/`--shared-memory`, init failure before round 1 [4.2]
+- [ ] A version's storage is reclaimed when the last reader drops its reference [8.12].
+      Given back at process exit instead. Releasing a read-only object is a no-op -- it has
+      to be, or the first reader to overwrite its variable would take the version from every
+      other -- so nothing tells the runtime when the last reader is done. The *charging* of
+      [8.12] is exact; only the reclamation is late (abi SS12.5).
+- [ ] An ended task's queued messages are released rather than dropped [8.3 step 3]. The
+      queue is drained at the boundary, but a queue holds roots and the descriptor of each
+      message's type is the *receiver's* code's, so the objects cannot be walked from there.
+      Also given back at process exit.
 - [ ] `now()` sampled once per round; `sleep`; `round()`; `sleepRounds`; the waiting rules [9.6]
 - [ ] `random(n)` per the pinned algorithm, per task, from seed + task number (D12)
 - [ ] Property test: same program, many runs, randomized thread scheduling, identical output

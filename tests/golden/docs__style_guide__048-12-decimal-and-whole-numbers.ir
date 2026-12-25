@@ -23,7 +23,8 @@ types
   5 taparray 0
   6 fixed(12,2)
   7 named DecimalAndWholeNumbers::Dollars 6
-  8 fixed(1,0)
+  8 fixed(2,2)
+  9 fixed(1,0)
 constants
   0 int 0
   1 int 1
@@ -43,7 +44,7 @@ module DecimalAndWholeNumbers
     slot 2 : 7 param
     slot 3 : 2
     slot 4 : 2
-    slot 5 : 8 owns
+    slot 5 : 9 owns
     slot 6 : 6 owns
     slot 7 : 6 owns
     slot 8 : 6 owns

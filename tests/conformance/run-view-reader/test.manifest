@@ -1,0 +1,23 @@
+# name: a reader blocks on `awaitChange` and sees each version in turn
+# source: documentation/language_reference.md:8.12
+mode = run
+main = Watch.alm
+# [8.12]: "`awaitChange(v, seen)`: block until the version number is above `seen`, and
+# return it." The reader is a second task, given the view as a `spawn` argument -- "A `view`
+# is passed to other tasks in a message or as a `spawn` argument" -- and it reads a version
+# the owner never handed it directly.
+#
+# Two publishes in two rounds, so the reader wakes twice and the numbers it is given are 1
+# and 2: "Version numbers count visible versions." The pairing of number with value is what
+# the case is for -- a reader woken by version 2 that then read version 1 would print `2: 7`
+# -- and so is the fact that the reader runs at all, since `awaitChange` is [8.3] step 10's
+# "a view it reads has changed".
+#
+# `awaitEnd(r)` rather than a bare return: the parent's own clean-up would cancel the reader
+# [8.11], and this case is about what the reader saw, not about how it was stopped.
+exit = 0
+
+[stdout]
+reader saw 1: 7
+reader saw 2: 8
+done

@@ -25,6 +25,7 @@ mod report;
 mod sched;
 mod stdlib;
 mod text;
+mod view;
 
 /// The task block of `abi.md` §2.
 #[repr(C)]
@@ -857,9 +858,65 @@ pub(crate) fn record_ended_tasks() {
         }
     }
     let table = slots_at_boundary();
-    for slot in now {
-        table[slot].end();
+    for slot in &now {
+        table[*slot].end();
     }
+    // "their queues are discarded and their views end" [8.3] step 3.
+    for slot in now {
+        discard_queue_of(slot);
+        // [8.12] clause (d): "a `view` costs 1 plus the units of its last version for
+        // every task that can reach it ... When the owner ends, it adds the size of the
+        // last version to those tasks' units allocated since (8.5) and checks the limits
+        // at that boundary."
+        //
+        // Added to the holder's live size, which is the counter this runtime checks
+        // against the limit, and the check is made here rather than left to the holder's
+        // next allocation: the clause says "at that boundary", and a holder that is over
+        // may never allocate again. `OutOfMemory` is owed rather than raised for the
+        // reason every boundary exception is -- the task is parked, and `deliver_to_self`
+        // is the only door into it.
+        for (holder, units) in view::end_views_of(slot) {
+            let number = match slots_at_boundary()[holder].state.as_mut() {
+                Some(state) => {
+                    state.block.live = state.block.live.saturating_add(units);
+                    if state.block.live <= state.block.limit {
+                        continue;
+                    }
+                    state.block.number
+                }
+                None => continue,
+            };
+            owe_exception(number, alm_core::Predefined::OutOfMemory as i64);
+        }
+    }
+}
+
+/// A queue's objects, released when the task that would have received them has ended
+/// [8.3] step 3.
+///
+/// The messages are objects of *this* task's heap -- step 5 adopted them into its table --
+/// so they are released here rather than discarded as a `Copied` is. The task's thread is
+/// gone, so nothing else will ever do it.
+fn discard_queue_of(slot: usize) {
+    let Some(state) = slots_at_boundary()[slot].state.as_mut() else {
+        return;
+    };
+    // Drained rather than walked, so a release that somehow re-entered could not see the
+    // same root twice.
+    let roots: Vec<*mut u8> = state.queue.drain(..).collect();
+    let _ = roots;
+    // The descriptor of each message's type is not recorded with the message -- a queue
+    // holds roots and the *receiver's* code knows the type -- so the objects cannot be
+    // walked from here. They are given back when the process exits; `TODO.md` records it.
+}
+
+/// Is this task running a `share` initializer [4.2]?
+///
+/// Always false until the `share` slice: pseudo-task 0 does not exist yet, so no task can
+/// be in one. The three operations [8.12] refuses there ask this rather than nothing, so
+/// that filling the slice is one function and not a hunt through the view code.
+pub(crate) fn in_share_initializer() -> bool {
+    false
 }
 
 /// This task's own inbox value [8.2].
@@ -1593,6 +1650,14 @@ pub unsafe extern "C" fn alm_release(place: *mut *mut u8, ty: *const TypeDesc) -
     }
     let payload = unsafe { *place };
     if payload.is_null() {
+        return 0;
+    }
+    // An object of a published version is given back to nobody [8.12]. The place is
+    // cleared, because the caller is overwriting it and the word must not stay a reference
+    // the next release would walk again; nothing else happens, and nothing is counted as
+    // freed, because this task never owned the storage. See `message::READ_ONLY_HANDLE`.
+    if unsafe { crate::message::is_read_only(payload) } {
+        unsafe { *place = std::ptr::null_mut() };
         return 0;
     }
     let mut freed = 0;

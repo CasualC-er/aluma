@@ -151,6 +151,12 @@ pub enum SlotKind {
     /// A record or fixed-length array that contains references. Walked by its own type
     /// descriptor rather than by this table, because the shape is recursive.
     Aggregate = 3,
+    /// A `view of R` word [8.12]. Copied verbatim like `Plain` -- "`reply` and `view`
+    /// values are copied by identity" [8.2] -- and *noticed*, because clause (d) charges
+    /// "the set of tasks that were given it, by a message or a `spawn` argument". A copy
+    /// that could not tell a view word from an `int` would never record the receiver as a
+    /// holder, and the view would cost nobody anything once its owner ended.
+    ViewWord = 4,
 }
 
 impl SlotKind {
@@ -191,6 +197,14 @@ pub mod spawn {
     pub const MAILBOX: i64 = 1;
     /// A `ref R`: the graph is copied through the descriptor in the same entry.
     pub const GRAPH: i64 = 2;
+    /// A `view of R`: the word is passed through and the new task is recorded as a holder
+    /// of the view [8.12].
+    pub const VIEW: i64 = 4;
+    /// A `File`, a `Listener` or a `publisher of R`: the word is passed through and the
+    /// caller's place is cleared, which is [8.1]'s move. The runtime clears it, because
+    /// "the variable becomes `nil` when the call succeeds" and only the runtime knows
+    /// whether it did.
+    pub const MOVED: i64 = 3;
 }
 
 pub mod sym {
@@ -309,6 +323,13 @@ pub mod object {
     pub const HANDLE: i64 = -8;
     /// A tap is `(handle << 32) | generation`, so each gets half of a word.
     pub const GENERATION_BITS: u32 = 32;
+    /// The handle word of an object inside a published version [8.12].
+    ///
+    /// Handles index a `Vec`, so no table entry can have it. Two rules are read from this
+    /// one word: `alm_release` gives such an object back to nobody, and a write through a
+    /// reference into one raises `ReadOnly`. -1 is a detached message copy, which step 5
+    /// of the boundary gives a real handle to; -2 is never given one.
+    pub const READ_ONLY_HANDLE: i64 = -2;
 }
 
 /// The `open` modes of [9.3], as the integer the compiler passes and the runtime reads.
@@ -505,11 +526,12 @@ mod tests {
         assert_eq!(SlotKind::Owns as u32, 1);
         assert_eq!(SlotKind::Borrows as u32, 2);
         assert_eq!(SlotKind::Aggregate as u32, 3);
+        assert_eq!(SlotKind::ViewWord as u32, 4);
 
         let doc = abi_md();
         let rows = table(&doc, "## 4. Procedure descriptors");
         let kinds: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(kinds, vec!["0", "1", "2", "3"], "the documented kinds");
+        assert_eq!(kinds, vec!["0", "1", "2", "3", "4"], "the documented kinds");
     }
 
     #[test]

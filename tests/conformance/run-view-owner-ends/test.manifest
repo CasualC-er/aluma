@@ -1,0 +1,26 @@
+# name: a view outlives its owner, and the next `awaitChange` raises `DeadTask`
+# source: documentation/language_reference.md:8.12
+mode = run
+main = Gone.alm
+# [8.12]: "If the owner ends, the last version stays readable and `ended` is true. A reader
+# woken by the last publish sees that version, and its next `awaitChange` raises `DeadTask`."
+#
+# All three sentences, in that order. The owner publishes once and returns; the reader --
+# here the initial task, which made the view and gave the `publisher` away -- then finds
+# `ended(v)` true, reads 5 out of a version whose owner is gone, and is refused when it asks
+# for a newer one.
+#
+# The order of `awaitChange`'s two answers is what this pins. [8.12] gives a newer version
+# even when the owner has ended, so `DeadTask` is only for a reader with nothing left to
+# see: asking after `version(v)` means there is nothing newer, and a runtime that checked
+# `ended` first would print `DeadTask` for a reader that still had a version coming.
+#
+# The `publisher` moves at the `spawn` -- "The `publisher` moves only as a `spawn`
+# argument" [8.12], which is [8.1]'s move -- so `p` is `nil` here afterwards and the initial
+# task holds only the reading end.
+exit = 0
+
+[stdout]
+owner ended
+last 5
+DeadTask

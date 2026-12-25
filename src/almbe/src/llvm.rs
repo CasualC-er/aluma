@@ -350,7 +350,12 @@ impl Emitter<'_> {
             types.get(types.underlying(ty)),
             IrType::Tap(_) | IrType::TapArray(_)
         );
-        let kind = if tap {
+        // A `view` word is plain storage that the copy walk has to *notice* [8.12]; see
+        // `abi::SlotKind::ViewWord`.
+        let view = matches!(types.get(types.underlying(ty)), IrType::View(_));
+        let kind = if view {
+            abi::SlotKind::ViewWord
+        } else if tap {
             abi::SlotKind::Borrows
         } else if aggregate && owns {
             abi::SlotKind::Aggregate
@@ -359,7 +364,7 @@ impl Emitter<'_> {
         } else {
             abi::SlotKind::Plain
         };
-        let described = if kind == abi::SlotKind::Plain {
+        let described = if matches!(kind, abi::SlotKind::Plain | abi::SlotKind::ViewWord) {
             "ptr null".to_owned()
         } else {
             format!("ptr {}", self.descriptor_of(ty)?)
@@ -692,6 +697,17 @@ struct Function<'p, 'e, 'a> {
     /// Place register → the type stored there, which `load` and `store` need and the IR
     /// does not carry: a place register's type is its base's field's or element's.
     place_tys: BTreeMap<u32, TypeId>,
+    /// Place register → the heap object it lies inside, for [8.12]'s `ReadOnly`.
+    ///
+    /// "A version cannot be changed: a write through a reference into one raises
+    /// `ReadOnly`. There is no static check" -- so the check is at the write, and the
+    /// thing checked is the *object's* prefix, not the place. Only a place reached
+    /// through a reference has an entry: a frame slot cannot be in a version, and a field
+    /// of an inline record inherits the entry of the object that record is part of.
+    /// The site is the one the `Field` or `Elem` carried: a `ReadOnly` is a failure of
+    /// the expression that reached into the version, which is where [7.5]'s report should
+    /// point, and `store` has no site of its own to offer.
+    place_base: BTreeMap<u32, (Reg, ir::Site)>,
     /// The task block, loaded once per procedure (abi §2). The handler dispatch reads
     /// `inflight` through it.
     task: Reg,
@@ -863,6 +879,14 @@ impl<'p, 'a> Function<'p, '_, 'a> {
     }
 
     fn store(&mut self, place: Place, ty: &str, value: &str) -> Result<(), NotYet> {
+        // [8.12]: a write through a reference into a published version raises `ReadOnly`.
+        // Only a place reached through a reference is checked -- a frame slot cannot be in
+        // a version, and that is also what keeps the check off every local assignment.
+        if let Place::Computed(n) = place
+            && let Some((object, site)) = self.place_base.get(&n).copied()
+        {
+            self.read_only_check(object, site)?;
+        }
         let ptr = self.place_ptr(place)?;
         if self.is_byte(place) {
             // Narrowed on the way in. Truncation cannot lose anything a program can
@@ -913,6 +937,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             words,
             places: BTreeMap::new(),
             place_tys: BTreeMap::new(),
+            place_base: BTreeMap::new(),
             task: Reg(0),
             regions,
             here: Vec::new(),
@@ -1710,9 +1735,17 @@ impl Function<'_, '_, '_> {
                     let (kind, ty) = match a.kind {
                         ir::SpawnKind::Word => (0, "ptr null".to_owned()),
                         ir::SpawnKind::Mailbox => (1, "ptr null".to_owned()),
+                        ir::SpawnKind::ViewWord => (4, "ptr null".to_owned()),
                         ir::SpawnKind::Graph(ty) => {
                             (2, format!("ptr {}", self.e.descriptor_of(ty)?))
                         }
+                        // The third field of the row is the descriptor for a graph and
+                        // the *caller's place* for a move: a moved argument has no
+                        // descriptor, and the runtime needs somewhere to write the `nil`
+                        // that [8.1]'s "the variable becomes `nil`" calls for. One field
+                        // serving both is abi §12.4's own arrangement, and the kind says
+                        // which it holds.
+                        ir::SpawnKind::Moved => (3, format!("ptr {}", self.place_ptr(a.word)?)),
                     };
                     rows.push((word, kind, ty));
                 }
@@ -1759,6 +1792,24 @@ impl Function<'_, '_, '_> {
                         i64::from(*inbox),
                         params
                     ),
+                )
+            }
+            // `publish(pub, root)` [8.12]: the same shape as a `send`, and for the same
+            // reason -- the snapshot is the copy walk, so it needs the descriptor.
+            Instr::Publish {
+                publisher,
+                root,
+                ty,
+                site,
+            } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                let end = self.place_ptr(*publisher)?;
+                let graph = self.place_ptr(*root)?;
+                self.store_site(*site);
+                let callee = self.e.library("publish")?;
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!("ptr null, ptr {end}, ptr {graph}, ptr {descriptor}"),
                 )
             }
             Instr::Send {
@@ -2399,6 +2450,9 @@ impl Function<'_, '_, '_> {
             };
             self.nil_check(loaded, site)?;
             at = loaded;
+            self.place_base.insert(dst, (loaded, site));
+        } else {
+            self.inherit_base(dst, base);
         }
         let place = if offset == 0 {
             at
@@ -2511,6 +2565,14 @@ impl Function<'_, '_, '_> {
         ));
         self.places.insert(dst, place);
         self.place_tys.insert(dst, element);
+        match inline {
+            // An inline array *is* part of its base's storage, so a version object it sits
+            // in is the base's version object.
+            Some(_) => self.inherit_base(dst, base),
+            None => {
+                self.place_base.insert(dst, (object, site));
+            }
+        }
         Ok(())
     }
 
@@ -2623,6 +2685,58 @@ impl Function<'_, '_, '_> {
     }
 
     /// Raise `NilReference` if a reference is `nil` [7.5].
+    /// Carry a base's version object to a place inside the same storage.
+    ///
+    /// A field of an inline record, or an element of an inline array, is part of the
+    /// enclosing object and not an object of its own -- so whether a write to it is a write
+    /// into a version is the enclosing object's question, already answered.
+    fn inherit_base(&mut self, dst: u32, base: Place) {
+        let Place::Computed(n) = base else {
+            // A frame slot: a local, a parameter or a temporary, none of which can be
+            // storage inside a published version.
+            return;
+        };
+        if let Some(found) = self.place_base.get(&n).copied() {
+            self.place_base.insert(dst, found);
+        }
+    }
+
+    /// [8.12]: "A version cannot be changed: a write through a reference into one raises
+    /// `ReadOnly`."
+    ///
+    /// The check is on the *object*, because that is where the answer is: every object of a
+    /// published version carries `READ_ONLY_HANDLE` in its prefix (abi §11), which no
+    /// object of a task's heap can have. One load, one compare and a branch, in front of
+    /// every write through a reference.
+    ///
+    /// [8.4] charges nothing for it, and that is right rather than an omission: the table
+    /// is the language's price list and "an implementation may lay objects out however it
+    /// likes as long as it counts by this table". The check is this backend's way of
+    /// answering a question the language asks, not a step the program took.
+    fn read_only_check(&mut self, object: Reg, site: ir::Site) -> Result<(), NotYet> {
+        let header = self.e.m.reg();
+        self.e.m.line(format!(
+            "{header} = getelementptr inbounds i8, ptr {object}, i64 {}",
+            abi::object::HANDLE
+        ));
+        let handle = self.e.m.reg();
+        self.e.m.line(format!("{handle} = load i64, ptr {header}"));
+        let frozen = self.e.m.reg();
+        self.e.m.line(format!(
+            "{frozen} = icmp eq i64 {handle}, {}",
+            abi::object::READ_ONLY_HANDLE
+        ));
+        let ok = self.e.m.reg();
+        self.e.m.line(format!(
+            "br i1 {frozen}, label %w{}, label %w{}",
+            frozen.0, ok.0
+        ));
+        self.e.m.flush_left(format!("w{}:", frozen.0));
+        self.raise_predefined(alm_core::Predefined::ReadOnly, site)?;
+        self.e.m.flush_left(format!("w{}:", ok.0));
+        Ok(())
+    }
+
     fn nil_check(&mut self, reference: Reg, site: ir::Site) -> Result<(), NotYet> {
         let empty = self.e.m.reg();
         self.e

@@ -116,6 +116,9 @@ mod op {
     /// A `spawn` with arguments. One without them is a `CALL` and stays one: this opcode
     /// is for the per-argument descriptors and the body thunk (ir §3.9).
     pub const SPAWN: u8 = 0x62;
+    /// `publish(pub, root)` [8.12]. An opcode for the reason `SEND` is one: the snapshot is
+    /// the same walk as a message copy, so it carries the published type (ir §3.9).
+    pub const PUBLISH: u8 = 0x63;
 }
 
 /// Constant-pool tags, in the order of `ir.md` §2.3.
@@ -655,8 +658,22 @@ impl Writer {
                             self.byte(2);
                             self.type_id(ty);
                         }
+                        crate::ir::SpawnKind::Moved => self.byte(3),
+                        crate::ir::SpawnKind::ViewWord => self.byte(4),
                     }
                 }
+                self.site(*site);
+            }
+            Instr::Publish {
+                publisher,
+                root,
+                ty,
+                site,
+            } => {
+                self.byte(op::PUBLISH);
+                self.place(*publisher);
+                self.place(*root);
+                self.type_id(*ty);
                 self.site(*site);
             }
             Instr::Send {
@@ -1456,6 +1473,8 @@ impl Reader<'_> {
                         0 => crate::ir::SpawnKind::Word,
                         1 => crate::ir::SpawnKind::Mailbox,
                         2 => crate::ir::SpawnKind::Graph(self.type_id("a spawn argument type")?),
+                        3 => crate::ir::SpawnKind::Moved,
+                        4 => crate::ir::SpawnKind::ViewWord,
                         other => {
                             return Err(ReadError::Unknown {
                                 at,
@@ -1475,6 +1494,12 @@ impl Reader<'_> {
                     site: self.site()?,
                 }
             }
+            op::PUBLISH => Instr::Publish {
+                publisher: self.place()?,
+                root: self.place()?,
+                ty: self.type_id("a published type")?,
+                site: self.site()?,
+            },
             op::SEND => Instr::Send {
                 target: self.place()?,
                 message: self.place()?,

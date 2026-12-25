@@ -1260,7 +1260,7 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         // `receive` by the release it may have to do first, and neither count exists until
         // the runtime has walked the graph. Both are charged there, as a release is
         // (ADR-006), so there is no charge in front of either for the verifier to place.
-        Instr::Send { .. } | Instr::Receive { .. } => None,
+        Instr::Send { .. } | Instr::Receive { .. } | Instr::Publish { .. } => None,
         // [8.4] prices a `spawn` at "1 plus the copy price of the copied arguments". The
         // charge in front of the instruction is the 1; the copy price is the runtime's,
         // for the reason `send`'s is.
@@ -1415,6 +1415,9 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         Instr::Send {
             target, message, ..
         } => vec![(*target, "the queue"), (*message, "the message")],
+        Instr::Publish {
+            publisher, root, ..
+        } => vec![(*publisher, "the publisher"), (*root, "the graph")],
         // `into` is read as well as written: the runtime releases what it held before it
         // assigns [7.6], so a place that was never written is one this would walk.
         Instr::Receive { inbox, into, .. } => {

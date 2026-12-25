@@ -50,6 +50,13 @@ pub(crate) struct Copied {
     objects: Vec<Detached>,
     /// The graph's size in units, which is what [8.5] charges the receiver.
     units: i64,
+    /// Every `view` word the graph carries [8.12] clause (d): "The runtime keeps, for each
+    /// view, the set of tasks that were given it, by a message or a `spawn` argument."
+    ///
+    /// Collected during the walk and applied when the copy is adopted, because the walk is
+    /// the only place the words are seen and adoption is the only place the receiving task
+    /// is known -- a copy is detached in between and belongs to nobody.
+    views: Vec<i64>,
 }
 
 // A `Copied` is moved between threads: the sender makes it and the boundary adopts it.
@@ -63,6 +70,33 @@ impl Copied {
     /// which is "one step for each object plus one step for each 16 units, rounded up".
     pub(crate) fn price(&self) -> i64 {
         alm_core::steps::copy_price(self.objects.len() as u64, self.units.max(0) as u64) as i64
+    }
+
+    /// The graph's size in units [8.5], for a caller that charges before adopting.
+    pub(crate) fn units(&self) -> i64 {
+        self.units
+    }
+
+    /// Make this copy a published version: read-only, and owned by no task [8.12].
+    ///
+    /// The allocations are deliberately not recorded anywhere that could free them. "A
+    /// version lives while any task can reach it", and a reader keeps one alive by holding
+    /// an ordinary reference into it, which nothing counts: the liveness this would need
+    /// is a count per version of the readers that took a `latest` of it, and nothing in
+    /// the language tells a runtime when a reader has dropped its reference, because
+    /// releasing a read-only object is a no-op. So a version's storage is given back when
+    /// the process exits and not before. The *charging* of [8.12] is exact; only the
+    /// reclamation is late, and `TODO.md` records it.
+    pub(crate) fn seal(self) -> Sealed {
+        for o in &self.objects {
+            // Sound: `base` is this object's prefix, as `copy_object` allocated it.
+            unsafe { o.base.add(8).cast::<i64>().write(READ_ONLY_HANDLE) };
+        }
+        Sealed {
+            root: self.root,
+            units: self.units,
+            objects: self.objects.len() as i64,
+        }
     }
 
     /// Give the copy back to the allocator. For a message that does not fit [8.5] and for
@@ -93,6 +127,7 @@ pub(crate) unsafe fn copy(payload: *mut u8, ty: *const TypeDesc) -> Option<Copie
         root: std::ptr::null_mut(),
         objects: Vec::new(),
         units: 0,
+        views: Vec::new(),
     };
     if payload.is_null() {
         // `send(mb, nil)` copies nothing. The message is still a message: the receiver
@@ -160,6 +195,30 @@ unsafe fn copy_object(payload: *mut u8, ty: *const TypeDesc, out: &mut Copied) -
 /// `Vec`, so `-1` is not one of them. Step 5 overwrites it.
 const NO_HANDLE: i64 = -1;
 
+/// The handle word of an object inside a published version [8.12].
+///
+/// A version belongs to no task's table: "A version cannot be changed", and it is read by
+/// every task that holds the view, so it cannot be an object of any one heap. The sentinel
+/// is what both of the rules that follow from that are read from:
+///
+/// - `alm_release` gives a read-only object back to nobody. A reader's `ref` into a
+///   version is an owner as far as the generated code is concerned -- `latest` answers "a
+///   read-only reference" and a program stores it in an ordinary variable -- so releasing
+///   one has to be a no-op rather than a free, or the first reader to overwrite its
+///   variable would take the version away from every other.
+/// - a write through a reference into one raises `ReadOnly`. The backend's check reads
+///   this word (abi SS11).
+pub(crate) const READ_ONLY_HANDLE: i64 = -2;
+
+/// Is this object part of a published version?
+///
+/// # Safety
+/// `payload` is a live object's payload pointer.
+pub(crate) unsafe fn is_read_only(payload: *mut u8) -> bool {
+    !payload.is_null()
+        && unsafe { payload.sub(PREFIX).add(8).cast::<i64>().read() } == READ_ONLY_HANDLE
+}
+
 /// Walk the references of one object, copying what they own [7.6], [8.2].
 ///
 /// The shape is `alm_release`'s, and deliberately so: the two walks must agree about which
@@ -220,6 +279,16 @@ unsafe fn copy_member(from: *mut u8, to: *mut u8, m: Member, out: &mut Copied) -
         // only for an array type, and an inline array's row carries its own count.
         let length = unsafe { inline_length(m.ty) };
         unsafe { copy_members(from, to, m.ty, length, out)? };
+        return Some(());
+    }
+    if m.kind == abi::SlotKind::ViewWord as i32 {
+        // "`reply` and `view` values are copied by identity" [8.2], so the word in the
+        // verbatim copy is already right. What this row is for is the *noticing*: clause
+        // (d) of [8.12] needs the receiver recorded as a holder of this view.
+        let word = unsafe { from.cast::<i64>().read() };
+        if word != 0 && !out.views.contains(&word) {
+            out.views.push(word);
+        }
         return Some(());
     }
     // Kind 0 holds no references, and kind 2 is a borrow or a tap -- neither of which can
@@ -386,7 +455,7 @@ pub(crate) fn deliver() {
             continue;
         }
         if let Some(state) = crate::live_task_at_boundary(to) {
-            adopt(state, copied, from);
+            adopt(state, to, copied, from);
         } else {
             // "a message that is still queued when a task ends is discarded" [8.2], and a
             // receiver that is already gone is the same case seen a round earlier. The
@@ -404,7 +473,11 @@ pub(crate) fn deliver() {
 /// an argument is "copied as a message is copied (8.2)". What differs is only who is told
 /// when it does not fit -- the sender, for a message; the new task itself, for an argument
 /// it was spawned with -- so the limit is checked here and the telling is the caller's.
-pub(crate) fn adopt_into(state: &mut crate::TaskState, copied: Copied) -> Option<*mut u8> {
+pub(crate) fn adopt_into(
+    state: &mut crate::TaskState,
+    slot: usize,
+    copied: Copied,
+) -> Option<*mut u8> {
     let block = state.block_at_boundary();
     if block.live.saturating_add(copied.units) > block.limit {
         copied.discard();
@@ -412,6 +485,11 @@ pub(crate) fn adopt_into(state: &mut crate::TaskState, copied: Copied) -> Option
     }
     block.live = block.live.saturating_add(copied.units);
     let root = copied.root;
+    // [8.12] clause (d): the receiver can now reach every view this message carried, so it
+    // is one of the tasks the last version will be charged to when the owner ends.
+    for w in &copied.views {
+        crate::view::note_holder(*w, slot);
+    }
     // Each object gets a handle in *this* task's table, which is what makes it an ordinary
     // object of this heap: a `tap` of it resolves here, and releasing it frees it here.
     for o in copied.objects {
@@ -422,18 +500,33 @@ pub(crate) fn adopt_into(state: &mut crate::TaskState, copied: Copied) -> Option
     Some(root)
 }
 
-fn adopt(state: &mut crate::TaskState, copied: Copied, from: i64) {
+fn adopt(state: &mut crate::TaskState, slot: usize, copied: Copied, from: i64) {
     // "Queued messages count toward the receiving task's memory limit (8.5). When the
     // messages sent in a round are appended to a queue (8.3) and one does not fit, it is
     // discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`."
     // "Queued messages count toward the receiving task's memory limit (8.5). When the
     // messages sent in a round are appended to a queue (8.3) and one does not fit, it is
     // discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`."
-    match adopt_into(state, copied) {
+    match adopt_into(state, slot, copied) {
         Some(root) => state.queue_at_boundary().push_back(root),
         None => crate::owe_exception(from, alm_core::Predefined::OutOfMemory as i64),
     }
 }
+
+/// A published version: a sealed graph that every holder of the view reads [8.12].
+pub(crate) struct Sealed {
+    /// The version's root, as a reader sees it.
+    pub(crate) root: *mut u8,
+    /// Its size in units, which is what [8.12] charges the owner and every reader.
+    pub(crate) units: i64,
+    /// How many objects it holds, for the copy price of a `latest` [8.4], [8.5].
+    pub(crate) objects: i64,
+}
+
+// Sound for the reason a `Copied` is: a sealed version is read-only for the rest of the
+// program, so every thread that reaches it only reads.
+unsafe impl Send for Sealed {}
+unsafe impl Sync for Sealed {}
 
 /// A task's queue of receivable messages [8.2].
 ///

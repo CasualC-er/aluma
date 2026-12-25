@@ -100,6 +100,15 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("await", 3, true),
     // `answer(r, m)` is `send` through a reply [8.2], so it takes the descriptor too.
     p("answer", 3, false),
+    // [8.12] Views. `newView(pub, v)` writes both of its arguments, so both are places
+    // the way every abi §5 parameter is, and the call answers nothing. `publish` takes the
+    // published type's descriptor as a trailing argument for the reason `send` does: the
+    // snapshot is the same walk as a message copy (abi §13).
+    p("newView", 2, false),
+    p("publish", 3, false),
+    p("latest", 1, true),
+    p("version", 1, true),
+    p("awaitChange", 2, true),
     // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
     // table, so none of them is one of [9]'s polymorphic built-ins.
     p("band", 2, true),
@@ -157,6 +166,12 @@ pub const EMITTED: &[InRuntime] = &[
     p("fixed$sign", 1, true),
     p("fixed$units", 1, true),
     p("fixed$whole", 2, true),
+    // [8.12] `ended(v)`. A *second* symbol, not `ended(h)` with another argument type: the
+    // two answer questions about different things, and the word they are given is read
+    // against different tables, so one symbol would have to guess which was written. Only
+    // the compiler knows, from the argument's type, and it emits the name to match -- which
+    // is exactly what an emitted helper is for.
+    p("view$ended", 1, true),
     // `fromUnits(n, k)` [9.5], and the `int`-to-`fixed` conversion that [7.4]'s "an
     // `int` counts as scale 0" needs, which is the same procedure with `k` of 0.
     p("fixed$fromUnits", 2, true),

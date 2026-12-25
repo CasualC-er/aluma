@@ -1964,12 +1964,30 @@ impl Checker<'_, '_> {
             // The handle operations of [8.10]. Each takes a `task` -- with or without an
             // `R`, unlike `send` and `link` -- and `ended`, `closing` and `failed` answer
             // a `bool` where `cancel`, `disown` and `awaitEnd` answer nothing.
+            // `ended` is two procedures under one name [8.10], [8.12]: `ended(h)` asks
+            // about a task and `ended(v)` about a view's owner. Told apart by the
+            // argument's type, which is the only thing that distinguishes them -- both
+            // take one word and both answer a `bool`.
+            "ended" if self.is_view_arg(&args) => self.view_query(call, &args, "ended"),
             "ended" | "closing" | "failed" => self.handle_query(call, &args),
             "cancel" | "disown" | "awaitEnd" => {
                 self.handle_act(call, &args);
                 Typed::Unknown
             }
             "answer" => self.answer(call, &args),
+            // The view operations of [8.12]. Each relates a `view of R` or a
+            // `publisher of R` to an `R`, which is the same thing no signature can state.
+            "newView" => {
+                self.new_view(call, &args);
+                Typed::Unknown
+            }
+            "publish" => {
+                self.publish(call, &args);
+                Typed::Unknown
+            }
+            "latest" => self.latest(call, &args),
+            "version" => self.view_query(call, &args, "version"),
+            "awaitChange" => self.await_change(call, &args),
             // `send`, `receive` and `await` [8.2]. All three relate the message type to
             // the queue's, which no signature can state: the `R` of `task of R` has to
             // match the `R` of the message, and only the call site knows both.
@@ -2272,6 +2290,204 @@ impl Checker<'_, '_> {
         let want = *r;
         self.message_arg(call, args, 1, want);
         Typed::Unknown
+    }
+
+    // -- Views [8.12] ----------------------------------------------------------
+
+    /// Is the first argument a `view of R`? What tells `ended(v)` from `ended(h)`.
+    ///
+    /// Only a `view`, never a `publisher`: [8.12] gives `ended` a `view` and the owner has
+    /// no use for the question -- it is the owner.
+    fn is_view_arg(&self, args: &[Typed]) -> bool {
+        let Some(Typed::Known(id)) = args.first().copied() else {
+            return false;
+        };
+        matches!(
+            self.types.kind(self.types.underlying(id)),
+            TypeKind::View(_)
+        )
+    }
+
+    /// The `R` of a `view of R` or a `publisher of R`, with a diagnostic if it is neither.
+    ///
+    /// `which` names the end the operation wants, because getting the two the wrong way
+    /// round is the mistake this catches: `publish` through a `view` and `latest` of a
+    /// `publisher` are both a program that has the ends confused, and naming the one it
+    /// wanted is what says which way.
+    fn view_end(&mut self, call: &Call, args: &[Typed], at: usize, owner: bool) -> Option<TypeId> {
+        let Typed::Known(got) = args[at] else {
+            return None;
+        };
+        let found = match self.types.kind(self.types.underlying(got)) {
+            TypeKind::View(r) if !owner => Some(*r),
+            TypeKind::Publisher(r) if owner => Some(*r),
+            _ => None,
+        };
+        if found.is_none() {
+            let want = if owner { "publisher of R" } else { "view of R" };
+            self.diags.error(
+                call.args[at].span,
+                format!(
+                    "`{}` takes a `{want}`, and this is {} [8.12]",
+                    call.callee.name.text,
+                    self.types.describe(got)
+                ),
+            );
+        }
+        found
+    }
+
+    /// `newView(pub, v)` [8.12]: "create a pair and assign its two ends to the variables
+    /// `pub` and `v`".
+    ///
+    /// Both arguments are written, so both must be places -- and they must be the two ends
+    /// of the *same* `R`, which is the one thing a signature could not have said.
+    fn new_view(&mut self, call: &Call, args: &[Typed]) {
+        if !self.arity(call, &[2], "`newView(pub, v)`, a publisher and a view") {
+            return;
+        }
+        let publisher = self.view_end(call, args, 0, true);
+        let view = self.view_end(call, args, 1, false);
+        // Both ends are *written*, so both must be places a program can write to. The
+        // same requirement [8.1] puts on a moved `spawn` argument, for the same reason:
+        // the call assigns to the variable and an expression is not one.
+        for at in 0..2 {
+            let variable = match &call.args[at].kind {
+                ExprKind::Designator(d) => self.is_variable(d),
+                _ => false,
+            };
+            if !variable {
+                self.diags.error(
+                    call.args[at].span,
+                    "`newView` assigns its two ends to its arguments, so each must be a \
+                     variable [8.12]"
+                        .to_owned(),
+                );
+            }
+        }
+        if let (Some(p), Some(v)) = (publisher, view)
+            && self.types.underlying(p) != self.types.underlying(v)
+        {
+            self.diags.error(
+                call.span,
+                format!(
+                    "`newView` makes the two ends of one view, so they carry the same \
+                     record: this publisher carries {} and this view {} [8.12]",
+                    self.types.describe(p),
+                    self.types.describe(v)
+                ),
+            );
+        }
+    }
+
+    /// `publish(pub, root)` [8.12]: "make the graph reachable from the reference `root`
+    /// the new version of the view".
+    ///
+    /// The content rule is [8.12]'s own and stricter than a message's: "A published graph
+    /// may contain plain data. It may not contain a `mailbox`, `reply`, `view`, `inbox`,
+    /// `publisher`, `task`, `File`, `Listener` or `tap`." `restrict::Use::Published` is
+    /// that list.
+    fn publish(&mut self, call: &Call, args: &[Typed]) {
+        if !self.arity(
+            call,
+            &[2],
+            "`publish(pub, root)`, a publisher and a reference",
+        ) {
+            return;
+        }
+        let Some(r) = self.view_end(call, args, 0, true) else {
+            return;
+        };
+        // The same shape as a message's argument: a `ref R`, and not an `R`, because a
+        // record is not a value a program can hold [7.6].
+        let Typed::Known(got) = args[1] else {
+            return;
+        };
+        let reference = self.types.find(&TypeKind::Ref(r));
+        if reference != Some(got) {
+            let shown = reference.map_or_else(
+                || format!("a reference to {}", self.types.describe(r)),
+                |id| self.types.describe(id),
+            );
+            self.diags.error(
+                call.args[1].span,
+                format!(
+                    "the published graph must be {shown}, which is what this view \
+                     carries, and this is {} [8.12]",
+                    self.types.describe(got)
+                ),
+            );
+            return;
+        }
+        if let Some(bad) =
+            crate::restrict::offender(self.types, r, crate::restrict::Use::Published)
+        {
+            self.diags.error(
+                call.args[1].span,
+                crate::restrict::why(crate::restrict::Use::Published, &bad),
+            );
+        }
+    }
+
+    /// `latest(v)` [8.12]: "a read-only reference to the current version, or `nil` before
+    /// the first one".
+    fn latest(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1], "`latest(v)`, a view") {
+            return Typed::Unknown;
+        }
+        let Some(r) = self.view_end(call, args, 0, false) else {
+            return Typed::Unknown;
+        };
+        match self.types.find(&TypeKind::Ref(r)) {
+            Some(id) => Typed::Known(id),
+            None => {
+                self.diags.error(
+                    call.span,
+                    format!(
+                        "this answers a reference to {}, and the program declares no such \
+                         type: a version has to be given to a variable of that type [8.12]",
+                        self.types.describe(r)
+                    ),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    /// `version(v)` and `ended(v)` [8.12]: one view argument, and an answer that does not
+    /// depend on `R`.
+    ///
+    /// The answer is given whether or not the argument checked out, for the reason
+    /// `handle_query`'s is: a second error about the `if` around it would name a line that
+    /// is not the one to change.
+    fn view_query(&mut self, call: &Call, args: &[Typed], name: &str) -> Typed {
+        let shape = if name == "version" {
+            "`version(v)`, a view"
+        } else {
+            "`ended(v)`, a view"
+        };
+        if self.arity(call, &[1], shape) {
+            self.view_end(call, args, 0, false);
+        }
+        if name == "version" {
+            // "the number of the current version as a `Version`", which [8.12] makes
+            // `fixed(36, 0)`.
+            return Typed::number(Num::Fixed { scale: 0 });
+        }
+        self.find_predefined(TypeKind::Bool)
+    }
+
+    /// `awaitChange(v, seen)` [8.12]: "block until the version number is above `seen`, and
+    /// return it".
+    fn await_change(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[2], "`awaitChange(v, seen)`, a view and a version") {
+            return Typed::number(Num::Fixed { scale: 0 });
+        }
+        self.view_end(call, args, 0, false);
+        // `seen` is a `Version`, which is a `fixed(36, 0)`; an `int` counts as one, since
+        // [7.4] makes "an `int` act as a `fixed` of scale 0".
+        self.number_arg(call, args, 1, "awaitChange");
+        Typed::number(Num::Fixed { scale: 0 })
     }
 
     /// `ended(h)`, `closing(h)` and `failed(h)` [8.10]: questions about a child.

@@ -137,6 +137,13 @@ Static, emitted once per procedure, in a read-only section:
 | 1 | an owning reference — released, then the word zeroed |
 | 2 | a borrow or a tap — never released (ir §4, [7.2], [7.6]) |
 | 3 | an aggregate containing references — walked by its own type descriptor |
+| 4 | a `view of R` word — not released, and *noticed* by the copy walk ([8.12], §12.5) |
+
+Kind 4 is plain storage as far as the release walk is concerned: a view word owns nothing
+and freeing it would mean nothing. It exists for the **copy** walk, which has to tell a view
+word from an `int` so that [8.12] clause (d) can record the receiving task as a holder of
+the view. A release that treated it as kind 0 and a copy that treated it as kind 4 are both
+right; one number serves both because the walks read the same rows.
 
 Kinds 1 and 2 are distinct and must stay distinct: releasing a borrow frees the caller's
 object, which is the single worst thing this ABI could get wrong. The IR's slot map
@@ -602,6 +609,11 @@ several of [9.5]'s numeric ones need something the source text does not write:
   limit already means something else. These two carry the limit and the untimed forms call
   `readLine` and `readBytes`, rather than one symbol taking a sentinel it could not tell
   from a program's own argument.
+- `ended(h)` [8.10] and `ended(v)` [8.12] are two procedures under one name. The word each
+  takes is one word either way, and each reads it against a different table -- the task
+  registry or the view table -- so a single symbol would have to guess which was written.
+  Only the compiler knows, from the argument's type, so the view form is emitted under a
+  name of its own.
 
 Giving those a public name would make `std` answer to names [9] does not define, and
 `almc` would then have to reproduce each one. So each is named with a `$` in it, which no
@@ -623,6 +635,7 @@ Alúma identifier can contain [2]: generated code calls them and a program canno
 | `alm.std.fixed$parse` | `s`, `k`, `rounded` | `fixed` of scale `k`; `FormatError`, `NilReference`, `LostPrecision` |
 | `alm.std.file$readLine` | `f`, `timeout` | `String` or `nil`; `Timeout`, `NegativeSize`, `IOError`, `BadEncoding` |
 | `alm.std.file$readBytes` | `f`, `n`, `timeout` | `ref array of byte` or `nil`; the same |
+| `alm.std.view$ended` | `v` | `bool`, true once the owner has ended [8.12] |
 
 `mode` is the rounding-mode byte of `ir.md` §3.3, the same encoding the artifact carries.
 `fixed$whole` is **not** a rounding step: [7.4] lists the rounding steps and these three
@@ -702,12 +715,34 @@ alm.std.spawn(ptr %out, ptr thunk, i64 inbox, i64 argc, ptr args) -> i32
 an `inbox of R`, which the runtime binds itself [8.1]. `args` points at `argc` entries of
 
 ```
-{ i64 word, ptr ty }
+{ i64 word, i64 kind, ptr ty }
 ```
 
-one per parameter in declaration order: `word` is the argument's value, and `ty` is the
-descriptor (§13) of a `ref R` argument whose graph is copied, or null for a word passed
-through. When `inbox` is 1 the first entry is **not read** — the runtime fills word 0 with
+one per parameter in declaration order. `word` is the argument's value and `kind` says what
+the runtime does with it, which is [8.1]'s own division of the argument types:
+
+| `kind` | Argument | What the runtime does |
+|---|---|---|
+| 0 | a scalar or a `reply` | passes the word through — "copied by identity" |
+| 1 | a `mailbox of R` | passes it, and makes the new task a holder of the task it names [8.10] |
+| 2 | a `ref R` | copies the graph through `ty`, "as a message is copied (8.2)" |
+| 3 | a `File`, `Listener` or `publisher of R` | passes it, and clears the caller's place |
+| 4 | a `view of R` | passes it, and records the new task as a holder of the view [8.12] |
+
+`ty` is the descriptor (§13) for kind 2, the **caller's place** for kind 3, and null
+otherwise. One field serving two purposes is deliberate: a moved argument has no descriptor,
+and the move needs somewhere to write the `nil` that "the variable becomes `nil` when the
+call succeeds" [8.1] calls for. The runtime does the clearing, not the caller — "when the
+call succeeds" is a condition only the runtime can test, and a `spawn` that raised after the
+caller had emptied its variable would have lost the file to nobody. It happens past every
+refusal in the call and before the handle is written, which is what [8.1]'s "a `spawn` that
+raises moves nothing" means in code.
+
+Kinds 1 and 4 are both "a word, and one thing recorded", and both need a kind of their own
+for the same reason: the runtime cannot tell a handle from an `int` by looking at it, and the
+holder sets of [8.10] and [8.12] are built from exactly these arguments.
+
+When `inbox` is 1 the first entry is **not read** — the runtime fills word 0 with
 the task's own handle at step 4, which is the first moment that handle exists.
 
 Because the flag and the count are immediates, this call cannot be declared the way §5
@@ -778,6 +813,61 @@ whichever thread reached the counter first; the number is "ordered by the creato
 and then by creation order", computed at the boundary by sorting. Nothing may read one for
 the other — step 1 of [8.3] writes output "in task-number order" and so sorts by number,
 not by slot.
+
+### 12.5 Views [8.12]
+
+A **view** is one word, `(index << 32) | 1`, naming a cell in a program-wide table — the
+same shape a reply has, and a program-wide table for the same reason: a `view` is read by
+every task that was given it, and none of them shares a heap with the owner.
+
+`publisher of R` and `view of R` are **the same word**. "They stand to each other as `inbox`
+and `mailbox` do", so what differs is what a program may do with each, which the checker
+decides and the ABI does not represent. The runtime's own check is the one the checker
+cannot make: `publish` asserts that the publishing task is the cell's owner, because a
+program can copy the word even where the type system says it may not hold it.
+
+| Symbol | Arguments after `%out` | Result |
+|---|---|---|
+| `alm.std.newView` | `pub`, `v` | nothing; writes the same word to both places |
+| `alm.std.publish` | `pub`, `root`, `ty` | nothing; `OutOfMemory`, `NilReference`, `BadContext` |
+| `alm.std.latest` | `v` | `ref R` or `nil`; `OutOfMemory`, `NilReference` |
+| `alm.std.version` | `v` | `Version`, a `fixed(36, 0)`; `NilReference` |
+| `alm.std.awaitChange` | `v`, `seen` | `Version`; `Closed`, `DeadTask`, `Timeout`, `BadContext` |
+| `alm.std.view$ended` | `v` | `bool` (§12.1) |
+
+`publish` takes the published type's descriptor as a trailing argument, for the reason
+`send` does: the snapshot is the same walk as a message copy.
+
+A **version belongs to no task's heap.** It is a sealed copy, made by the message walk, with
+every object carrying `READ_ONLY_HANDLE` (-2) in the handle word of its prefix (§11) — a
+value no table entry can have, since handles index a `Vec`. That one word carries both of
+the rules that follow from a version being shared and read-only:
+
+- `alm_release` on such an object clears the place and frees nothing. A reader's reference
+  into a version is an owner as far as generated code is concerned — `latest` answers "a
+  read-only reference" and a program stores it in an ordinary variable — so releasing one
+  has to be a no-op, or the first reader to overwrite its variable would take the version
+  away from every other.
+- a write through a reference into one raises `ReadOnly` [8.12]. `almbe` emits a load, a
+  compare against -2 and a branch in front of **every write through a reference**; a write
+  to a frame slot is not checked, because no slot can be inside a version. [8.4] charges
+  nothing for the check, which is right rather than an omission: the table is the language's
+  price list, and the check is this backend's way of answering a question the language asks
+  rather than a step the program took.
+
+Descriptor member kind 4 (§13) marks a `view` word inside a record, so that the copy walk
+can *notice* one. Copying it is nothing — "`reply` and `view` values are copied by identity"
+[8.2], so the verbatim copy is already right — but [8.12] clause (d) needs the receiving task
+recorded as a holder, and a walk that could not tell the word from an `int` would never
+record it. The words are collected during the walk and applied when the copy is adopted,
+because the walk is the only place they are seen and adoption is the only place the
+receiving task is known: a copy is detached in between and belongs to nobody.
+
+**A version's storage is given back when the process exits.** "A version lives while any
+task can reach it", and a reader keeps one alive by holding an ordinary reference into it,
+which nothing counts — releasing a read-only object is a no-op, so the runtime is never
+told when the last reader has dropped its reference. The *charging* of [8.12] is exact; only
+the reclamation is late.
 
 ## 13. Type descriptors
 

@@ -24,13 +24,13 @@ types
   6 fixed(7,3)
   7 fixed(7,2)
   8 fixed(7,4)
-  9 fixed(1,1)
-  10 File
-  11 fixed(3,3)
+  9 fixed(3,3)
+  10 fixed(1,1)
+  11 File
   12 fixed(2,2)
-  13 fixed(7,0)
-  14 fixed(4,4)
-  15 fixed(1,0)
+  13 fixed(4,4)
+  14 fixed(1,0)
+  15 fixed(7,0)
 constants
   0 int 0
   1 int 1
@@ -69,121 +69,121 @@ module Fixed
     slot 1 : 7 owns
     slot 2 : 8 owns
     slot 3 : 8 owns
-    slot 4 : 9 owns
-    slot 5 : 9 owns
+    slot 4 : 10 owns
+    slot 5 : 10 owns
     slot 6 : 6 owns
-    slot 7 : 10
+    slot 7 : 11
     slot 8 : 1 owns
-    slot 9 : 11 owns
+    slot 9 : 9 owns
     slot 10 : 7 owns
-    slot 11 : 10
+    slot 11 : 11
     slot 12 : 1 owns
     slot 13 : 12 owns
     slot 14 : 12 owns
     slot 15 : 8 owns
-    slot 16 : 10
+    slot 16 : 11
     slot 17 : 1 owns
-    slot 18 : 9 owns
-    slot 19 : 9 owns
-    slot 20 : 13 owns
+    slot 18 : 10 owns
+    slot 19 : 10 owns
+    slot 20 : 15 owns
     slot 21 : 7 owns
-    slot 22 : 10
+    slot 22 : 11
     slot 23 : 1 owns
-    slot 24 : 10
+    slot 24 : 11
     slot 25 : 1 owns
-    slot 26 : 9 owns
-    slot 27 : 9 owns
+    slot 26 : 10 owns
+    slot 27 : 10 owns
     slot 28 : 2
     slot 29 : 2
-    slot 30 : 10
+    slot 30 : 11
     slot 31 : 1 owns
-    slot 32 : 9 owns
-    slot 33 : 9 owns
+    slot 32 : 10 owns
+    slot 33 : 10 owns
     slot 34 : 2
     slot 35 : 2
-    slot 36 : 10
+    slot 36 : 11
     slot 37 : 1 owns
-    slot 38 : 9 owns
-    slot 39 : 9 owns
+    slot 38 : 10 owns
+    slot 39 : 10 owns
     slot 40 : 2
     slot 41 : 2
-    slot 42 : 10
+    slot 42 : 11
     slot 43 : 1 owns
     slot 44 : 12 owns
     slot 45 : 2
-    slot 46 : 10
+    slot 46 : 11
     slot 47 : 2
     slot 48 : 2
     slot 49 : 12 owns
     slot 50 : 1 owns
     slot 51 : 12 owns
-    slot 52 : 14 owns
-    slot 53 : 10
+    slot 52 : 13 owns
+    slot 53 : 11
     slot 54 : 1 owns
-    slot 55 : 10
+    slot 55 : 11
     slot 56 : 1 owns
     slot 57 : 2
     slot 58 : 2
     slot 59 : 2
-    slot 60 : 10
+    slot 60 : 11
     slot 61 : 1 owns
     slot 62 : 2
     slot 63 : 2
-    slot 64 : 10
+    slot 64 : 11
     slot 65 : 1 owns
     slot 66 : 2
     slot 67 : 2
     slot 68 : 2
-    slot 69 : 10
+    slot 69 : 11
     slot 70 : 1 owns
     slot 71 : 2
     slot 72 : 2
     slot 73 : 2
-    slot 74 : 10
+    slot 74 : 11
     slot 75 : 1 owns
-    slot 76 : 9 owns
-    slot 77 : 9 owns
+    slot 76 : 10 owns
+    slot 77 : 10 owns
     slot 78 : 2
-    slot 79 : 10
+    slot 79 : 11
     slot 80 : 1 owns
     slot 81 : 12 owns
     slot 82 : 2
     slot 83 : 12 owns
     slot 84 : 2
     slot 85 : 2
-    slot 86 : 15 owns
+    slot 86 : 14 owns
     slot 87 : 2
     slot 88 : 7 owns
-    slot 89 : 10
+    slot 89 : 11
     slot 90 : 1 owns
     slot 91 : 12 owns
     slot 92 : 2
     slot 93 : 2
-    slot 94 : 15 owns
+    slot 94 : 14 owns
     slot 95 : 2
     slot 96 : 7 owns
-    slot 97 : 10
+    slot 97 : 11
     slot 98 : 1 owns
-    slot 99 : 10
+    slot 99 : 11
     slot 100 : 12 owns
     slot 101 : 12 owns
     slot 102 : 1 owns
-    slot 103 : 10
+    slot 103 : 11
     slot 104 : 12 owns
     slot 105 : 1 owns
-    slot 106 : 10
+    slot 106 : 11
     slot 107 : 2
     slot 108 : 1 owns
     slot 109 : 1 owns
     slot 110 : 2
     slot 111 : 2
     slot 112 : 7 owns
-    slot 113 : 10
+    slot 113 : 11
     slot 114 : 1 owns
-    slot 115 : 10
+    slot 115 : 11
     slot 116 : 1 owns
     slot 117 : 2
-    slot 118 : 10
+    slot 118 : 11
     slot 119 : 1 owns
     slot 120 : 2
     slot 121 : 2

@@ -62,6 +62,13 @@ pub(crate) enum Parked {
     /// this very boundary still looks blocked, and every two-task program in the corpus
     /// deadlocked one round before it finished.
     AwaitingEnd(usize),
+    /// Blocked in `awaitChange(v, seen)` [8.12]: waiting for a version above `seen` of the
+    /// view this word names.
+    ///
+    /// Both, for the reason `AwaitingEnd` carries a slot: a version published in the round
+    /// that is ending becomes visible at step 6 of this very boundary, so a reader parked
+    /// here is about to wake and `Deadlock` must not count it as blocked for good.
+    AwaitingChange(i64, i64),
     // An `Ended` reason belongs here too, but the ending slice is what gives it a meaning:
     // a thread that leaves changes the party, and nothing yet changes the party. A variant
     // no code can construct is a promise, not a fact, so it is added with the step 3 that
@@ -303,8 +310,9 @@ fn cross(step: Step, gate: &mut Gate) {
         Step::Output => crate::file::flush_at_boundary(),
         // 2. "Closing tasks whose grace counter has reached `--grace` are stopped" [8.11].
         Step::Grace => crate::run_the_backstop(),
-        // 3. "Tasks that ended are recorded." Only the recording: discarding their
-        //    queues and ending their views is the ending slice's.
+        // 3. "Tasks that ended are recorded; their queues are discarded and their views
+        //    end." Ending a view is [8.12] clause (d): its other holders are charged its
+        //    last version at this boundary.
         Step::Ended => crate::record_ended_tasks(),
         // 4. `spawn`'s new tasks are numbered [8.1], and [8.9]'s two program-wide
         //    limits are checked here, in that order.
@@ -313,8 +321,10 @@ fn cross(step: Step, gate: &mut Gate) {
         //    queues, ordered by the sender's task number and then by send order." Answers
         //    are the reply slice's.
         Step::Messages => crate::message::deliver(),
-        // 6. Published versions become visible [8.12]. Phase 6, views.
-        Step::Versions => {}
+        // 6. "Published versions become visible" [8.12]. The only place a view's current
+        //    version and version number change, which is what makes a version number a
+        //    count of *visible* versions however many times the owner published in a round.
+        Step::Versions => crate::view::make_versions_visible(),
         // 7. Cancels and signals [8.11]. Phase 6, the ending slice.
         Step::Cancels => apply_cancels(),
         // 8. The failures of tasks that ended [8.6]. So far only of tasks that never
@@ -417,6 +427,10 @@ fn detect_deadlock(gate: &Gate) {
             // [8.3] step 10: a blocked task becomes runnable if "a child it waits for has
             // ended". It ends this round, at step 3, several steps before this one.
             Parked::AwaitingEnd(child) => seen.get(child).is_none_or(|c| !c.ended),
+            // [8.3] step 10: "a view it reads has changed or ended". Step 6 has run, so a
+            // version published this round is already visible, and an owner that ended was
+            // recorded at step 3.
+            Parked::AwaitingChange(view, since) => !crate::view::has_news(view, since),
             // Yielded, Repaying, Outside: all runnable or waiting for the outside world.
             _ => false,
         };
@@ -507,7 +521,20 @@ pub(crate) enum Argument {
     Link { word: i64, held: usize },
     /// Plain data, "copied as a message is copied (8.2)" [8.1].
     Graph(crate::message::Copied),
+    /// A `view of R`: one word, and the new task becomes a holder of the view [8.12].
+    View(i64),
+    /// A `File`, a `Listener` or a `publisher of R`: one word, and the caller's place is
+    /// cleared once the call has succeeded [8.1], [8.12].
+    ///
+    /// The place travels with the word rather than being emptied at the call site, because
+    /// "the variable becomes `nil` when the call succeeds" -- a `spawn` that raised after
+    /// the caller had emptied its own variable would have lost the file to nobody.
+    Moved { word: i64, place: *mut i64 },
 }
+
+// Sound for the reason `Copied` is `Send`: a moved argument's place belongs to the calling
+// task's frame, and only the calling thread -- inside this call -- ever writes through it.
+unsafe impl Send for Argument {}
 
 /// A task numbered at this boundary whose thread has not been started yet.
 struct Starting {
@@ -738,6 +765,19 @@ fn number_new_tasks(gate: &mut Gate) {
         for a in p.args {
             match a {
                 Argument::Word(w) => words.push(w),
+                // Moved at the call, where the caller's variable was emptied. Nothing is
+                // left to do but hand the word on -- except for a `publisher`, whose view
+                // the new task now owns: [8.12] clause (d) charges "the set of tasks that
+                // were given it, by a message or a `spawn` argument, and the owner", and
+                // the owner has just changed.
+                Argument::View(word) => {
+                    crate::view::note_holder(word, p.slot);
+                    words.push(word);
+                }
+                Argument::Moved { word, place: _ } => {
+                    crate::view::move_owner(word, p.slot);
+                    words.push(word);
+                }
                 // "The runtime records them when `spawn` is called" [8.10] -- recorded
                 // here, at the boundary, because the holder is the *new* task and a slot
                 // is a task only once step 4 has filled it. The judgement that let it
@@ -762,7 +802,7 @@ fn number_new_tasks(gate: &mut Gate) {
                 Argument::Graph(copied) => {
                     let state = crate::live_task_at_boundary(p.slot)
                         .expect("the slot was filled immediately above");
-                    match crate::message::adopt_into(state, copied) {
+                    match crate::message::adopt_into(state, p.slot, copied) {
                         Some(root) => words.push(root as i64),
                         None => {
                             refused = true;
@@ -1650,6 +1690,83 @@ pub unsafe extern "C" fn await_end(_out: *mut i64, handle: *const i64) -> i32 {
     abi::status::OK
 }
 
+/// `awaitChange(v, seen)` -- [8.12]: "block until the version number is above `seen`, and
+/// return it. It is an interruption point. If the owner has ended and there is nothing
+/// newer, it raises `DeadTask`."
+///
+/// The order of the three answers is the spec's, and it is not the order the words are in:
+/// a newer version is answered *even when the owner has already ended*, because "a reader
+/// woken by the last publish sees that version, and its next `awaitChange` raises
+/// `DeadTask`". Only a reader with nothing left to see is refused.
+///
+/// # Safety
+/// `view` is a place holding a `view of R`, `seen` a place holding a `ref` to a `fixed`
+/// version number, and `out` the place for the result.
+#[unsafe(export_name = "alm.std.awaitChange")]
+pub unsafe extern "C" fn await_change(
+    out: *mut *mut u8,
+    view: *const i64,
+    seen: *const *const u8,
+) -> i32 {
+    if crate::in_share_initializer() {
+        // "`newView`, `publish` and `awaitChange` raise `BadContext` in a `share`
+        // initializer" [8.12].
+        crate::raise(alm_core::Predefined::BadContext);
+        return abi::status::RAISED;
+    }
+    // Sound: places of the caller's.
+    let word = unsafe { view.read() };
+    let since_object = unsafe { seen.read() };
+    if word == 0 || since_object.is_null() {
+        crate::raise(alm_core::Predefined::NilReference);
+        return abi::status::RAISED;
+    }
+    // Sound: a live `fixed` object, as `dec::write` lays one out.
+    // A `seen` too large for an `i64` is a number no view will ever reach, so the
+    // reader waits for ever -- which is what the program asked for.
+    let since = unsafe { crate::dec::read(since_object) }
+        .to_i64()
+        .unwrap_or(i64::MAX);
+    loop {
+        // "`Closed` wins over a changed version at `awaitChange` (8.11)" -- checked before
+        // the view is looked at, which is what "wins over" means: a reader with a version
+        // waiting still gets `Closed`.
+        if crate::closing_here() {
+            crate::raise(alm_core::Predefined::Closed);
+            return abi::status::RAISED;
+        }
+        if crate::grace_time_used_up() {
+            crate::raise(alm_core::Predefined::Timeout);
+            return abi::status::RAISED;
+        }
+        match crate::view::change_since(word, since) {
+            crate::view::Change::Now(n) => {
+                let object = crate::dec::write(&alm_core::decimal::Decimal::from_i64(n));
+                if object.is_null() {
+                    return abi::status::RAISED;
+                }
+                // Sound: the caller's place for a reference.
+                unsafe { out.write(object) };
+                return abi::status::OK;
+            }
+            crate::view::Change::Dead => {
+                crate::raise(alm_core::Predefined::DeadTask);
+                return abi::status::RAISED;
+            }
+            crate::view::Change::NoSuchView => {
+                crate::raise(alm_core::Predefined::NilReference);
+                return abi::status::RAISED;
+            }
+            crate::view::Change::Wait => {}
+        }
+        crate::park_as(Parked::AwaitingChange(word, since));
+        let status = deliver_to_self();
+        if status != abi::status::OK {
+            return status;
+        }
+    }
+}
+
 /// `replyTo(queue, n)` -- [8.2]: "returns a reply to the task's own inbox `queue` that
 /// takes up to `n`".
 ///
@@ -1863,6 +1980,24 @@ pub unsafe extern "C" fn spawn(
             values.push(Argument::Word(a.word));
             continue;
         }
+        if a.kind == abi::spawn::VIEW {
+            // [8.12] clause (d): the new task will be able to reach this view, so it joins
+            // the set the last version is charged to. Recorded at step 4 rather than here,
+            // for the reason a `mailbox` holder is: a slot is a task only once step 4 has
+            // filled it.
+            values.push(Argument::View(a.word));
+            continue;
+        }
+        if a.kind == abi::spawn::MOVED {
+            // "A `File`, `Listener` or `publisher` argument must be a variable. It is
+            // **moved**: the variable becomes `nil` when the call succeeds" [8.1]. The
+            // third field of the row is the place, not a descriptor (abi §12.4).
+            values.push(Argument::Moved {
+                word: a.word,
+                place: a.ty as *mut i64,
+            });
+            continue;
+        }
         if a.kind == abi::spawn::MAILBOX {
             if a.word == 0 {
                 // [8.2]: "The zero value is `nil`, and sending to it raises
@@ -1906,6 +2041,16 @@ pub unsafe extern "C" fn spawn(
         if status != abi::status::OK {
             discard_arguments(values);
             return status;
+        }
+    }
+    // "The variable becomes `nil` when the call succeeds", so the clearing is here: past
+    // every refusal above and before the handle is written. [8.1] also says "a `spawn` that
+    // raises moves nothing", which is what putting it after them means.
+    for v in &values {
+        if let Argument::Moved { place, .. } = v {
+            // Sound: a place of the caller's for a one-word value, which the backend filled
+            // from `place_ptr` (abi §12.4).
+            unsafe { place.write(0) };
         }
     }
     let handle = create(shape, flag, values);

@@ -1,0 +1,28 @@
+# name: `latest` charges the reader the whole version
+# source: documentation/language_reference.md:8.12
+mode = run
+main = Cost.alm
+options = --memory 400
+# [8.12] (b): "A reader is charged the full size of everything it can reach in a version,
+# counted once however many references point to it, as if it held a copy. `latest` is an
+# allocation point."
+#
+# A `Block` is 65 units by [8.4]'s table -- 1 for the record's header and 64 for the inline
+# array, since a "fixed-length array of `n` elements of `T`" is "n × size(T)". The reader
+# holds five of them, 325 units of its 400, and the version is 65 more: 390 fits and 390
+# plus a second reader's worth would not, so the refusal is the version's own cost and not
+# the five blocks'.
+#
+# This is the clause that would be easiest to leave out and never notice. The version is the
+# *owner's* storage -- a reader holding a reference into it allocates nothing of its own --
+# so a runtime that handed the pointer back uncounted would pass every other view case in
+# the corpus and print `read it` here. Mutation-tested that way.
+#
+# The owner's own charge is clause (a), which this does not separate out: it publishes 65
+# units while holding 65, well inside the same limit.
+exit = 0
+
+[stdout]
+reader filled up
+reader OutOfMemory
+owner done

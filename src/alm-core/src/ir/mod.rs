@@ -556,6 +556,22 @@ pub enum SpawnKind {
     Mailbox,
     /// A `ref R`: the graph is copied through this descriptor.
     Graph(TypeId),
+    /// A `view of R`: one word, copied by identity, and the new task becomes a holder of
+    /// the view [8.12].
+    ///
+    /// A `Word` with one thing recorded, exactly as `Mailbox` is: clause (d) charges "the
+    /// set of tasks that were given it, by a message or a `spawn` argument", so the runtime
+    /// has to be able to tell this word from an `int`.
+    ViewWord,
+    /// A `File`, a `Listener` or a `publisher of R`: one word, and the sender's place is
+    /// cleared [8.1], [8.12].
+    ///
+    /// A word like `Word`, and a *move* rather than a copy: "A `File`, `Listener` or
+    /// `publisher` argument must be a variable. It is **moved**: the variable becomes
+    /// `nil` when the call succeeds." So the runtime does the clearing, not the caller --
+    /// "when the call succeeds" is a condition only the runtime can test, and a `spawn`
+    /// that raised after the caller had emptied its variable would have lost the file.
+    Moved,
 }
 
 /// One IR instruction (`ir.md` §3).
@@ -829,6 +845,19 @@ pub enum Instr {
         /// terms of the other -- "sends the message `m` to the task that made the reply, as
         /// `send` does" -- and [8.3] step 5 appends both in one order.
         reply: bool,
+        site: Site,
+    },
+    /// `publish(pub, root)` [8.12]: take a snapshot, to become visible at [8.3] step 6.
+    ///
+    /// An instruction and not a `Call` for the reason `Send` is one: the snapshot is the
+    /// same walk as a message copy, so it carries the published type, which a call's
+    /// argument list cannot. The step charge is the runtime's too -- [8.12] prices
+    /// `publish` "as a copy of the graph", a count that does not exist until the walk is
+    /// done.
+    Publish {
+        publisher: Place,
+        root: Place,
+        ty: TypeId,
         site: Site,
     },
     /// `receive(inbox, m)` [8.2]: take the oldest receivable message, or answer false.
@@ -1369,9 +1398,23 @@ pub fn instr_text(i: &Instr) -> String {
                     SpawnKind::Graph(ty) => format!("{} : t{}", place_text(a.word), ty.0),
                     SpawnKind::Mailbox => format!("{} link", place_text(a.word)),
                     SpawnKind::Word => place_text(a.word),
+                    SpawnKind::Moved => format!("{} moved", place_text(a.word)),
+                    SpawnKind::ViewWord => format!("{} view", place_text(a.word)),
                 })
                 .collect::<Vec<_>>()
                 .join(", "),
+            site.0
+        ),
+        Instr::Publish {
+            publisher,
+            root,
+            ty,
+            site,
+        } => format!(
+            "publish {}, {} : t{} @{}",
+            place_text(*publisher),
+            place_text(*root),
+            ty.0,
             site.0
         ),
         Instr::Send {

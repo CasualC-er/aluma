@@ -1,0 +1,20 @@
+# name: a write through a reference into a version raises `ReadOnly`
+# source: documentation/language_reference.md:8.12
+mode = run
+main = Frozen.alm
+# [8.12]: "A version cannot be changed: a write through a reference into one raises
+# `ReadOnly`." [7.6]'s own note says there is no static check, so this is a run-time
+# refusal and the program catches it.
+#
+# The second half is the other side of the same rule: "`publish` takes a snapshot of the
+# graph at the call, so the owner can go on changing its own copy." The owner writes 11
+# through `board` and the version still reads 7, which is what makes the snapshot a
+# snapshot. A runtime that published by reference rather than by copy would print `own 11`
+# and `version 11`, and one that froze the owner's own graph would raise `ReadOnly` at the
+# write to `board` instead.
+exit = 0
+
+[stdout]
+ReadOnly
+own 11
+version 7

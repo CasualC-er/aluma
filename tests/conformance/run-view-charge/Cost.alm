@@ -1,0 +1,43 @@
+type Block is record weight: array [64] of int; end;
+
+proc hog(v: view of Block)
+var a: ref Block;
+var b: ref Block;
+var c: ref Block;
+var d: ref Block;
+var e: ref Block;
+var got: ref Block;
+begin
+    # Five blocks of 65 units each is 325, under the task's 400.
+    a := new(Block);
+    b := new(Block);
+    c := new(Block);
+    d := new(Block);
+    e := new(Block);
+    writeLine("reader filled up");
+    # The version is 65 units more, and [8.12] (b) charges the reader "the full size of
+    # everything it can reach in a version ... as if it held a copy".
+    try
+        got := latest(v);
+        writeLine("read it");
+    catch OutOfMemory do
+        writeLine("reader OutOfMemory");
+    end;
+end;
+
+proc start()
+var p: publisher of Block;
+var v: view of Block;
+var board: ref Block;
+var h: task;
+begin
+    newView(p, v);
+    board := new(Block);
+    board.weight[0] := 3;
+    publish(p, board);
+    sync();
+
+    h := spawn(hog, v);
+    awaitEnd(h);
+    writeLine("owner done");
+end;

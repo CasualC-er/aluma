@@ -25,8 +25,9 @@ types
   7 bool
   8 refarray 6
   9 taparray 5
-  10 named Money::Line 1
-  11 File
+  10 fixed(2,2)
+  11 named Money::Line 1
+  12 File
 constants
   0 int 0
   1 int 1
@@ -72,7 +73,7 @@ module Money
       copy p1 s2
       ret
   proc Money::nested params=0 result=- places=3 defers=0
-    slot 0 : 10 owns
+    slot 0 : 11 owns
     slot 1 : 2 owns
     slot 2 : 3
     site 0 "l.price.amount"
@@ -147,7 +148,7 @@ module Money
     slot 3 : 7
     slot 4 : 3
     slot 5 : 3
-    slot 6 : 11
+    slot 6 : 12
     slot 7 : 6 owns
     slot 8 : 3
     slot 9 : 3

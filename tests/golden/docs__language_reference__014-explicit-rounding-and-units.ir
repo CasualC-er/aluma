@@ -24,9 +24,10 @@ types
   6 fixed(7,3)
   7 fixed(7,2)
   8 fixed(7,4)
-  9 fixed(1,1)
-  10 fixed(3,3)
+  9 fixed(3,3)
+  10 fixed(1,1)
   11 fixed(2,2)
+  12 fixed(4,4)
 constants
   0 int 0
   1 int 1
@@ -54,16 +55,16 @@ module ExplicitRoundingAndUnits
     slot 1 : 7 owns
     slot 2 : 8 owns
     slot 3 : 2
-    slot 4 : 9 owns
-    slot 5 : 9 owns
+    slot 4 : 10 owns
+    slot 5 : 10 owns
     slot 6 : 6 owns
-    slot 7 : 10 owns
+    slot 7 : 9 owns
     slot 8 : 7 owns
     slot 9 : 11 owns
     slot 10 : 11 owns
     slot 11 : 8 owns
-    slot 12 : 9 owns
-    slot 13 : 9 owns
+    slot 12 : 10 owns
+    slot 13 : 10 owns
     slot 14 : 2
     slot 15 : 2
     slot 16 : 11 owns

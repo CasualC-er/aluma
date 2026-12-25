@@ -23,9 +23,13 @@ types
   5 taparray 0
   6 fixed(7,2)
   7 fixed(9,4)
-  8 fixed(7,4)
-  9 fixed(7,3)
-  10 fixed(7,1)
+  8 fixed(2,2)
+  9 fixed(4,4)
+  10 fixed(7,4)
+  11 fixed(3,3)
+  12 fixed(7,3)
+  13 fixed(1,1)
+  14 fixed(7,1)
 constants
   0 int 0
   1 int 1
@@ -52,15 +56,15 @@ module Round
     slot 6 : 7 owns
     slot 7 : 6 owns
     slot 8 : 7 owns
-    slot 9 : 8 owns
+    slot 9 : 10 owns
     slot 10 : 6 owns
-    slot 11 : 8 owns
+    slot 11 : 10 owns
     slot 12 : 6 owns
     slot 13 : 2
     slot 14 : 6 owns
-    slot 15 : 9 owns
+    slot 15 : 12 owns
     slot 16 : 6 owns
-    slot 17 : 10 owns
+    slot 17 : 14 owns
     slot 18 : 6 owns
     site 0 "1v00"
     site 1 "a := 1v00"

@@ -1,0 +1,169 @@
+program main=Pub
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Pub::Price { value:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Pub::Price 0
+  8 publisher 7
+  9 view 7
+  10 ref 7
+  11 File
+  12 fixed(1,0)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "version "
+  10 int 7
+  11 text "value "
+module std (elided: see conformance__std.ir)
+module Pub
+  proc Pub::start params=0 result=- places=2 defers=0
+    slot 0 : 8
+    slot 1 : 9
+    slot 2 : 10 owns
+    slot 3 : 10 owns
+    slot 4 : 11
+    slot 5 : 3 owns
+    slot 6 : 3 owns
+    slot 7 : 3 owns
+    slot 8 : 12 owns
+    slot 9 : 1
+    slot 10 : 10 owns
+    slot 11 : 1
+    slot 12 : 11
+    slot 13 : 3 owns
+    slot 14 : 3 owns
+    slot 15 : 3 owns
+    slot 16 : 12 owns
+    slot 17 : 1
+    slot 18 : 10 owns
+    slot 19 : 11
+    slot 20 : 3 owns
+    slot 21 : 3 owns
+    slot 22 : 3 owns
+    site 0 "newView(p, v)"
+    site 1 "writeLine(concat(\"version \", intStr(units(version(v)))))"
+    site 2 "\"version \""
+    site 3 "units(version(v))"
+    site 4 "version(v)"
+    site 5 "intStr(units(version(v)))"
+    site 6 "concat(\"version \", intStr(units(version(v))))"
+    site 7 "new(Price)"
+    site 8 "board := new(Price)"
+    site 9 "board.value"
+    site 10 "7"
+    site 11 "publish(p, board)"
+    site 12 "sync()"
+    site 13 "latest(v)"
+    site 14 "got := latest(v)"
+    site 15 "writeLine(concat(\"value \", intStr(got.value)))"
+    site 16 "\"value \""
+    site 17 "got.value"
+    site 18 "intStr(got.value)"
+    site 19 "concat(\"value \", intStr(got.value))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 task
+      call std::newView(s0, s1) @0
+      charge 1 stmt
+      s4 = call std::stdout() @1
+      charge 2 copy
+      newtext s6 k9 @2
+      charge 1 task
+      s8 = call std::version(s1) @4
+      s9 = call std::fixed$units(s8) @3
+      s7 = call std::intStr(s9) @5
+      s5 = call std::concat(s6, s7) @6
+      call std::writeLine(s4, s5) @1
+      chargedyn release s8
+      release s8 @1
+      chargedyn release s7
+      release s7 @1
+      chargedyn release s6
+      release s6 @1
+      chargedyn release s5
+      release s5 @1
+      charge 1 stmt
+      charge 2 copy
+      new s10 7 @7
+      chargedyn release s2
+      release s2 @7
+      move s2 s10
+      chargedyn release s10
+      release s10 @8
+      charge 1 stmt
+      p0 = field s2 0 ref @9
+      load s11 k10
+      copy p0 s11
+      charge 1 stmt
+      publish s0, s2 : t10 @11
+      charge 1 stmt
+      call std::sync() @12
+      charge 1 stmt
+      s12 = call std::stdout() @1
+      charge 2 copy
+      newtext s14 k9 @2
+      charge 1 task
+      s16 = call std::version(s1) @4
+      s17 = call std::fixed$units(s16) @3
+      s15 = call std::intStr(s17) @5
+      s13 = call std::concat(s14, s15) @6
+      call std::writeLine(s12, s13) @1
+      chargedyn release s16
+      release s16 @1
+      chargedyn release s15
+      release s15 @1
+      chargedyn release s14
+      release s14 @1
+      chargedyn release s13
+      release s13 @1
+      charge 1 stmt
+      charge 1 task
+      s18 = call std::latest(s1) @13
+      chargedyn release s3
+      release s3 @13
+      move s3 s18
+      chargedyn release s18
+      release s18 @14
+      charge 1 stmt
+      s19 = call std::stdout() @15
+      charge 2 copy
+      newtext s21 k11 @16
+      p1 = field s3 0 ref @17
+      s22 = call std::intStr(p1) @18
+      s20 = call std::concat(s21, s22) @19
+      call std::writeLine(s19, s20) @15
+      chargedyn release s22
+      release s22 @15
+      chargedyn release s21
+      release s21 @15
+      chargedyn release s20
+      release s20 @15
+      ret

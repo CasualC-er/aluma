@@ -1,0 +1,27 @@
+type Price is record value: int; end;
+
+proc start()
+var p: publisher of Price;
+var v: view of Price;
+var board: ref Price;
+var got: ref Price;
+begin
+    newView(p, v);
+    board := new(Price);
+    board.value := 7;
+    publish(p, board);
+    sync();
+
+    got := latest(v);
+    try
+        got.value := 9;
+        writeLine("wrote into a version");
+    catch ReadOnly do
+        writeLine("ReadOnly");
+    end;
+
+    # the owner's own copy is still writable
+    board.value := 11;
+    writeLine(concat("own ", intStr(board.value)));
+    writeLine(concat("version ", intStr(got.value)));
+end;
