@@ -530,6 +530,50 @@ fn event_text(e: steps::Event) -> &'static str {
     }
 }
 
+/// One argument of an [`Instr::Spawn`], as abi §12.4 lays it out.
+///
+/// `word` is a place of the caller's, read at the call, and `kind` says what the runtime
+/// does with it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct SpawnArg {
+    pub word: Place,
+    pub kind: SpawnKind,
+}
+
+/// What a `spawn` argument's word is [8.1].
+///
+/// [8.1] divides them three ways and the runtime has to tell them apart: "Plain data is
+/// copied as a message is copied (8.2), and `reply` and `view` values are copied by
+/// identity"; and separately, "a `mailbox` argument names a task and makes the new task a
+/// holder of it (8.10)". A mailbox and an `int` are both one word passed through, so the
+/// kind is what distinguishes them -- without it the runtime would have to guess which
+/// words were handles, and the holder graph [8.10] is built from exactly those.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SpawnKind {
+    /// A scalar, a `reply` or a `view`: the word is its own identity.
+    Word,
+    /// A `mailbox of R`: a word, and the new task becomes a holder of the task it names.
+    Mailbox,
+    /// A `ref R`: the graph is copied through this descriptor.
+    Graph(TypeId),
+    /// A `view of R`: one word, copied by identity, and the new task becomes a holder of
+    /// the view [8.12].
+    ///
+    /// A `Word` with one thing recorded, exactly as `Mailbox` is: clause (d) charges "the
+    /// set of tasks that were given it, by a message or a `spawn` argument", so the runtime
+    /// has to be able to tell this word from an `int`.
+    ViewWord,
+    /// A `File`, a `Listener` or a `publisher of R`: one word, and the sender's place is
+    /// cleared [8.1], [8.12].
+    ///
+    /// A word like `Word`, and a *move* rather than a copy: "A `File`, `Listener` or
+    /// `publisher` argument must be a variable. It is **moved**: the variable becomes
+    /// `nil` when the call succeeds." So the runtime does the clearing, not the caller --
+    /// "when the call succeeds" is a condition only the runtime can test, and a `spawn`
+    /// that raised after the caller had emptied its variable would have lost the file.
+    Moved,
+}
+
 /// One IR instruction (`ir.md` §3).
 ///
 /// Three-address: a result place and operand places. The variants are grouped as
@@ -692,6 +736,24 @@ pub enum Instr {
         rounded: bool,
         site: Site,
     },
+    /// A scale-0 `fixed` into an `int` word, or `Overflow` [7.4].
+    ///
+    /// "There are no conversion procedures. An `int` mixes with `fixed` values as a
+    /// scale-0 `fixed`, and a `fixed` is assigned to an `int` under the assignment rule
+    /// above." The other direction is `Dec`, which makes a decimal out of a word; this is
+    /// the way back, and the two together are what "no conversion procedures" rests on --
+    /// the conversion is in the assignment, so it has to be an instruction.
+    ///
+    /// Takes a **scale-0** source. A `fixed` of any other scale reaches an `int` through a
+    /// `Rescale` to scale 0 first, because losing the fractional digits is a rounding step
+    /// [7.4] and `Rescale` is the instruction that charges and checks one. Splitting it
+    /// this way is what keeps `rounded` meaning one thing: the rescale reads it, and this
+    /// instruction has nothing left to round.
+    ToInt {
+        dst: Place,
+        src: Place,
+        site: Site,
+    },
     Compare {
         op: CmpOp,
         dst: Place,
@@ -751,6 +813,88 @@ pub enum Instr {
         dst: Option<Place>,
         callee: Place,
         args: Vec<Place>,
+        site: Site,
+    },
+    /// `spawn(body, args...)` [8.1]: start a task, bind its parameters, return its handle.
+    ///
+    /// A `spawn` with no arguments is an ordinary call to `std::spawn`, and stays one. This
+    /// instruction exists for the arguments, which the calling convention cannot carry:
+    /// each copied one needs its own descriptor (abi §13), as a `send` needs the one for
+    /// its message type, and a call's argument list has room for places only. The runtime
+    /// also cannot bind the parameters itself -- it would have to call a signature it
+    /// learns at run time -- so the backend synthesizes a thunk of one fixed shape per
+    /// body, which is the other thing only the backend can write (abi §12.4).
+    ///
+    /// `kinds` says, per argument, what the runtime does with the word: a plain word is
+    /// passed through, and a message word is the root of a graph copied as [8.2] copies a
+    /// message. A `ty` is present exactly for the message kind.
+    ///
+    /// The step charge is split, as [8.4]'s "1 plus the copy price of the copied arguments"
+    /// is: the 1 is charged at the call site, where it is known, and the copy price by the
+    /// runtime, which is where the object count exists (ADR-006).
+    Spawn {
+        dst: Place,
+        module: String,
+        name: String,
+        /// True when the body's first parameter is an `inbox of R`, which the runtime binds
+        /// to the task's own queue rather than to an argument [8.1].
+        inbox: bool,
+        args: Vec<SpawnArg>,
+        site: Site,
+    },
+    /// `send(mb, m)` [8.2]: copy the graph at `message` into the queue `target` names.
+    ///
+    /// An instruction of its own, where `spawn` and `sync` are ordinary calls, because this
+    /// one carries something the calling convention cannot: `ty` is the message type `R`,
+    /// which the *queue's* type names and neither argument's does. The backend turns it
+    /// into the descriptor of abi §13, which is the only run-time account of which words of
+    /// an object are references — and the copy and the release have to agree about that or
+    /// a graph is freed in a shape it was not built in.
+    ///
+    /// The step charge is the runtime's: [8.4] prices a `send` at "the copy price of the
+    /// objects copied", and that count does not exist until the walk is done, exactly as
+    /// for a release (ADR-006).
+    Send {
+        target: Place,
+        message: Place,
+        ty: TypeId,
+        /// `answer(r, m)` rather than `send(mb, m)` [8.2]: the target is a `reply of R` and
+        /// one of its answers is used up. One instruction, because [8.2] defines the one in
+        /// terms of the other -- "sends the message `m` to the task that made the reply, as
+        /// `send` does" -- and [8.3] step 5 appends both in one order.
+        reply: bool,
+        site: Site,
+    },
+    /// `publish(pub, root)` [8.12]: take a snapshot, to become visible at [8.3] step 6.
+    ///
+    /// An instruction and not a `Call` for the reason `Send` is one: the snapshot is the
+    /// same walk as a message copy, so it carries the published type, which a call's
+    /// argument list cannot. The step charge is the runtime's too -- [8.12] prices
+    /// `publish` "as a copy of the graph", a count that does not exist until the walk is
+    /// done.
+    Publish {
+        publisher: Place,
+        root: Place,
+        ty: TypeId,
+        site: Site,
+    },
+    /// `receive(inbox, m)` [8.2]: take the oldest receivable message, or answer false.
+    ///
+    /// `ty` is here for a second reason as well as the walk: `into` is an owning place, so
+    /// [7.6] releases what it held — but only when there is a message to assign, which is
+    /// what `dst` reports. Releasing around the instruction would mean freeing the
+    /// caller's previous message on a receive that found nothing, or branching on the
+    /// result to decide whether to.
+    Receive {
+        dst: Place,
+        inbox: Place,
+        into: Place,
+        ty: TypeId,
+        /// `await` rather than `receive`: "if no message is receivable it blocks the task
+        /// until the first round in which one is" [8.2]. One instruction and not two,
+        /// because everything else about them is the same sentence -- and the backend
+        /// reaches a different entry point, so nothing downstream has to branch on it.
+        wait: bool,
         site: Site,
     },
     /// The code address of a named procedure, in a place of `Procedure` type.
@@ -1256,6 +1400,71 @@ pub fn instr_text(i: &Instr) -> String {
         ),
         Instr::Nil { dst } => format!("nil {}", place_text(*dst)),
         Instr::Release { place, site } => format!("release {} @{}", place_text(*place), site.0),
+        Instr::Spawn {
+            dst,
+            module,
+            name,
+            inbox,
+            args,
+            site,
+        } => format!(
+            "{} = spawn {module}::{name}{} ({}) @{}",
+            place_text(*dst),
+            if *inbox { " inbox" } else { "" },
+            args.iter()
+                .map(|a| match a.kind {
+                    SpawnKind::Graph(ty) => format!("{} : t{}", place_text(a.word), ty.0),
+                    SpawnKind::Mailbox => format!("{} link", place_text(a.word)),
+                    SpawnKind::Word => place_text(a.word),
+                    SpawnKind::Moved => format!("{} moved", place_text(a.word)),
+                    SpawnKind::ViewWord => format!("{} view", place_text(a.word)),
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            site.0
+        ),
+        Instr::Publish {
+            publisher,
+            root,
+            ty,
+            site,
+        } => format!(
+            "publish {}, {} : t{} @{}",
+            place_text(*publisher),
+            place_text(*root),
+            ty.0,
+            site.0
+        ),
+        Instr::Send {
+            target,
+            message,
+            ty,
+            reply,
+            site,
+        } => format!(
+            "{} {}, {} : t{} @{}",
+            if *reply { "answer" } else { "send" },
+            place_text(*target),
+            place_text(*message),
+            ty.0,
+            site.0
+        ),
+        Instr::Receive {
+            dst,
+            inbox,
+            into,
+            ty,
+            wait,
+            site,
+        } => format!(
+            "{} = {} {}, {} : t{} @{}",
+            place_text(*dst),
+            if *wait { "await" } else { "receive" },
+            place_text(*inbox),
+            place_text(*into),
+            ty.0,
+            site.0
+        ),
         Instr::Int {
             op,
             dst,
@@ -1321,6 +1530,12 @@ pub fn instr_text(i: &Instr) -> String {
             place_text(*src),
             mode.map_or("-", RoundMode::name),
             if *rounded { "rounded" } else { "exact" },
+            site.0
+        ),
+        Instr::ToInt { dst, src, site } => format!(
+            "toint {} {} @{}",
+            place_text(*dst),
+            place_text(*src),
             site.0
         ),
         Instr::Compare {

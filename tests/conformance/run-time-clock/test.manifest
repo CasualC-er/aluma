@@ -1,0 +1,35 @@
+# name: one clock reading a round, and a sleep that waits for it
+# source: documentation/language_reference.md:9.6
+mode = run
+main = Clock.alm
+# Three claims of [9.6], and each needs the others to be a test rather than a tautology.
+#
+# "sampled once at the start of each round": one task reads `now()` twice in one round with
+# several milliseconds of work in between, and the two readings must be equal. The work is
+# what makes it a test -- two reads a microsecond apart agree even with a clock read per
+# call, because the unit is a millisecond. `--steps` is raised so the loop fits in one
+# round; without that the task would park halfway and the two readings would straddle a
+# boundary, where they are *allowed* to differ.
+#
+# "so every task sees the same value in a round": two tasks, one round, the reading carried
+# between them as a message because that is the only way one task's value reaches another.
+#
+# "blocks the task until the first round that starts at or after `now() + ms`": the reading
+# after a `sleep(200)` is at least 200 ms past the one before it. Both readings are the
+# round's own sample, so this is also the only way a program can see that the sample
+# advanced.
+#
+# Both failing branches print the amount they were out by. A case that printed only
+# "disagreed" would say that the clock is wrong without saying how, and the difference
+# between a millisecond of drift and a whole round is the difference between two bugs.
+#
+# The wall clock is in this case on purpose, which no other case in the corpus does. It is
+# the one rule of the language that is about real time, and a case that avoided it would be
+# testing the round counter instead.
+options = --steps 100000000
+exit = 0
+
+[stdout]
+one reading a round
+one reading for both tasks
+sleep waited

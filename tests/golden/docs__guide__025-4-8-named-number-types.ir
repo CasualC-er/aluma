@@ -24,7 +24,9 @@ types
   6 fixed(12,2)
   7 named NamedNumberTypes::Dollars 6
   8 named NamedNumberTypes::Euros 6
-  9 fixed(12,4)
+  9 fixed(2,2)
+  10 fixed(4,4)
+  11 fixed(12,4)
 constants
   0 int 0
   1 int 1
@@ -49,7 +51,7 @@ module NamedNumberTypes
     slot 3 : 8 owns
     slot 4 : 6 owns
     slot 5 : 6 owns
-    slot 6 : 9 owns
+    slot 6 : 11 owns
     slot 7 : 7 owns
     slot 8 : 6 owns
     slot 9 : 6 owns

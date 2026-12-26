@@ -158,6 +158,27 @@ pub enum Pricing {
 
 /// Steps charged for the fixed-cost events of the step table.
 ///
+/// The library procedures [8.4] prices at one step each.
+///
+/// Transcribed from the table's own row, in its order. `self` is **not** here and is not
+/// anywhere else either: it renames a value the task already holds, and [8.4] gives it no
+/// row, so it costs nothing beyond the statement it stands in.
+pub const TASK_OPERATIONS: [&str; 13] = [
+    "round",
+    "replyTo",
+    "link",
+    "cancel",
+    "awaitEnd",
+    "disown",
+    "ended",
+    "failed",
+    "closing",
+    "newView",
+    "latest",
+    "version",
+    "awaitChange",
+];
+
 /// `int` arithmetic, comparison and indexing are free, and so are expressions in
 /// general: their size is fixed by the program text, and everything that loops is
 /// charged through a condition or a call.

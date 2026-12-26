@@ -1,0 +1,24 @@
+# name: the operations an initializer may not call raise `BadContext`
+# source: documentation/language_reference.md:4.2
+mode = run
+main = Ctx.alm
+# [4.2]: "Writes (including standard output), `open` for writing, `delete`, `rename`,
+# `mkdir`, `sleep`, `sleepRounds`, every operation of `Net` (9.7), and the task, handle and
+# view operations ... raise `BadContext`."
+#
+# One of each family: a write, a task operation, a view operation. The count is 3 and the
+# `[stdout]` section has one line, which is the point of pairing them -- a `writeLine` that
+# was *not* refused would print `this must not appear` and the count would be 2, so one
+# number catches both halves.
+#
+# Catchable, and caught here: `BadContext` is an ordinary exception in an initializer, so an
+# initializer that handles it carries on. `run-share-fails` is the other half, where one
+# leaves the initializer.
+#
+# The guard for the writes sits at `buffer_write`, which all five of `write`, `writeLine`,
+# `writeErr`, `writeErrLine` and `writeBytes` end at, rather than at each entry point -- a
+# guard per entry point is one a sixth would be written without.
+exit = 0
+
+[stdout]
+refused 3

@@ -23,8 +23,11 @@ types
   5 taparray 0
   6 fixed(7,2)
   7 fixed(20,6)
-  8 fixed(7,1)
-  9 File
+  8 fixed(1,1)
+  9 fixed(7,1)
+  10 fixed(2,2)
+  11 fixed(6,6)
+  12 File
 constants
   0 int 0
   1 int 1
@@ -51,7 +54,7 @@ module Compare
     slot 1 : 6 owns
     slot 2 : 7 owns
     slot 3 : 2
-    slot 4 : 8 owns
+    slot 4 : 9 owns
     slot 5 : 6 owns
     slot 6 : 6 owns
     slot 7 : 2
@@ -77,7 +80,7 @@ module Compare
     slot 27 : 3
     slot 28 : 2
     slot 29 : 2
-    slot 30 : 9
+    slot 30 : 12
     slot 31 : 1 owns
     slot 32 : 2
     slot 33 : 2

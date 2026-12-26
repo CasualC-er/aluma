@@ -1,0 +1,24 @@
+# name: a spawned task runs, and its failure reaches its parent
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Boom.alm
+# The child writes a line and then raises. Pinned here at once: the child really runs (its
+# line is on stdout), its failure is reported where it happened and names the task and the
+# parent [8.6, 7.5], and the parent is told at a `sync` rather than inheriting the exception
+# -- it catches it and carries on.
+#
+# This case changed shape when the failure slice landed, which its earlier note predicted:
+# the `sync` became the delivery point, the report became [8.6]'s `failed` form with its
+# `parent:` line, and the exit status became 0, because a failure that was delivered is not
+# an undelivered one. `run-spawn-undelivered` is the case that keeps the status-1 half.
+exit = 0
+
+[stdout]
+before
+the parent was told
+parent done
+
+[stderr]
+failed Overflow in Boom::worker (task 2)
+  evaluating: raise Overflow
+  parent: task 1

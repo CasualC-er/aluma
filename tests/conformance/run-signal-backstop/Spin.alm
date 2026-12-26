@@ -1,0 +1,26 @@
+# [8.11]: "A loop with no interruption point is stopped by the counter alone", and [5.1]: "A
+# task that is stopped by the backstop runs none of them" -- none of its deferred calls.
+#
+# The initial task is a task, so the backstop applies to it too. What the stop *does* for it
+# cannot be what it does for any other task: stopping a task is a thread that never runs
+# again, and slot 0's thread is the process's own, so there would be nobody left to return a
+# status. For the initial task the stop is the exit itself, with the signal's status.
+
+proc cleanup()
+begin
+  writeLine("this must not run");
+end;
+
+proc start()
+var n: int;
+begin
+  defer cleanup();
+  writeLine("spinning");
+  # No interruption point anywhere in here, so `Closed` is never raised however many
+  # boundaries go by. The step budget stops the task at each boundary -- "The step-budget
+  # stop is not one" [8.11] -- which is what lets the grace counter advance at all.
+  n := 0;
+  while true do
+    n := n + 1;
+  end;
+end;

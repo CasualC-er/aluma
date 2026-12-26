@@ -1,0 +1,33 @@
+# name: of two children failing at one boundary, only the lowest-numbered failure is raised
+# source: documentation/language_reference.md:8.6
+mode = run
+main = Two.alm
+# [8.6]: "If several children of one parent fail at the same boundary, the lowest-numbered
+# one takes that place. Any other failure is not raised." The two children raise *different*
+# exceptions so the handler says which one arrived -- with one `catch` the case only shows
+# that a single failure was raised, which a rule of "the last one wins" satisfies too.
+#
+# `a` is spawned first, so by [8.1] it is the lower-numbered of the two, and `First` is what
+# the parent must see.
+#
+# The exit status is the rest of it. The failure that was not raised is undelivered and would
+# make the status 1, so `failed(b)` is what settles it: "When `failed(h)` or `awaitEnd(h)`
+# observes a failure that is pending, it ceases to be pending" -- and observing is delivery.
+# Take either `failed` call away and this case exits 1.
+#
+# It also pins that the two are told apart. One program-wide flag answered the last question
+# asked, so observing one failure cleared the other and the status was 0 whichever was left.
+exit = 0
+
+[stdout]
+the lower-numbered child was raised
+a failed
+b failed
+
+[stderr]
+failed Two::First in Two::early (task 2)
+  evaluating: raise First
+  parent: task 1
+failed Two::Second in Two::late (task 3)
+  evaluating: raise Second
+  parent: task 1

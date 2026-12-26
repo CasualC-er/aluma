@@ -1,0 +1,208 @@
+program main=Two
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Two::Note { from:1@1, seq:1@2 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Two::Note 0
+  8 mailbox 7
+  9 ref 7
+  10 inbox 7
+  11 task
+  12 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 2
+  10 int 4
+  11 text "from "
+  12 text " seq "
+module std (elided: see conformance__std.ir)
+module Two
+  proc Two::child params=2 result=- places=4 defers=0
+    slot 0 : 8 param
+    slot 1 : 1 param
+    slot 2 : 9 owns
+    slot 3 : 9 owns
+    slot 4 : 1
+    slot 5 : 9 owns
+    slot 6 : 1
+    site 0 "new(Note)"
+    site 1 "n := new(Note)"
+    site 2 "n.from"
+    site 3 "me"
+    site 4 "n.seq"
+    site 5 "1"
+    site 6 "send(home, n)"
+    site 7 "2"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s3 7 @0
+      chargedyn release s2
+      release s2 @0
+      move s2 s3
+      chargedyn release s3
+      release s3 @1
+      charge 1 stmt
+      p0 = field s2 0 ref @2
+      copy p0 s1
+      charge 1 stmt
+      p1 = field s2 1 ref @4
+      load s4 k1
+      copy p1 s4
+      charge 1 stmt
+      send s0, s2 : t9 @6
+      charge 1 stmt
+      charge 2 copy
+      new s5 7 @0
+      chargedyn release s2
+      release s2 @0
+      move s2 s5
+      chargedyn release s5
+      release s5 @1
+      charge 1 stmt
+      p2 = field s2 0 ref @2
+      copy p2 s1
+      charge 1 stmt
+      p3 = field s2 1 ref @4
+      load s6 k9
+      copy p3 s6
+      charge 1 stmt
+      send s0, s2 : t9 @6
+      ret
+  proc Two::start params=1 result=- places=2 defers=0
+    slot 0 : 10 param
+    slot 1 : 11
+    slot 2 : 11
+    slot 3 : 9 owns
+    slot 4 : 1
+    slot 5 : 8
+    slot 6 : 1
+    slot 7 : 11
+    slot 8 : 8
+    slot 9 : 1
+    slot 10 : 11
+    slot 11 : 1
+    slot 12 : 1
+    slot 13 : 4
+    slot 14 : 4
+    slot 15 : 12
+    slot 16 : 3 owns
+    slot 17 : 3 owns
+    slot 18 : 3 owns
+    slot 19 : 3 owns
+    slot 20 : 3 owns
+    slot 21 : 3 owns
+    slot 22 : 3 owns
+    slot 23 : 1
+    slot 24 : 1
+    site 0 "spawn(child, self(queue), 1)"
+    site 1 "self(queue)"
+    site 2 "spawn(child, self(queue), 2)"
+    site 3 "0"
+    site 4 "await(queue, m)"
+    site 5 "writeLine(concat(concat(\"from \", intStr(m.from)), concat(\" seq \", intStr(m.seq))))"
+    site 6 "\"from \""
+    site 7 "m.from"
+    site 8 "intStr(m.from)"
+    site 9 "concat(\"from \", intStr(m.from))"
+    site 10 "\" seq \""
+    site 11 "m.seq"
+    site 12 "intStr(m.seq)"
+    site 13 "concat(\" seq \", intStr(m.seq))"
+    site 14 "concat(concat(\"from \", intStr(m.from)), concat(\" seq \", intStr(m.seq)))"
+    site 15 "k + 1"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s5 = call std::self(s0) @1
+      load s6 k1
+      charge 1 spawn
+      s7 = spawn Two::child (s5 link, s6) @0
+      copy s1 s7
+      charge 1 stmt
+      s8 = call std::self(s0) @1
+      load s9 k9
+      charge 1 spawn
+      s10 = spawn Two::child (s8 link, s9) @2
+      copy s2 s10
+      charge 1 stmt
+      load s11 k0
+      copy s4 s11
+      br L1
+    L1:
+      charge 1 cond
+      load s12 k10
+      lt s13 s4 s12
+      brif s13 L3 L2
+    L3:
+      charge 1 cond
+      s14 = await s0, s3 : t9 @4
+      brif s14 L5 L6
+    L5:
+      charge 1 stmt
+      s15 = call std::stdout() @5
+      charge 2 copy
+      newtext s18 k11 @6
+      p0 = field s3 0 ref @7
+      s19 = call std::intStr(p0) @8
+      s17 = call std::concat(s18, s19) @9
+      charge 2 copy
+      newtext s21 k12 @10
+      p1 = field s3 1 ref @11
+      s22 = call std::intStr(p1) @12
+      s20 = call std::concat(s21, s22) @13
+      s16 = call std::concat(s17, s20) @14
+      call std::writeLine(s15, s16) @5
+      chargedyn release s22
+      release s22 @5
+      chargedyn release s21
+      release s21 @5
+      chargedyn release s20
+      release s20 @5
+      chargedyn release s19
+      release s19 @5
+      chargedyn release s18
+      release s18 @5
+      chargedyn release s17
+      release s17 @5
+      chargedyn release s16
+      release s16 @5
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 stmt
+      load s23 k1
+      iadd s24 s4 s23 @15
+      copy s4 s24
+      br L1
+    L2:
+      ret

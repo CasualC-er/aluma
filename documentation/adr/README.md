@@ -30,3 +30,4 @@ Status values: `accepted`, `superseded by ADR-NNN`.
 | [014](014-strict-steps-invariance.md) | `--strict-steps` × `--steps` invariance in CI | accepted |
 | [015](015-program-wide-limits.md) | Program-wide limits on tasks and memory | accepted |
 | [016](016-syscall-floor.md) | A syscall floor, not a Rust runtime | accepted |
+| [017](017-task-state-registry.md) | One `TaskState` per task, owned by a registry | accepted |

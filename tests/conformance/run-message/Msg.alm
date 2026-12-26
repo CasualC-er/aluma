@@ -1,0 +1,22 @@
+type Job is record n: int; end;
+
+proc worker(q: inbox of Job)
+var j: ref Job;
+begin
+  if receive(q, j) then
+    writeLine(intStr(j.n));
+  end;
+end;
+
+proc start(): int
+var h: task of Job;
+var j: ref Job;
+begin
+  h := spawn(worker);
+  j := new(Job);
+  j.n := 7;
+  send(h, j);
+  sync();
+  sync();
+  return 0;
+end;

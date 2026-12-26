@@ -58,6 +58,57 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     // reaches a program only through the C runtime's `argv`, which no Alúma code can
     // name.
     p("args", 0, true),
+    // [8.1], [8.3] Tasks and the round boundary. Here and not in `lib/std/` for the
+    // reason `args` is: nothing an Alúma program can write reaches the barrier or makes
+    // a thread.
+    p("sync", 0, false),
+    // `self(queue)` answers "a `mailbox of R` for the task's own inbox" [8.2] and `link(h)`
+    // one for a child's [8.10]. Both answer the handle word the argument already holds
+    // (abi §12.4), so what they do is check it and charge: [8.4] prices `link` at one step
+    // and gives `self` no row at all, which is right -- it computes nothing.
+    p("self", 1, true),
+    p("link", 1, true),
+    // `replyTo(queue, n)` always arrives with both arguments: [8.2] makes `replyTo(queue)`
+    // the one-answer case, and lowering supplies the 1 rather than the runtime guessing.
+    p("replyTo", 2, true),
+    // The handle operations of [8.10], all one-argument. `cancel`, `disown` and `awaitEnd`
+    // answer nothing; `ended`, `closing` and `failed` answer a `bool`.
+    p("cancel", 1, false),
+    p("disown", 1, false),
+    p("awaitEnd", 1, false),
+    // Not written in any program: the backend emits it in front of a procedure's deferred
+    // calls, so that a task body's own run after everything it started has ended [8.11].
+    p("endChildren", 0, false),
+    p("ended", 1, true),
+    p("closing", 1, true),
+    p("failed", 1, true),
+    // `spawn` is **not** here. It is realized by an instruction (ir §3.9) and its callee is
+    // declared by the backend by hand, because its parameters are not all pointers: the
+    // inbox flag and the argument count are immediates, where abi §5 passes every Alúma
+    // parameter as a pointer to a place. A row here would declare it with the wrong
+    // signature and the mismatch would show as a wrong value, not as an error.
+    // `send` and `receive` take the message type's descriptor as a trailing argument, so
+    // their parameter counts here are one more than the source writes. `supplied` is what
+    // `almbe` asks before emitting a call, and these two are emitted from their own
+    // instructions rather than from a `Call`, so the count is only ever used to declare
+    // them (abi §12, §13).
+    p("send", 3, false),
+    p("receive", 3, true),
+    // `await` is `receive` that waits [8.2]. A second symbol rather than a flag, because a
+    // flag would be an immediate among the pointers abi §5 passes and the declaration
+    // could not then be the ordinary one.
+    p("await", 3, true),
+    // `answer(r, m)` is `send` through a reply [8.2], so it takes the descriptor too.
+    p("answer", 3, false),
+    // [8.12] Views. `newView(pub, v)` writes both of its arguments, so both are places
+    // the way every abi §5 parameter is, and the call answers nothing. `publish` takes the
+    // published type's descriptor as a trailing argument for the reason `send` does: the
+    // snapshot is the same walk as a message copy (abi §13).
+    p("newView", 2, false),
+    p("publish", 3, false),
+    p("latest", 1, true),
+    p("version", 1, true),
+    p("awaitChange", 2, true),
     // [9.5] Numbers. The bit and wrap operations are `int`-only by the section's own
     // table, so none of them is one of [9]'s polymorphic built-ins.
     p("band", 2, true),
@@ -72,6 +123,15 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("wrapSub", 2, true),
     p("wrapMul", 2, true),
     p("gcd", 2, true),
+    // [9.6] Time and randomness. `now` and `round` take nothing; `sleep`, `sleepRounds`
+    // and `random` take one argument each. `round` answers a `Round` and `now` an `int`,
+    // which is why one is a reference result and the other a word -- abi §5 passes both as
+    // a pointer to the caller's place, so the signature does not distinguish them.
+    p("now", 0, true),
+    p("sleep", 1, false),
+    p("round", 0, true),
+    p("sleepRounds", 1, false),
+    p("random", 1, true),
     // [9.3] Files and bytes.
     p("open", 2, true),
     p("close", 1, false),
@@ -115,6 +175,12 @@ pub const EMITTED: &[InRuntime] = &[
     p("fixed$sign", 1, true),
     p("fixed$units", 1, true),
     p("fixed$whole", 2, true),
+    // [8.12] `ended(v)`. A *second* symbol, not `ended(h)` with another argument type: the
+    // two answer questions about different things, and the word they are given is read
+    // against different tables, so one symbol would have to guess which was written. Only
+    // the compiler knows, from the argument's type, and it emits the name to match -- which
+    // is exactly what an emitted helper is for.
+    p("view$ended", 1, true),
     // `fromUnits(n, k)` [9.5], and the `int`-to-`fixed` conversion that [7.4]'s "an
     // `int` counts as scale 0" needs, which is the same procedure with `k` of 0.
     p("fixed$fromUnits", 2, true),

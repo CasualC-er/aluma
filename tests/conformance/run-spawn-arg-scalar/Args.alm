@@ -1,0 +1,14 @@
+proc worker(n: int)
+begin
+  write("worker ");
+  writeLine(intStr(n));
+end;
+
+proc start()
+var a: task;
+var b: task;
+begin
+  a := spawn(worker, 7);
+  b := spawn(worker, 9);
+  sync();
+end;

@@ -1,0 +1,160 @@
+program main=Ctx
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Ctx::Cell { value:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Ctx::Cell 0
+  8 publisher 7
+  9 view 7
+  10 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "this must not appear"
+  10 text "refused "
+module std (elided: see conformance__std.ir)
+module Ctx
+  share Refused : 1
+    proc Ctx::(initialization of Ctx::Refused) params=0 result=1 places=0 defers=0
+      slot 0 : 1
+      slot 1 : 1
+      site 0 "probe()"
+      L0:
+        charge 1 entry
+        charge 1 stmt
+        s1 = call Ctx::probe() @0
+        copy s0 s1
+        ret s0
+      L1:
+        ret
+  proc Ctx::probe params=0 result=1 places=0 defers=0
+    slot 0 : 1
+    slot 1 : 8
+    slot 2 : 9
+    slot 3 : 1
+    slot 4 : 10
+    slot 5 : 3 owns
+    slot 6 : 1
+    slot 7 : 1
+    slot 8 : 1
+    slot 9 : 1
+    slot 10 : 1
+    slot 11 : 1
+    slot 12 : 1
+    region 0
+      catch ::BadContext -> L2
+    region 1
+      catch ::BadContext -> L4
+    region 2
+      catch ::BadContext -> L6
+    site 0 "0"
+    site 1 "writeLine(\"this must not appear\")"
+    site 2 "\"this must not appear\""
+    site 3 "caught + 1"
+    site 4 "sync()"
+    site 5 "newView(p, v)"
+    site 6 "caught"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      copy s0 s3
+      tryenter 0
+      charge 1 stmt
+      s4 = call std::stdout() @1
+      charge 3 copy
+      newtext s5 k9 @2
+      call std::writeLine(s4, s5) @1
+      chargedyn release s5
+      release s5 @1
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      load s6 k1
+      iadd s7 s0 s6 @3
+      copy s0 s7
+      br L1
+    L1:
+      tryenter 1
+      charge 1 stmt
+      call std::sync() @4
+      tryleave 1
+      br L3
+    L4:
+      charge 1 stmt
+      load s8 k1
+      iadd s9 s0 s8 @3
+      copy s0 s9
+      br L3
+    L3:
+      tryenter 2
+      charge 1 stmt
+      charge 1 task
+      call std::newView(s1, s2) @5
+      tryleave 2
+      br L5
+    L6:
+      charge 1 stmt
+      load s10 k1
+      iadd s11 s0 s10 @3
+      copy s0 s11
+      br L5
+    L5:
+      charge 1 stmt
+      copy s12 s0
+      ret s12
+    L7:
+      ret
+  proc Ctx::start params=0 result=- places=1 defers=0
+    slot 0 : 10
+    slot 1 : 3 owns
+    slot 2 : 3 owns
+    slot 3 : 3 owns
+    site 0 "writeLine(concat(\"refused \", intStr(Refused)))"
+    site 1 "\"refused \""
+    site 2 "intStr(Refused)"
+    site 3 "concat(\"refused \", intStr(Refused))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s0 = call std::stdout() @0
+      charge 2 copy
+      newtext s2 k10 @1
+      p0 = shared Ctx 0
+      s3 = call std::intStr(p0) @2
+      s1 = call std::concat(s2, s3) @3
+      call std::writeLine(s0, s1) @0
+      chargedyn release s3
+      release s3 @0
+      chargedyn release s2
+      release s2 @0
+      chargedyn release s1
+      release s1 @0
+      ret

@@ -1,0 +1,22 @@
+# name: the round counter, and sleeping by rounds
+# source: documentation/language_reference.md:9.6
+mode = run
+main = Rounds.alm
+# "The first round is 1", `sleepRounds(0)` is `sync()`, and `sleepRounds(n)` lands exactly
+# on `round() + n`. The numbers are absolute on purpose: a run of this program crosses
+# exactly the boundaries its own calls ask for, so a round that slipped anywhere would show
+# up as a different number here and not as a flake. One task throughout, so nothing else
+# can cross a boundary on its behalf.
+#
+# The last check is [7.4]'s, not [9.6]'s, and it is here because this is where a program
+# meets it: `round()` answers a `Round`, which is a `fixed(36, 0)`, and counting with it in
+# `int` arithmetic means assigning it across. That assignment used to store the decimal
+# object's address into the `int` -- silently, since both are one word -- so the number it
+# pins is the conversion and not the counter.
+exit = 0
+
+[stdout]
+first 1
+after sleepRounds(0) 2
+three rounds on
+the same number as an int

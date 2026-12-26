@@ -1,0 +1,39 @@
+# [4.2]: "Writes (including standard output), `open` for writing, `delete`, `rename`,
+# `mkdir`, `sleep`, `sleepRounds`, every operation of `Net` (9.7), and the task, handle and
+# view operations ... raise `BadContext`."
+#
+# An initializer that catches them is still an initializer, so each is observed where it
+# happens rather than by ending the program -- which is the other half of the rule and what
+# `run-share-fails` is for.
+type Cell is record value: int; end;
+
+private proc probe(): int
+var caught: int;
+var p: publisher of Cell;
+var v: view of Cell;
+begin
+    caught := 0;
+    try
+        writeLine("this must not appear");
+    catch BadContext do
+        caught := caught + 1;
+    end;
+    try
+        sync();
+    catch BadContext do
+        caught := caught + 1;
+    end;
+    try
+        newView(p, v);
+    catch BadContext do
+        caught := caught + 1;
+    end;
+    return caught;
+end;
+
+share Refused: int is probe();
+
+proc start()
+begin
+    writeLine(concat("refused ", intStr(Refused)));
+end;

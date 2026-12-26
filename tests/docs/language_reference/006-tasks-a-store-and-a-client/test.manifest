@@ -4,5 +4,11 @@
 mode = run
 main = TasksAStoreAndAClient.alm
 exit = 0
+# Every ending rule of [8.11] at once: "When `start` returns, it is finished, and `store`
+# and `client` are cancelled. ... `store`, blocked in `await`, becomes closing once its
+# holder has ended, gets `Closed` there and ends, and then `start` ends and the program
+# exits." The exit status is the test: a `Closed` that leaves a body "counts as a normal
+# end, and is not a failure", so the program is not allowed to exit 1 here.
 
-[stdout] ignore
+[stdout]
+value 42

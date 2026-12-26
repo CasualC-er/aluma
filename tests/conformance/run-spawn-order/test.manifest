@@ -1,0 +1,22 @@
+# name: tasks are numbered by creator number then creation order, and output follows
+# source: documentation/language_reference.md:8.1
+mode = run
+main = Nest.alm
+# [8.1]: "Numbers are assigned at the boundary at the end of the round in which tasks are
+# created, ordered by the creator's number and then by creation order. A task's number is
+# therefore always greater than its parent's." Here task 1 creates `mid` and `other`, and
+# `mid` then creates two leaves of its own, so the numbering is 1, 2, 3, 4, 5 by that rule
+# and by no other.
+#
+# What makes the order *visible* is [8.3] step 1: "Buffered output is written in
+# task-number order." The two are checked together because neither can be seen alone --
+# a number no program can read, and an order with nothing to order. Before the finishing
+# flush went through the boundary this printed `b a c` about one run in three.
+exit = 0
+
+[stdout]
+root
+ mid
+ other
+  leaf1
+  leaf2

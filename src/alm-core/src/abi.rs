@@ -36,7 +36,8 @@ pub mod task {
     pub const DEPTH: u64 = 32;
     /// The task number [8.6]; 0 for an initializer [4.2].
     pub const NUMBER: u64 = 40;
-    /// Bit 0: the task is closing [8.11]. Bit 1: `--strict-steps` [8.4].
+    /// Bit 0: the task is closing [8.11]. Bit 1: `--strict-steps` [8.4]. Bit 2: a deferred
+    /// call is running [8.11].
     pub const FLAGS: u64 = 48;
     /// The exception now in flight ([`super::exception_id`]), meaningful only while a
     /// status of 1 is propagating.
@@ -53,6 +54,15 @@ pub mod task {
     /// `flags` bit 1 — `--strict-steps` is on, so a spent budget raises `OutOfSteps`
     /// instead of parking [8.4].
     pub const FLAG_STRICT_STEPS: u64 = 2;
+    /// `flags` bit 2 — a deferred call is running, so an interruption point inside it does
+    /// not raise `Closed` [8.11]: "An interruption point inside a deferred call never
+    /// raises `Closed`, so clean-up can block."
+    ///
+    /// Set by generated code and read by the runtime, which is the only arrangement
+    /// available: whether a call is a deferred one is a property of the *path* through the
+    /// procedure, which the compiler knows and the runtime cannot see. A counter rather
+    /// than a flag is not needed -- a deferred call that defers is still inside this one.
+    pub const FLAG_TEARDOWN: u64 = 4;
 }
 
 /// The frame header of `abi.md` §3. The slots follow it.
@@ -141,6 +151,12 @@ pub enum SlotKind {
     /// A record or fixed-length array that contains references. Walked by its own type
     /// descriptor rather than by this table, because the shape is recursive.
     Aggregate = 3,
+    /// A `view of R` word [8.12]. Copied verbatim like `Plain` -- "`reply` and `view`
+    /// values are copied by identity" [8.2] -- and *noticed*, because clause (d) charges
+    /// "the set of tasks that were given it, by a message or a `spawn` argument". A copy
+    /// that could not tell a view word from an `int` would never record the receiver as a
+    /// holder, and the view would cost nobody anything once its owner ended.
+    ViewWord = 4,
 }
 
 impl SlotKind {
@@ -172,6 +188,25 @@ pub mod status {
 }
 
 /// The symbols generated code may call (`abi.md` §7). Nothing else.
+/// What a `spawn` argument's word is (§12.4), as the `kind` field holds it.
+pub mod spawn {
+    /// A scalar, a `reply` or a `view`: the word is passed through.
+    pub const WORD: i64 = 0;
+    /// A `mailbox of R`: a word, and the new task becomes a holder of the task it names
+    /// [8.10].
+    pub const MAILBOX: i64 = 1;
+    /// A `ref R`: the graph is copied through the descriptor in the same entry.
+    pub const GRAPH: i64 = 2;
+    /// A `view of R`: the word is passed through and the new task is recorded as a holder
+    /// of the view [8.12].
+    pub const VIEW: i64 = 4;
+    /// A `File`, a `Listener` or a `publisher of R`: the word is passed through and the
+    /// caller's place is cleared, which is [8.1]'s move. The runtime clears it, because
+    /// "the variable becomes `nil` when the call succeeds" and only the runtime knows
+    /// whether it did.
+    pub const MOVED: i64 = 3;
+}
+
 pub mod sym {
     /// `() -> ptr` — the current task block.
     pub const TASK: &str = "alm_task";
@@ -187,8 +222,6 @@ pub mod sym {
     /// the frame is being dismantled, and a second exception over the one in flight
     /// replaces it.
     pub const CHARGE_QUIET: &str = "alm_charge_quiet";
-    /// `() -> void` — park until a round refreshes the budget [8.4].
-    pub const YIELD: &str = "alm_yield";
     /// `(ptr type, i64 n) -> ptr` — allocate; `n` is a length, 0 for a record.
     pub const NEW: &str = "alm_new";
     /// `(ptr place, ptr type) -> i64` — release a graph, returning the objects freed,
@@ -231,11 +264,30 @@ pub mod sym {
     pub const DEC_FITS: &str = "alm_dec_fits";
     /// `(ptr a) -> i64` — the scale of a stored decimal.
     pub const DEC_SCALE: &str = "alm_dec_scale";
+    /// `(ptr out, ptr a) -> i32` — a scale-0 decimal as an `int` word, or `Overflow`.
+    ///
+    /// [7.4]: "a `fixed` is assigned to an `int` under the assignment rule above", and
+    /// "Too many integer digits raises `Overflow`". The *fractional* digits are gone
+    /// before this: a rescale to scale 0 is what loses them, and it is a rounding step,
+    /// so `LostPrecision` is raised there and not here.
+    pub const DEC_TO_INT: &str = "alm_dec_to_int";
 
+    /// `() -> i64` — this task's own inbox word (§12.4).
+    ///
+    /// Only the `alm_start` wrapper calls it, to bind the initial task's queue for the
+    /// `inbox` form of `start` [9.1]. A spawned task's inbox is bound by the runtime at
+    /// step 4 and arrives in its word block, so nothing else needs to ask.
+    pub const INBOX: &str = "alm_inbox";
     /// `(ptr code) -> i32` — the program's `start`, in one signature whatever form
     /// [9.1] gave it (`abi.md` §10). **Emitted by `almbe`, called by `almrt`**: the one
     /// symbol that goes the other way, which is why it is not in `ALL`.
     pub const START: &str = "alm_start";
+    /// `() -> i32` — run every `share` initializer, in [4.2]'s order, before round 1.
+    /// Emitted by `almbe` into every program, because only it knows the symbols.
+    pub const SHARES: &str = "alm_shares";
+    /// `(ptr init, ptr global, ptr ty) -> i32` — run one initializer under the pseudo-task's
+    /// limits and seal its result into the shared region [4.2].
+    pub const SHARE_INIT: &str = "alm_share_init";
     /// The options section of `abi.md` §9, likewise emitted and not called.
     pub const OPTIONS: &str = "alm_options";
     /// The declared exceptions' qualified names, in id order from the first declared id
@@ -246,18 +298,19 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 23] = [
+    pub const ALL: [&str; 25] = [
         TASK,
+        INBOX,
         ENTER,
         LEAVE,
         CHARGE,
         CHARGE_QUIET,
-        YIELD,
         NEW,
         RELEASE,
         RELEASE_INLINE,
         RAISE,
         REPORT,
+        SHARE_INIT,
         TAP,
         DEREF,
         DEC_LITERAL,
@@ -270,6 +323,7 @@ pub mod sym {
         DEC_RESCALE,
         DEC_FITS,
         DEC_SCALE,
+        DEC_TO_INT,
     ];
 }
 
@@ -284,6 +338,13 @@ pub mod object {
     pub const HANDLE: i64 = -8;
     /// A tap is `(handle << 32) | generation`, so each gets half of a word.
     pub const GENERATION_BITS: u32 = 32;
+    /// The handle word of an object inside a published version [8.12].
+    ///
+    /// Handles index a `Vec`, so no table entry can have it. Two rules are read from this
+    /// one word: `alm_release` gives such an object back to nobody, and a write through a
+    /// reference into one raises `ReadOnly`. -1 is a detached message copy, which step 5
+    /// of the boundary gives a real handle to; -2 is never given one.
+    pub const READ_ONLY_HANDLE: i64 = -2;
 }
 
 /// The `open` modes of [9.3], as the integer the compiler passes and the runtime reads.
@@ -480,11 +541,12 @@ mod tests {
         assert_eq!(SlotKind::Owns as u32, 1);
         assert_eq!(SlotKind::Borrows as u32, 2);
         assert_eq!(SlotKind::Aggregate as u32, 3);
+        assert_eq!(SlotKind::ViewWord as u32, 4);
 
         let doc = abi_md();
         let rows = table(&doc, "## 4. Procedure descriptors");
         let kinds: Vec<&str> = rows.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(kinds, vec!["0", "1", "2", "3"], "the documented kinds");
+        assert_eq!(kinds, vec!["0", "1", "2", "3", "4"], "the documented kinds");
     }
 
     #[test]

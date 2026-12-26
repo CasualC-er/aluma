@@ -23,6 +23,7 @@ types
   5 taparray 0
   6 refarray 2
   7 fixed(9,2)
+  8 fixed(2,2)
 constants
   0 int 0
   1 int 1

@@ -1,0 +1,21 @@
+# name: three publishes in one round make one version, the last
+# source: documentation/language_reference.md:8.12
+mode = run
+main = Last.alm
+# [8.12]: "If a task publishes several times in a round, the last one wins. Version numbers
+# count visible versions, starting at 1."
+#
+# Both numbers matter. The version number is 1 and not 3, because a round's publishes
+# produce one visible version between them; and the value is 3 and not 1, because the one
+# that survives is the last. A runtime that counted calls would print 3 for the version, and
+# one that kept the first snapshot would print 1 for the value -- so neither line alone says
+# the rule is right.
+#
+# The three snapshots are also three charges, which [8.12] (a) is explicit about: "Two
+# publishes in one round are both charged until the boundary." Nothing here observes that;
+# `run-view-charge` does.
+exit = 0
+
+[stdout]
+version 1
+value 3

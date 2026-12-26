@@ -1,0 +1,21 @@
+# name: a reply refuses an answer once none are left
+# source: documentation/language_reference.md:8.2
+mode = run
+main = Used.alm
+# "Once none are left, an `answer` through any copy raises `DeadTask`" [8.2]. The worker
+# answers, syncs, and answers again: the `sync` is what makes the two answers fall in
+# different rounds, which is what this case is for.
+#
+# Within *one* round the count is not spent at the call at all -- [8.2] settles a round's
+# answers "in the order of the answering tasks' numbers and then of sending", an order that
+# does not exist until the round is over -- so both calls would succeed and the boundary
+# would discard the second, owing `DeadTask` to its sender. Across rounds the count is
+# already spent and the call itself raises, which is this program.
+#
+# The parent prints the one answer it was sent, so the case also shows that the discarded
+# second answer never reached a queue.
+exit = 0
+
+[stdout]
+1
+the reply had one answer

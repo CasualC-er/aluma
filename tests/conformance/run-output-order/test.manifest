@@ -1,0 +1,20 @@
+# name: buffered output is written in task-number order, across two creators
+# source: documentation/language_reference.md:8.3
+mode = run
+main = Race.alm
+# The case that `ALM_JITTER` exists for. Dropping the sort in step 1's flush makes this
+# program answer `child 2` first about three runs in ten *under jitter*, and ten plain runs
+# of that same broken runtime all answer `child 1` first -- the machine's own interleaving
+# takes the same path through the race nearly every time. So this case on its own does not
+# pin the rule; it pins it together with
+# `every_program_gives_the_same_answer_under_a_perturbed_interleaving`, which runs it under
+# several jitter seeds.
+exit = 0
+
+[stdout]
+child 1
+child 2
+child 1
+child 2
+child 1
+child 2

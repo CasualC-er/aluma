@@ -3,6 +3,10 @@
 # extracted by tools/extract_doc_tests.py — edit freely, it will not be overwritten
 mode = run
 main = SharedData.alm
-exit = 0
+# [9.1]: "an `int` form exits with the value it returns". `start` returns
+# `Tables::square(12)`, which is 144 -- the extractor's default of 0 was never checkable
+# while the program could not be built, and this is the first run that could tell.
+exit = 144
 
-[stdout] ignore
+[stdout]
+read-only

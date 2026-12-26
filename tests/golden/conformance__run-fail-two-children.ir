@@ -1,0 +1,194 @@
+program main=Two
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 task
+  7 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "wrong: nothing was raised"
+  10 text "the lower-numbered child was raised"
+  11 text "wrong: the higher-numbered child was raised"
+  12 text "a failed"
+  13 text "b failed"
+  14 int 255
+module std (elided: see conformance__std.ir)
+module Two
+  exception First
+  exception Second
+  proc Two::early params=0 result=- places=0 defers=0
+    site 0 "raise First"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      raise Two::First @0
+    L1:
+      ret
+  proc Two::late params=0 result=- places=0 defers=0
+    site 0 "raise Second"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      raise Two::Second @0
+    L1:
+      ret
+  proc Two::start params=0 result=2 places=0 defers=0
+    slot 0 : 6
+    slot 1 : 6
+    slot 2 : 6
+    slot 3 : 6
+    slot 4 : 7
+    slot 5 : 1 owns
+    slot 6 : 7
+    slot 7 : 1 owns
+    slot 8 : 7
+    slot 9 : 1 owns
+    slot 10 : 3
+    slot 11 : 7
+    slot 12 : 1 owns
+    slot 13 : 3
+    slot 14 : 7
+    slot 15 : 1 owns
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 2
+    slot 19 : 3
+    slot 20 : 2
+    slot 21 : 3
+    region 0
+      catch Two::First -> L2
+      catch Two::Second -> L3
+    site 0 "spawn(early)"
+    site 1 "spawn(late)"
+    site 2 "sync()"
+    site 3 "writeLine(\"wrong: nothing was raised\")"
+    site 4 "\"wrong: nothing was raised\""
+    site 5 "writeLine(\"the lower-numbered child was raised\")"
+    site 6 "\"the lower-numbered child was raised\""
+    site 7 "writeLine(\"wrong: the higher-numbered child was raised\")"
+    site 8 "\"wrong: the higher-numbered child was raised\""
+    site 9 "failed(a)"
+    site 10 "writeLine(\"a failed\")"
+    site 11 "\"a failed\""
+    site 12 "failed(b)"
+    site 13 "writeLine(\"b failed\")"
+    site 14 "\"b failed\""
+    site 15 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 spawn
+      s2 = spawn Two::early () @0
+      copy s0 s2
+      charge 1 stmt
+      charge 1 spawn
+      s3 = spawn Two::late () @1
+      copy s1 s3
+      tryenter 0
+      charge 1 stmt
+      call std::sync() @2
+      charge 1 stmt
+      call std::sync() @2
+      charge 1 stmt
+      s4 = call std::stdout() @3
+      charge 3 copy
+      newtext s5 k9 @4
+      call std::writeLine(s4, s5) @3
+      chargedyn release s5
+      release s5 @3
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      s6 = call std::stdout() @5
+      charge 4 copy
+      newtext s7 k10 @6
+      call std::writeLine(s6, s7) @5
+      chargedyn release s7
+      release s7 @5
+      br L1
+    L3:
+      charge 1 stmt
+      s8 = call std::stdout() @7
+      charge 4 copy
+      newtext s9 k11 @8
+      call std::writeLine(s8, s9) @7
+      chargedyn release s9
+      release s9 @7
+      br L1
+    L1:
+      charge 1 cond
+      charge 1 task
+      s10 = call std::failed(s0) @9
+      brif s10 L5 L6
+    L5:
+      charge 1 stmt
+      s11 = call std::stdout() @10
+      charge 2 copy
+      newtext s12 k12 @11
+      call std::writeLine(s11, s12) @10
+      chargedyn release s12
+      release s12 @10
+      br L4
+    L6:
+      br L4
+    L4:
+      charge 1 cond
+      charge 1 task
+      s13 = call std::failed(s1) @12
+      brif s13 L8 L9
+    L8:
+      charge 1 stmt
+      s14 = call std::stdout() @13
+      charge 2 copy
+      newtext s15 k13 @14
+      call std::writeLine(s14, s15) @13
+      chargedyn release s15
+      release s15 @13
+      br L7
+    L9:
+      br L7
+    L7:
+      charge 1 stmt
+      load s17 k0
+      copy s16 s17
+      load s18 k0
+      le s19 s18 s16
+      brif s19 L10 L11
+    L10:
+      load s20 k14
+      le s21 s16 s20
+      brif s21 L12 L11
+    L11:
+      raise ::Overflow @15
+    L12:
+      ret s16
+    L13:
+      ret

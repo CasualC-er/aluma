@@ -41,6 +41,7 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
         texts: BTreeMap::new(),
         next_text: 0,
         library: BTreeSet::new(),
+        thunks: BTreeSet::new(),
     };
     e.preamble();
     // Strings first: a descriptor refers to them, and emitting them as they are found
@@ -56,6 +57,7 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
     }
     e.options();
     e.exceptions();
+    e.share_globals();
 
     for module in &p.modules {
         for proc in &module.procedures {
@@ -65,6 +67,8 @@ pub fn emit(p: &Program) -> Result<String, NotYet> {
             e.procedure(&share.init)?;
         }
     }
+    e.thunks()?;
+    e.share_driver()?;
     e.start()?;
     Ok(e.m.finish())
 }
@@ -86,6 +90,11 @@ struct Emitter<'a> {
     /// once each. On demand rather than all of them: an unused `declare` is harmless but
     /// it would put the whole of `std` in the output of every program.
     library: BTreeSet<String>,
+    /// Task bodies that need an entry thunk (abi §12.4), as `(module, name, parameters,
+    /// inbox)`. Collected while the procedures are written and emitted after them: the
+    /// module writer holds one function body at a time, so a thunk written where its
+    /// `spawn` was found would land inside the spawning procedure.
+    thunks: BTreeSet<(String, String, u32, bool)>,
 }
 
 impl Emitter<'_> {
@@ -108,11 +117,11 @@ impl Emitter<'_> {
         // and `alm_yield` parks, so `willreturn` would be false (abi §8).
         let runtime = [
             (abi::sym::TASK, "ptr @alm_task()"),
+            (abi::sym::INBOX, "i64 @alm_inbox()"),
             (abi::sym::ENTER, "i32 @alm_enter(ptr)"),
             (abi::sym::LEAVE, "void @alm_leave(ptr)"),
             (abi::sym::CHARGE, "i32 @alm_charge(i64)"),
             (abi::sym::CHARGE_QUIET, "void @alm_charge_quiet(i64)"),
-            (abi::sym::YIELD, "void @alm_yield()"),
             (abi::sym::NEW, "ptr @alm_new(ptr, i64)"),
             (abi::sym::RELEASE, "i64 @alm_release(ptr, ptr)"),
             (
@@ -121,6 +130,7 @@ impl Emitter<'_> {
             ),
             (abi::sym::RAISE, "void @alm_raise(i32, ptr, ptr)"),
             (abi::sym::REPORT, "void @alm_report()"),
+            (abi::sym::SHARE_INIT, "i32 @alm_share_init(ptr, ptr, ptr)"),
             (abi::sym::TAP, "i64 @alm_tap(ptr)"),
             (abi::sym::DEREF, "ptr @alm_deref(i64)"),
             (abi::sym::DEC_LITERAL, "ptr @alm_dec_literal(ptr, i64, i64)"),
@@ -139,6 +149,7 @@ impl Emitter<'_> {
             ),
             (abi::sym::DEC_FITS, "i32 @alm_dec_fits(ptr, i64, i64)"),
             (abi::sym::DEC_SCALE, "i64 @alm_dec_scale(ptr)"),
+            (abi::sym::DEC_TO_INT, "i32 @alm_dec_to_int(ptr, ptr)"),
         ];
         // Both directions. The first says nothing is declared that the ABI does not list;
         // the second, that nothing the ABI lists goes undeclared -- which is the one that
@@ -343,7 +354,12 @@ impl Emitter<'_> {
             types.get(types.underlying(ty)),
             IrType::Tap(_) | IrType::TapArray(_)
         );
-        let kind = if tap {
+        // A `view` word is plain storage that the copy walk has to *notice* [8.12]; see
+        // `abi::SlotKind::ViewWord`.
+        let view = matches!(types.get(types.underlying(ty)), IrType::View(_));
+        let kind = if view {
+            abi::SlotKind::ViewWord
+        } else if tap {
             abi::SlotKind::Borrows
         } else if aggregate && owns {
             abi::SlotKind::Aggregate
@@ -352,7 +368,7 @@ impl Emitter<'_> {
         } else {
             abi::SlotKind::Plain
         };
-        let described = if kind == abi::SlotKind::Plain {
+        let described = if matches!(kind, abi::SlotKind::Plain | abi::SlotKind::ViewWord) {
             "ptr null".to_owned()
         } else {
             format!("ptr {}", self.descriptor_of(ty)?)
@@ -430,6 +446,24 @@ impl Emitter<'_> {
         Ok(mangled)
     }
 
+    /// `alm.std.spawn`, declared by hand (abi §12.4).
+    ///
+    /// Not through `library`, which declares every parameter as a pointer because abi §5
+    /// passes every Alúma parameter as one. This is an instruction's callee and not a
+    /// call's: the flag, the count and the argument block are the runtime's own, and
+    /// declaring them as pointers would be a lie `llvm-as` accepts and the System V ABI
+    /// does not -- an `i64` and a `ptr` go in the same register, so the mismatch would
+    /// show as a wrong value rather than as an error.
+    fn spawn_callee(&mut self) -> String {
+        let mangled = abi::mangle(alm_core::library::MODULE, "spawn");
+        if self.library.insert(mangled.clone()) {
+            self.m.global(format!(
+                "declare i32 @\"{mangled}\"(ptr, ptr, i64, i64, ptr) nounwind"
+            ));
+        }
+        mangled
+    }
+
     /// The options section of abi §9.
     ///
     /// Not `private`: `almrt` reads it by name, so it is the one global of the program
@@ -495,6 +529,116 @@ impl Emitter<'_> {
     /// [9.1] gives `start` four forms and the mangled name carries the *module*, which
     /// is the program's choice, so `almrt` cannot name the procedure itself. This is
     /// where the forms become one signature.
+    /// The symbol holding one shared value [4.2].
+    ///
+    /// Named from the module and the share, so the output stays a function of the IR
+    /// (ADR-008) and two modules may share a name without colliding. `$` for the reason
+    /// abi §12.1 uses it: no Alúma identifier can contain one, so this cannot collide with
+    /// a procedure either.
+    fn share_symbol(module: &str, name: &str) -> String {
+        format!("alm.share.{module}${name}")
+    }
+
+    /// One word per shared value, zero until its initializer has run.
+    ///
+    /// A word and not the value itself: [4.2] makes the shared region's objects the
+    /// runtime's, sealed out of the initializer's own heap, so what the program holds is a
+    /// reference to one -- or, for a value type, the value. Either way one word, which is
+    /// what `Instr::Shared` names a place for.
+    fn share_globals(&mut self) {
+        for module in &self.program.modules {
+            for share in &module.shares {
+                self.m.global(format!(
+                    "@\"{}\" = internal global i64 0, align 8",
+                    Self::share_symbol(&module.name, &share.name)
+                ));
+            }
+        }
+        if self.program.modules.iter().any(|m| !m.shares.is_empty()) {
+            self.m.global("");
+        }
+    }
+
+    /// `alm_shares`: run every initializer, in order, before round 1 [4.2].
+    ///
+    /// "Before round 1, the shared values are built one at a time. Modules are visited
+    /// depth first in the order of their `import` declarations, each once, starting from
+    /// the main module, and a module's own shared values are built from the top down." That
+    /// order is the IR's module order and each module's own share order -- ir §2 fixes it
+    /// there precisely so this function can be a walk and not a sort (ADR-008).
+    ///
+    /// The whole driver is one function and not a call per share from `main`, because
+    /// `main` is `almrt`'s: a Rust function cannot call a list of symbols it learns at link
+    /// time. This is the one place that knows them.
+    ///
+    /// Each initializer runs through `alm_share_init`, which brackets it with the
+    /// pseudo-task's limits and seals its result. A non-zero status stops the walk: "If an
+    /// exception leaves an initializer, or a limit is exceeded, the program ends with status
+    /// 1 before round 1."
+    fn share_driver(&mut self) -> Result<(), NotYet> {
+        let shares: Vec<(String, String, TypeId)> = self
+            .program
+            .modules
+            .iter()
+            .flat_map(|m| {
+                m.shares
+                    .iter()
+                    .map(|s| (m.name.clone(), s.name.clone(), s.ty))
+            })
+            .collect();
+        // The descriptors first: `descriptor_of` writes globals, and a global written
+        // between this function's lines would land inside its body.
+        let mut rows: Vec<(String, String, String)> = Vec::new();
+        for (module, name, ty) in &shares {
+            // A value type is its own word and has nothing to seal [4.2]: "If its type is a
+            // value type (an `int`, a record, a fixed-length array)". Null descriptor, and
+            // the runtime stores the word through.
+            let descriptor = if self.program.types.owns_storage(*ty) {
+                format!("ptr {}", self.descriptor_of(*ty)?)
+            } else {
+                "ptr null".to_owned()
+            };
+            rows.push((
+                abi::mangle(module, &format!("(initialization of {module}::{name})")),
+                Self::share_symbol(module, name),
+                descriptor,
+            ));
+        }
+        self.m.begin_function(1);
+        self.m
+            .flush_left(format!("define i32 @{}() nounwind {{", abi::sym::SHARES));
+        self.m.flush_left("entry:");
+        if rows.is_empty() {
+            // A program with no `share` still defines the symbol: `almrt`'s `main` calls
+            // it unconditionally, and a weak definition per program is simpler than a
+            // runtime that asks whether there are any.
+            self.m.line("ret i32 0");
+        }
+        for (init, global, descriptor) in rows {
+            let status = self.m.reg();
+            self.m.line(format!(
+                "{status} = call i32 @{}(ptr @\"{init}\", ptr @\"{global}\", {descriptor})",
+                abi::sym::SHARE_INIT
+            ));
+            let failed = self.m.reg();
+            let next = self.m.reg();
+            self.m.line(format!("{failed} = icmp ne i32 {status}, 0"));
+            self.m.flush_left(format!(
+                "  br i1 {failed}, label %s{}, label %s{}",
+                failed.0, next.0
+            ));
+            self.m.flush_left(format!("s{}:", failed.0));
+            self.m.line(format!("ret i32 {status}"));
+            self.m.flush_left(format!("s{}:", next.0));
+        }
+        if !shares.is_empty() {
+            self.m.line("ret i32 0");
+        }
+        self.m.flush_left("}");
+        self.m.flush_left("");
+        Ok(())
+    }
+
     fn start(&mut self) -> Result<(), NotYet> {
         let main = self
             .program
@@ -514,10 +658,13 @@ impl Emitter<'_> {
         let Some(start) = main.procedures.iter().find(|p| p.name == "start") else {
             return Ok(());
         };
-        if start.params != 0 {
-            // `start(queue: inbox of R)` gives the initial task a queue [8.1], and there
-            // is nothing to receive from until tasks exist (Phase 6).
-            return Err(NotYet("the `inbox` form of `start` [9.1]".to_owned()));
+        if start.params > 1 {
+            // [9.1] gives `start` four forms, and the two with a parameter take an
+            // `inbox of R`: there is no form with two.
+            return Err(NotYet(format!(
+                "a `start` with {} parameters, where [9.1] allows at most one",
+                start.params
+            )));
         }
         let name = abi::mangle(&start.module, &start.name);
 
@@ -527,21 +674,85 @@ impl Emitter<'_> {
             abi::sym::START
         ));
         self.m.flush_left("entry:");
+        // The `inbox` form of `start` [9.1]: "the `inbox` form gives the initial task a
+        // queue, so that tasks it spawns can reply to it through `self(queue)`" [8.1]. The
+        // initial task's inbox is bound here, where a spawned task's is bound by step 4 of
+        // the boundary -- this one has no `spawn` to be bound at. An `alloca`, because abi
+        // §5 hands a callee a pointer to the caller's place for each parameter.
+        let queue = if start.params == 1 {
+            let place = self.m.reg();
+            self.m.line(format!("{place} = alloca i64, align 8"));
+            let word = self.m.reg();
+            self.m
+                .line(format!("{word} = call i64 @{}()", abi::sym::INBOX));
+            self.m.line(format!("store i64 {word}, ptr {place}"));
+            format!(", ptr {place}")
+        } else {
+            String::new()
+        };
         let status = self.m.reg();
         if start.result.is_some() {
             // `start(): int` writes its result straight into the caller's storage. The
             // 0-to-255 check is *not* here: [9.1] makes the `return` raise `Overflow`,
             // so it belongs in the lowered body with that `return`'s site.
             self.m
-                .line(format!("{status} = call i32 @\"{name}\"(ptr %code)"));
+                .line(format!("{status} = call i32 @\"{name}\"(ptr %code{queue})"));
         } else {
             self.m.line("store i64 0, ptr %code");
             self.m
-                .line(format!("{status} = call i32 @\"{name}\"(ptr null)"));
+                .line(format!("{status} = call i32 @\"{name}\"(ptr null{queue})"));
         }
         self.m.line(format!("ret i32 {status}"));
         self.m.flush_left("}");
         self.m.flush_left("");
+        Ok(())
+    }
+
+    /// The entry thunk of every task body a `spawn` named (abi §12.4).
+    ///
+    /// The runtime starts a task by calling one fixed shape, `(ptr %out, ptr %words)`,
+    /// because it cannot call a signature it only learns at run time: a task body has as
+    /// many parameters as its declaration says, and Rust has no way to assemble that call.
+    /// The thunk is the one piece of code that knows both — the shape the runtime calls
+    /// and the shape the body was declared with — so the backend writes it, which is also
+    /// the only place that can.
+    ///
+    /// Each parameter is passed as a pointer into the word block, because abi §5 passes
+    /// every parameter as a pointer to the caller's place and the block *is* that place:
+    /// the runtime built it, it outlives the call, and a body that assigns to a parameter
+    /// assigns into it and nowhere else.
+    fn thunks(&mut self) -> Result<(), NotYet> {
+        for (module, name, params, inbox) in std::mem::take(&mut self.thunks) {
+            if !self.defines(&module, &name) {
+                return Err(NotYet(format!(
+                    "a task body `{module}::{name}`, which this program does not define"
+                )));
+            }
+            let body = abi::mangle(&module, &name);
+            self.m.begin_function(2);
+            self.m.flush_left(format!(
+                "define internal i32 @\"{}\"(ptr %out, ptr %words) nounwind {{",
+                thunk_name(&module, &name)
+            ));
+            self.m.flush_left("entry:");
+            let mut args = vec!["ptr %out".to_owned()];
+            for k in 0..params {
+                let at = self.m.reg();
+                self.m.line(format!(
+                    "{at} = getelementptr inbounds i64, ptr %words, i64 {k}"
+                ));
+                args.push(format!("ptr {at}"));
+            }
+            let _ = inbox; // The inbox is word 0 and needs no different treatment here.
+            let status = self.m.reg();
+            self.m.line(format!(
+                "{status} = call i32 @\"{body}\"({})",
+                args.join(", ")
+            ));
+            self.m.line(format!("ret i32 {status}"));
+            self.m.flush_left("}");
+            self.m.flush_left("");
+        }
         Ok(())
     }
 
@@ -557,6 +768,14 @@ impl Emitter<'_> {
             .iter()
             .any(|m| m.name == module && m.procedures.iter().any(|p| p.name == name))
     }
+}
+
+/// The symbol of a task body's entry thunk (abi §12.4).
+///
+/// Derived from the body's own mangled name rather than numbered, so two `spawn`s of one
+/// body share a thunk and the output stays a function of the IR (ADR-008).
+fn thunk_name(module: &str, name: &str) -> String {
+    format!("alm.task.{}", abi::mangle(module, name))
 }
 
 /// One `defer` record's storage in a frame (ir §3.7).
@@ -592,6 +811,17 @@ struct Function<'p, 'e, 'a> {
     /// Place register → the type stored there, which `load` and `store` need and the IR
     /// does not carry: a place register's type is its base's field's or element's.
     place_tys: BTreeMap<u32, TypeId>,
+    /// Place register → the heap object it lies inside, for [8.12]'s `ReadOnly`.
+    ///
+    /// "A version cannot be changed: a write through a reference into one raises
+    /// `ReadOnly`. There is no static check" -- so the check is at the write, and the
+    /// thing checked is the *object's* prefix, not the place. Only a place reached
+    /// through a reference has an entry: a frame slot cannot be in a version, and a field
+    /// of an inline record inherits the entry of the object that record is part of.
+    /// The site is the one the `Field` or `Elem` carried: a `ReadOnly` is a failure of
+    /// the expression that reached into the version, which is where [7.5]'s report should
+    /// point, and `store` has no site of its own to offer.
+    place_base: BTreeMap<u32, (Reg, ir::Site)>,
     /// The task block, loaded once per procedure (abi §2). The handler dispatch reads
     /// `inflight` through it.
     task: Reg,
@@ -625,6 +855,22 @@ struct Function<'p, 'e, 'a> {
     /// because the exit path is emitted as straight-line text and each record writes it
     /// conditionally.
     exit_status: Option<Reg>,
+    /// The exception on its way out of this frame, saved across the deferred calls.
+    ///
+    /// [5.1]: a procedure "exits with the exception from the last call that failed, in place
+    /// of any exception already on its way out" -- so a deferred call that raises *and*
+    /// catches its own exception must leave the outgoing one alone. The task block holds one
+    /// `inflight` field, which such a call overwrites, so the frame keeps its own copy.
+    saved_inflight: Option<Reg>,
+    /// `[n x { i64, ptr }]`: the argument block a `spawn` hands the runtime (abi §12.4),
+    /// one per procedure and sized for its widest `spawn`.
+    ///
+    /// In the entry block and shared, where a `defer` record is per statement: a `spawn`
+    /// *can* stand in a `while`, and an `alloca` in a loop body grows the stack once per
+    /// iteration. Sharing is safe because the words are written and read inside the one
+    /// instruction -- every argument place already holds its value when the block is
+    /// filled -- so two `spawn`s can never be filling it at once.
+    spawn_args: Option<Reg>,
 }
 
 impl<'p, 'a> Function<'p, '_, 'a> {
@@ -640,6 +886,29 @@ impl<'p, 'a> Function<'p, '_, 'a> {
             abi::frame::WORDS + off * abi::WORD
         ));
         r
+    }
+
+    /// A place's value as one `i64`, for the `spawn` argument block (abi §12.4).
+    ///
+    /// Every place is one word (abi §3), but not every one is *typed* as a word: a
+    /// reference loads as `ptr` and a `byte` as `i8`. The block is an array of words, and
+    /// the thunk hands the body a pointer into it, so the body reads the word back at its
+    /// own type -- which works only if the narrow ones were zero-extended rather than
+    /// stored at their own width into a slot the body reads eight bytes of.
+    fn as_word(&mut self, place: Place) -> Result<String, NotYet> {
+        let (value, ty) = self.load(place)?;
+        if ty == "i64" {
+            return Ok(value.to_string());
+        }
+        let r = self.e.m.reg();
+        if ty == "ptr" {
+            self.e.m.line(format!("{r} = ptrtoint ptr {value} to i64"));
+        } else {
+            // Unsigned: `bool`, `byte` and `char` are all non-negative [7.1], [7.3], and a
+            // sign extension of a `char` above 0x7FFFFFFF would be a different code point.
+            self.e.m.line(format!("{r} = zext {ty} {value} to i64"));
+        }
+        Ok(r.to_string())
     }
 
     /// A pointer to the storage a place denotes.
@@ -724,6 +993,14 @@ impl<'p, 'a> Function<'p, '_, 'a> {
     }
 
     fn store(&mut self, place: Place, ty: &str, value: &str) -> Result<(), NotYet> {
+        // [8.12]: a write through a reference into a published version raises `ReadOnly`.
+        // Only a place reached through a reference is checked -- a frame slot cannot be in
+        // a version, and that is also what keeps the check off every local assignment.
+        if let Place::Computed(n) = place
+            && let Some((object, site)) = self.place_base.get(&n).copied()
+        {
+            self.read_only_check(object, site)?;
+        }
         let ptr = self.place_ptr(place)?;
         if self.is_byte(place) {
             // Narrowed on the way in. Truncation cannot lose anything a program can
@@ -774,6 +1051,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             words,
             places: BTreeMap::new(),
             place_tys: BTreeMap::new(),
+            place_base: BTreeMap::new(),
             task: Reg(0),
             regions,
             here: Vec::new(),
@@ -781,6 +1059,8 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             teardown: false,
             defers: Vec::new(),
             exit_status: None,
+            saved_inflight: None,
+            spawn_args: None,
         };
         f.body()
     }
@@ -838,6 +1118,9 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
             let status = self.e.m.reg();
             self.e.m.line(format!("{status} = alloca i32, align 4"));
             self.exit_status = Some(status);
+            let saved = self.e.m.reg();
+            self.e.m.line(format!("{saved} = alloca i32, align 4"));
+            self.saved_inflight = Some(saved);
         }
         for (module, name, argc) in records {
             let recorded = self.e.m.reg();
@@ -854,6 +1137,26 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
                 name,
                 argc,
             });
+        }
+
+        // The `spawn` argument block, sized for the widest `spawn` in the procedure.
+        let widest = self
+            .proc
+            .blocks
+            .iter()
+            .flat_map(|b| &b.instrs)
+            .filter_map(|i| match i {
+                Instr::Spawn { args, inbox, .. } => Some(args.len() + usize::from(*inbox)),
+                _ => None,
+            })
+            .max();
+        if let Some(n) = widest {
+            let block = self.e.m.reg();
+            self.e.m.line(format!(
+                "{block} = alloca [{} x {{ i64, i64, ptr }}], align 8",
+                n.max(1)
+            ));
+            self.spawn_args = Some(block);
         }
 
         let desc = self.descriptor()?;
@@ -946,7 +1249,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
         let slot_map = self.slot_map()?;
         let sites = self.site_table();
         let mangled = abi::mangle(&self.proc.module, &self.proc.name);
-        let desc = format!("@.d.{}", mangled.replace('.', "_"));
+        let desc = format!("@\".d.{}\"", mangled.replace('.', "_"));
         self.e.m.global(format!(
             "{desc} = private unnamed_addr constant {{ ptr, ptr, i32, i32, ptr, ptr }} \
              {{ ptr {module}, ptr {name}, i32 {}, i32 {}, ptr {slot_map}, ptr {sites} }}",
@@ -958,7 +1261,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
 
     fn slot_map(&mut self) -> Result<String, NotYet> {
         let mangled = abi::mangle(&self.proc.module, &self.proc.name).replace('.', "_");
-        let name = format!("@.m.{mangled}");
+        let name = format!("@\".m.{mangled}\"");
         let mut rows = Vec::new();
         for (i, slot) in self.proc.slots.iter().enumerate() {
             let aggregate = matches!(
@@ -995,7 +1298,7 @@ impl<'p, 'e, 'a> Function<'p, 'e, 'a> {
 
     fn site_table(&mut self) -> String {
         let mangled = abi::mangle(&self.proc.module, &self.proc.name).replace('.', "_");
-        let name = format!("@.t.{mangled}");
+        let name = format!("@\".t.{mangled}\"");
         let texts: Vec<String> = self
             .proc
             .sites
@@ -1267,6 +1570,20 @@ impl Function<'_, '_, '_> {
             // [7.3]: "the operation is carried out on `int` values, and assigning the
             // result to a `byte` raises `Overflow` outside 0 to 255". The check is at the
             // write, so one expression narrows once however many operations built it.
+            // A scale-0 `fixed` into an `int` word, or `Overflow` [7.4]. No
+            // `release_fixed` on the destination: it holds a word, not a reference, so
+            // there is nothing there to release.
+            Instr::ToInt { dst, src, site } => {
+                let (v, _) = self.load(*src)?;
+                self.store_site(*site);
+                let out = self.place_ptr(*dst)?;
+                let got = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{got} = call i32 @{}(ptr {out}, ptr {v})",
+                    abi::sym::DEC_TO_INT
+                ));
+                self.after_status(got)
+            }
             Instr::ByteCheck { place, site } => {
                 let (v, ty) = self.load(*place)?;
                 let low = self.e.m.reg();
@@ -1414,6 +1731,34 @@ impl Function<'_, '_, '_> {
                 self.store(*dst, "ptr", &address)
             }
             // -- §3.1 Places ----------------------------------------------
+            // §3.1: `p = shared M i` names module `M`'s share `i` [4.2]. The place is the
+            // global's address, which holds one word: a reference into the shared region,
+            // or the value itself for a value type.
+            Instr::Shared { dst, module, index } => {
+                let Some(share) = self
+                    .e
+                    .program
+                    .modules
+                    .iter()
+                    .find(|m| m.name == *module)
+                    .and_then(|m| m.shares.get(*index as usize))
+                else {
+                    return Err(NotYet(format!(
+                        "`shared {module} {index}`, which this program does not declare"
+                    )));
+                };
+                let symbol = Emitter::share_symbol(module, &share.name);
+                let at = self.e.m.reg();
+                // A `getelementptr` of nothing rather than the global itself, so that the
+                // place is an SSA register like every other and `place_ptr` needs no case
+                // for a global.
+                self.e.m.line(format!(
+                    "{at} = getelementptr inbounds i8, ptr @\"{symbol}\", i64 0"
+                ));
+                self.places.insert(*dst, at);
+                self.place_tys.insert(*dst, share.ty);
+                Ok(())
+            }
             Instr::Field {
                 dst,
                 base,
@@ -1524,6 +1869,146 @@ impl Function<'_, '_, '_> {
                 // is what makes the statement-end release of A-011 safe on a path where
                 // the temporary was never written.
                 self.store(*place, "ptr", "null")
+            }
+
+            // -- §3.9 Tasks ------------------------------------------------
+            Instr::Spawn {
+                dst,
+                module,
+                name,
+                inbox,
+                args,
+                site,
+            } => {
+                let params = u32::try_from(args.len() + usize::from(*inbox)).map_err(|_| {
+                    NotYet("a `spawn` with more arguments than fit a u32".to_owned())
+                })?;
+                // The descriptors first: `descriptor_of` writes globals, and it must not
+                // run between the stores and the call.
+                let mut rows: Vec<(String, i64, String)> = Vec::new();
+                for a in args {
+                    let word = self.as_word(a.word)?;
+                    let (kind, ty) = match a.kind {
+                        ir::SpawnKind::Word => (0, "ptr null".to_owned()),
+                        ir::SpawnKind::Mailbox => (1, "ptr null".to_owned()),
+                        ir::SpawnKind::ViewWord => (4, "ptr null".to_owned()),
+                        ir::SpawnKind::Graph(ty) => {
+                            (2, format!("ptr {}", self.e.descriptor_of(ty)?))
+                        }
+                        // The third field of the row is the descriptor for a graph and
+                        // the *caller's place* for a move: a moved argument has no
+                        // descriptor, and the runtime needs somewhere to write the `nil`
+                        // that [8.1]'s "the variable becomes `nil`" calls for. One field
+                        // serving both is abi §12.4's own arrangement, and the kind says
+                        // which it holds.
+                        ir::SpawnKind::Moved => (3, format!("ptr {}", self.place_ptr(a.word)?)),
+                    };
+                    rows.push((word, kind, ty));
+                }
+                let Some(block) = self.spawn_args else {
+                    return Err(NotYet(
+                        "a `spawn` in a procedure whose argument block was not allocated"
+                            .to_owned(),
+                    ));
+                };
+                // Word 0 is the task's own inbox when the body has one, and the runtime
+                // fills it: the handle is the *child's*, and nothing here knows it yet.
+                let first = usize::from(*inbox);
+                for (k, (word, kind, ty)) in rows.iter().enumerate() {
+                    let row = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{row} = getelementptr inbounds {{ i64, i64, ptr }}, ptr {block}, i64 {}",
+                        k + first
+                    ));
+                    self.e.m.line(format!("store i64 {word}, ptr {row}"));
+                    let at_kind = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{at_kind} = getelementptr inbounds i8, ptr {row}, i64 {}",
+                        abi::WORD
+                    ));
+                    self.e.m.line(format!("store i64 {kind}, ptr {at_kind}"));
+                    let at = self.e.m.reg();
+                    self.e.m.line(format!(
+                        "{at} = getelementptr inbounds i8, ptr {row}, i64 {}",
+                        2 * abi::WORD
+                    ));
+                    self.e.m.line(format!("store {ty}, ptr {at}"));
+                }
+                self.e
+                    .thunks
+                    .insert((module.clone(), name.clone(), params, *inbox));
+                let thunk = format!("@\"{}\"", thunk_name(module, name));
+                let out = self.place_ptr(*dst)?;
+                self.store_site(*site);
+                let callee = self.e.spawn_callee();
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!(
+                        "ptr {out}, ptr {thunk}, i64 {}, i64 {}, ptr {block}",
+                        i64::from(*inbox),
+                        params
+                    ),
+                )
+            }
+            // `publish(pub, root)` [8.12]: the same shape as a `send`, and for the same
+            // reason -- the snapshot is the copy walk, so it needs the descriptor.
+            Instr::Publish {
+                publisher,
+                root,
+                ty,
+                site,
+            } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                let end = self.place_ptr(*publisher)?;
+                let graph = self.place_ptr(*root)?;
+                self.store_site(*site);
+                let callee = self.e.library("publish")?;
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!("ptr null, ptr {end}, ptr {graph}, ptr {descriptor}"),
+                )
+            }
+            Instr::Send {
+                target,
+                message,
+                ty,
+                reply,
+                site,
+            } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                let queue = self.place_ptr(*target)?;
+                let graph = self.place_ptr(*message)?;
+                self.store_site(*site);
+                let callee = self.e.library(if *reply { "answer" } else { "send" })?;
+                // `%out` is null and not absent. `send` answers nothing [8.2], but abi §5
+                // gives *every* procedure the result pointer and a result-less one is
+                // called with null -- which is what an ordinary `call` with no `dst`
+                // already does. Leaving it out made the declaration and the call site
+                // disagree about the arity: four pointers declared, three passed. Nothing
+                // noticed, because the System V ABI only reads the call site.
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!("ptr null, ptr {queue}, ptr {graph}, ptr {descriptor}"),
+                )
+            }
+            Instr::Receive {
+                dst,
+                inbox,
+                into,
+                ty,
+                wait,
+                site,
+            } => {
+                let descriptor = self.e.descriptor_of(*ty)?;
+                let queue = self.place_ptr(*inbox)?;
+                let variable = self.place_ptr(*into)?;
+                let out = self.place_ptr(*dst)?;
+                self.store_site(*site);
+                let callee = self.e.library(if *wait { "await" } else { "receive" })?;
+                self.called(
+                    &format!("@\"{callee}\""),
+                    &format!("ptr {out}, ptr {queue}, ptr {variable}, ptr {descriptor}"),
+                )
             }
 
             // -- §3.6 Exceptions -------------------------------------------
@@ -2121,6 +2606,9 @@ impl Function<'_, '_, '_> {
             };
             self.nil_check(loaded, site)?;
             at = loaded;
+            self.place_base.insert(dst, (loaded, site));
+        } else {
+            self.inherit_base(dst, base);
         }
         let place = if offset == 0 {
             at
@@ -2233,6 +2721,14 @@ impl Function<'_, '_, '_> {
         ));
         self.places.insert(dst, place);
         self.place_tys.insert(dst, element);
+        match inline {
+            // An inline array *is* part of its base's storage, so a version object it sits
+            // in is the base's version object.
+            Some(_) => self.inherit_base(dst, base),
+            None => {
+                self.place_base.insert(dst, (object, site));
+            }
+        }
         Ok(())
     }
 
@@ -2345,6 +2841,58 @@ impl Function<'_, '_, '_> {
     }
 
     /// Raise `NilReference` if a reference is `nil` [7.5].
+    /// Carry a base's version object to a place inside the same storage.
+    ///
+    /// A field of an inline record, or an element of an inline array, is part of the
+    /// enclosing object and not an object of its own -- so whether a write to it is a write
+    /// into a version is the enclosing object's question, already answered.
+    fn inherit_base(&mut self, dst: u32, base: Place) {
+        let Place::Computed(n) = base else {
+            // A frame slot: a local, a parameter or a temporary, none of which can be
+            // storage inside a published version.
+            return;
+        };
+        if let Some(found) = self.place_base.get(&n).copied() {
+            self.place_base.insert(dst, found);
+        }
+    }
+
+    /// [8.12]: "A version cannot be changed: a write through a reference into one raises
+    /// `ReadOnly`."
+    ///
+    /// The check is on the *object*, because that is where the answer is: every object of a
+    /// published version carries `READ_ONLY_HANDLE` in its prefix (abi §11), which no
+    /// object of a task's heap can have. One load, one compare and a branch, in front of
+    /// every write through a reference.
+    ///
+    /// [8.4] charges nothing for it, and that is right rather than an omission: the table
+    /// is the language's price list and "an implementation may lay objects out however it
+    /// likes as long as it counts by this table". The check is this backend's way of
+    /// answering a question the language asks, not a step the program took.
+    fn read_only_check(&mut self, object: Reg, site: ir::Site) -> Result<(), NotYet> {
+        let header = self.e.m.reg();
+        self.e.m.line(format!(
+            "{header} = getelementptr inbounds i8, ptr {object}, i64 {}",
+            abi::object::HANDLE
+        ));
+        let handle = self.e.m.reg();
+        self.e.m.line(format!("{handle} = load i64, ptr {header}"));
+        let frozen = self.e.m.reg();
+        self.e.m.line(format!(
+            "{frozen} = icmp eq i64 {handle}, {}",
+            abi::object::READ_ONLY_HANDLE
+        ));
+        let ok = self.e.m.reg();
+        self.e.m.line(format!(
+            "br i1 {frozen}, label %w{}, label %w{}",
+            frozen.0, ok.0
+        ));
+        self.e.m.flush_left(format!("w{}:", frozen.0));
+        self.raise_predefined(alm_core::Predefined::ReadOnly, site)?;
+        self.e.m.flush_left(format!("w{}:", ok.0));
+        Ok(())
+    }
+
     fn nil_check(&mut self, reference: Reg, site: ir::Site) -> Result<(), NotYet> {
         let empty = self.e.m.reg();
         self.e
@@ -2560,6 +3108,33 @@ impl Function<'_, '_, '_> {
             return Ok(());
         };
         self.e.m.line(format!("store i32 {status}, ptr {slot}"));
+        // "An interruption point inside a deferred call never raises `Closed`, so clean-up
+        // can block" [8.11]. Whether a call is a deferred one is a property of the path
+        // through this procedure, which only the compiler knows -- so the flag is set here
+        // and read by the runtime at every interruption point (abi §2).
+        // The body's own deferred calls "run last, after everything the task started has
+        // ended" [8.11]. The runtime decides whether this frame is a task body's -- it is
+        // the one at depth 1 -- and waits there; everywhere else this returns at once.
+        // Before the flag, because what it waits for is not clean-up of this task's.
+        if let Ok(callee) = self.e.library("endChildren") {
+            let status = self.e.m.reg();
+            self.e
+                .m
+                .line(format!("{status} = call i32 @\"{callee}\"(ptr null)"));
+        }
+        self.set_teardown_flag(true);
+        // The exception this frame is leaving with, kept out of reach of the clean-up.
+        // A deferred call that raises and catches its own exception overwrites `inflight`,
+        // and without this the frame would unwind carrying whatever the clean-up raised:
+        // a `try ... catch Timeout` inside a deferred call turned a `Closed` that was on its
+        // way out into an uncaught `Timeout`, with a report and an exit status to match.
+        let saved = self.saved_inflight;
+        if let Some(saved) = saved {
+            let at = self.inflight_field();
+            let now = self.e.m.reg();
+            self.e.m.line(format!("{now} = load i32, ptr {at}"));
+            self.e.m.line(format!("store i32 {now}, ptr {saved}"));
+        }
         for index in (0..self.defers.len()).rev() {
             let d = &self.defers[index];
             let (recorded, args, argc) = (d.recorded, d.args, d.argc);
@@ -2614,12 +3189,70 @@ impl Function<'_, '_, '_> {
             self.e
                 .m
                 .line(format!("store i32 {}, ptr {slot}", abi::status::RAISED));
+            // "the exception from the last call that failed": this call's, taken now, so
+            // that a later clean-up that succeeds does not get the credit for it.
+            if let Some(saved) = saved {
+                let at = self.inflight_field();
+                let raised = self.e.m.reg();
+                self.e.m.line(format!("{raised} = load i32, ptr {at}"));
+                self.e.m.line(format!("store i32 {raised}, ptr {saved}"));
+            }
             self.e.m.line(format!("br label %d{}", keep.0));
             self.e.m.flush_left(format!("d{}:", keep.0));
             self.e.m.line(format!("br label %d{}", after.0));
             self.e.m.flush_left(format!("d{}:", after.0));
         }
+        if let Some(saved) = saved {
+            let at = self.inflight_field();
+            let out = self.e.m.reg();
+            self.e.m.line(format!("{out} = load i32, ptr {saved}"));
+            self.e.m.line(format!("store i32 {out}, ptr {at}"));
+        }
+        self.set_teardown_flag(false);
         Ok(())
+    }
+
+    /// The address of the task block's `inflight` field (abi §2).
+    fn inflight_field(&mut self) -> Reg {
+        let at = self.e.m.reg();
+        self.e.m.line(format!(
+            "{at} = getelementptr inbounds i8, ptr {}, i64 {}",
+            self.task,
+            abi::task::INFLIGHT
+        ));
+        at
+    }
+
+    /// Set or clear `flags` bit 2, which suppresses `Closed` [8.11] (abi §2).
+    ///
+    /// Emitted around the whole deferred-call sequence rather than around each call: a
+    /// deferred call that itself defers is still inside this one, and the bit says "a
+    /// deferred call is running" and not "how many".
+    fn set_teardown_flag(&mut self, on: bool) {
+        if self.defers.is_empty() {
+            return;
+        }
+        let at = self.e.m.reg();
+        self.e.m.line(format!(
+            "{at} = getelementptr inbounds i8, ptr {}, i64 {}",
+            self.task,
+            abi::task::FLAGS
+        ));
+        let old = self.e.m.reg();
+        self.e.m.line(format!("{old} = load i64, ptr {at}"));
+        let new = self.e.m.reg();
+        if on {
+            self.e.m.line(format!(
+                "{new} = or i64 {old}, {}",
+                abi::task::FLAG_TEARDOWN
+            ));
+        } else {
+            self.e.m.line(format!(
+                "{new} = and i64 {old}, {}",
+                !abi::task::FLAG_TEARDOWN
+            ));
+        }
+        self.e.m.line(format!("store i64 {new}, ptr {at}"));
     }
 
     /// Leave the frame with a status: pop it, then return (abi §5, §6).

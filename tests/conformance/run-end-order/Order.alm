@@ -1,0 +1,34 @@
+# A task body's deferred calls run after everything it started has ended [8.11].
+
+type Job is record
+  value: int;
+end;
+
+proc farewell()
+begin
+  writeLine("parent clean-up");
+end;
+
+proc child(queue: inbox of Job)
+  var job: ref Job;
+begin
+  try
+    await(queue, job);
+  catch Closed do
+    writeLine("child ended");
+  end;
+end;
+
+proc parent(queue: inbox of Job)
+begin
+  defer farewell();
+  void spawn(child);
+end;
+
+proc start()
+  var p: task of Job;
+begin
+  p := spawn(parent);
+  awaitEnd(p);
+  writeLine("parent ended");
+end;

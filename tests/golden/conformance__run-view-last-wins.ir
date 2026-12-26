@@ -1,0 +1,163 @@
+program main=Last
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Last::Price { value:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Last::Price 0
+  8 publisher 7
+  9 view 7
+  10 ref 7
+  11 File
+  12 fixed(1,0)
+  13 fixed(36,0)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 2
+  10 int 3
+  11 text "version "
+  12 text "value "
+module std (elided: see conformance__std.ir)
+module Last
+  proc Last::start params=0 result=- places=4 defers=0
+    slot 0 : 8
+    slot 1 : 9
+    slot 2 : 10 owns
+    slot 3 : 10 owns
+    slot 4 : 10 owns
+    slot 5 : 1
+    slot 6 : 1
+    slot 7 : 1
+    slot 8 : 11
+    slot 9 : 3 owns
+    slot 10 : 3 owns
+    slot 11 : 3 owns
+    slot 12 : 13 owns
+    slot 13 : 1
+    slot 14 : 10 owns
+    slot 15 : 11
+    slot 16 : 3 owns
+    slot 17 : 3 owns
+    slot 18 : 3 owns
+    site 0 "newView(p, v)"
+    site 1 "new(Price)"
+    site 2 "board := new(Price)"
+    site 3 "board.value"
+    site 4 "1"
+    site 5 "publish(p, board)"
+    site 6 "2"
+    site 7 "3"
+    site 8 "sync()"
+    site 9 "writeLine(concat(\"version \", intStr(units(version(v)))))"
+    site 10 "\"version \""
+    site 11 "units(version(v))"
+    site 12 "version(v)"
+    site 13 "intStr(units(version(v)))"
+    site 14 "concat(\"version \", intStr(units(version(v))))"
+    site 15 "latest(v)"
+    site 16 "got := latest(v)"
+    site 17 "writeLine(concat(\"value \", intStr(got.value)))"
+    site 18 "\"value \""
+    site 19 "got.value"
+    site 20 "intStr(got.value)"
+    site 21 "concat(\"value \", intStr(got.value))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 task
+      call std::newView(s0, s1) @0
+      charge 1 stmt
+      charge 2 copy
+      new s4 7 @1
+      chargedyn release s2
+      release s2 @1
+      move s2 s4
+      chargedyn release s4
+      release s4 @2
+      charge 1 stmt
+      p0 = field s2 0 ref @3
+      load s5 k1
+      copy p0 s5
+      charge 1 stmt
+      publish s0, s2 : t10 @5
+      charge 1 stmt
+      p1 = field s2 0 ref @3
+      load s6 k9
+      copy p1 s6
+      charge 1 stmt
+      publish s0, s2 : t10 @5
+      charge 1 stmt
+      p2 = field s2 0 ref @3
+      load s7 k10
+      copy p2 s7
+      charge 1 stmt
+      publish s0, s2 : t10 @5
+      charge 1 stmt
+      call std::sync() @8
+      charge 1 stmt
+      s8 = call std::stdout() @9
+      charge 2 copy
+      newtext s10 k11 @10
+      charge 1 task
+      s12 = call std::version(s1) @12
+      s13 = call std::fixed$units(s12) @11
+      s11 = call std::intStr(s13) @13
+      s9 = call std::concat(s10, s11) @14
+      call std::writeLine(s8, s9) @9
+      chargedyn release s12
+      release s12 @9
+      chargedyn release s11
+      release s11 @9
+      chargedyn release s10
+      release s10 @9
+      chargedyn release s9
+      release s9 @9
+      charge 1 stmt
+      charge 1 task
+      s14 = call std::latest(s1) @15
+      chargedyn release s3
+      release s3 @15
+      move s3 s14
+      chargedyn release s14
+      release s14 @16
+      charge 1 stmt
+      s15 = call std::stdout() @17
+      charge 2 copy
+      newtext s17 k12 @18
+      p3 = field s3 0 ref @19
+      s18 = call std::intStr(p3) @20
+      s16 = call std::concat(s17, s18) @21
+      call std::writeLine(s15, s16) @17
+      chargedyn release s18
+      release s18 @17
+      chargedyn release s17
+      release s17 @17
+      chargedyn release s16
+      release s16 @17
+      ret

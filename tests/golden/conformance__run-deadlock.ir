@@ -1,0 +1,123 @@
+program main=Stall
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Stall::Job { value:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Stall::Job 0
+  8 inbox 7
+  9 ref 7
+  10 task
+  11 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "wrong: a message arrived"
+  10 text "Deadlock in the initial task"
+  11 int 255
+module std (elided: see conformance__std.ir)
+module Stall
+  proc Stall::worker params=1 result=- places=0 defers=0
+    slot 0 : 8 param
+    slot 1 : 9 owns
+    slot 2 : 4
+    site 0 "await(queue, job)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s2 = await s0, s1 : t9 @0
+      ret
+  proc Stall::start params=1 result=1 places=0 defers=0
+    slot 0 : 8 param
+    slot 1 : 10
+    slot 2 : 9 owns
+    slot 3 : 10
+    slot 4 : 4
+    slot 5 : 11
+    slot 6 : 3 owns
+    slot 7 : 11
+    slot 8 : 3 owns
+    slot 9 : 1
+    slot 10 : 1
+    slot 11 : 1
+    slot 12 : 4
+    slot 13 : 1
+    slot 14 : 4
+    region 0
+      catch ::Deadlock -> L2
+    site 0 "spawn(worker)"
+    site 1 "await(queue, job)"
+    site 2 "writeLine(\"wrong: a message arrived\")"
+    site 3 "\"wrong: a message arrived\""
+    site 4 "writeLine(\"Deadlock in the initial task\")"
+    site 5 "\"Deadlock in the initial task\""
+    site 6 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 spawn
+      s3 = spawn Stall::worker inbox () @0
+      copy s1 s3
+      tryenter 0
+      charge 1 stmt
+      s4 = await s0, s2 : t9 @1
+      charge 1 stmt
+      s5 = call std::stdout() @2
+      charge 3 copy
+      newtext s6 k9 @3
+      call std::writeLine(s5, s6) @2
+      chargedyn release s6
+      release s6 @2
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      s7 = call std::stdout() @4
+      charge 3 copy
+      newtext s8 k10 @5
+      call std::writeLine(s7, s8) @4
+      chargedyn release s8
+      release s8 @4
+      br L1
+    L1:
+      charge 1 stmt
+      load s10 k0
+      copy s9 s10
+      load s11 k0
+      le s12 s11 s9
+      brif s12 L3 L4
+    L3:
+      load s13 k11
+      le s14 s9 s13
+      brif s14 L5 L4
+    L4:
+      raise ::Overflow @6
+    L5:
+      ret s9
+    L6:
+      ret

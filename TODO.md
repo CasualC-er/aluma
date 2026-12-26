@@ -213,41 +213,246 @@ is what makes "alongside" checkable.
 
 ## Phase 6 — Concurrency (`almrt`) → **M3**
 
-- [ ] Task representation: thread, stack, heap, inbox, budget, state (D9)
-- [ ] Round barrier; tasks run in any order with identical outcome [8.3]
-- [ ] Round boundary, the ten steps, in order [8.3]
-- [ ] Task numbering at the boundary, by creator number then creation order [8.1]
-- [ ] `--tasks` and `--total-memory`, checked at that same boundary and in that same order; a task over either limit is numbered and then fails with `OutOfMemory`, observed by its parent at `sync`/`await`/`awaitChange` (ADR-015) [8.1, 8.9]
-- [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task survives (ADR-015)
-- [ ] Step budget: refresh, cap, negative balances, idle repayment [8.4]
-- [ ] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4]
-- [ ] `sync()`, and the budget stop that is not an interruption point
-- [ ] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a `tap` cannot be in a message type), so each object is copied once; replies/views/shared refs by identity [8.2, 7.6]
-- [ ] `send` to `mailbox` and to `task of R`; `DeadTask` rules; messages discarded when a task ends [8.2]
-- [ ] Queue memory charging; a message that does not fit is discarded and fails its sender with `OutOfMemory` [8.2]
-- [ ] `receive` (never waits), `await` (interruption point) [8.2]
-- [ ] `self(inbox)`; `replyTo(q)` / `replyTo(q, n)`; `answer`; counters; order by task number then send order; discards + `DeadTask` [8.2]
-- [ ] `spawn`: argument copying, moves of `File`/`Listener`/`publisher` with nothing moved on failure, `mailbox` holder registration, `DeadTask` refusal for marked/ended targets [8.1, 8.10]
-- [ ] Handles: `send`, `link`, `cancel`, `awaitEnd`, `ended`, `closing`, `failed`, `disown` [8.10]
-- [ ] Holder graph and the task-number invariants; assert them in debug builds [8.10]
-- [ ] Cancel closure at the boundary; marked / closing / ended; waves [8.11]
-- [ ] New-work rule: `spawn` and `Net::accept` raise a catchable `Closed` in a marked task; `Net::connect` allowed [8.11]
-- [ ] Sticky `Closed` at interruption points; precedence over ready messages/children/versions; never inside deferred calls [8.11]
-- [ ] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`; `Timeout` then stop; runtime closes files, listeners, publishers [8.11]
-- [ ] Ending order: children first, body deferred calls last; `Closed` leaving the body is a normal end [8.11]
-- [ ] Failure handling: report at the boundary, single pending-failure slot, lowest-numbered child wins, delivery at `sync`/`await`/`awaitChange`, `failed`/`awaitEnd` as delivery, `disown`, undelivered → exit status 1 [8.6]
-- [ ] `Deadlock` with its exact preconditions [8.6]
+- [x] Task representation: thread, stack, heap, budget, state (D9) — one `TaskState` per
+      task in a registry, reached by a thread-local pointer (ADR-017). The inbox is the
+      messages slice's, and is the one field of this list not yet here.
+- [x] Round barrier [8.3] — a condvar gate whose party is read fresh each round, not
+      `std::sync::Barrier`, because steps 3 and 4 change it. Tested over parties of 1..=8
+      and over a party that changes between rounds.
+- [ ] Tasks run in any order with the same outcome [8.3] — the gate makes it possible; the
+      randomized-interleaving property test is what would show it, and needs `spawn` and
+      two tasks that can observe each other. Not claimed until then.
+- [x] Round boundary, the ten steps, in order [8.3] — all ten exist and are walked in
+      order; 2–9 are empty stubs naming the slice that fills them. The order is pinned by
+      a test that transcribes [8.3]'s numbering by hand rather than reading `Step::ALL`.
+- [x] Task numbering at the boundary, by creator number then creation order [8.1] — a
+      reserved slot is not a number: the slot is whichever thread reached the counter
+      first, the number is computed at step 4 by sorting. Both orders are tested, and so
+      is the fact that two arrival orders give one numbering.
+- [x] `--tasks` and `--total-memory`, checked at that same boundary and in that same
+      order; a task over either limit is numbered and then fails with `OutOfMemory`,
+      observed by its parent at `sync` (ADR-015) [8.1, 8.9] — `await`/`awaitChange` as
+      delivery points arrive with their own slices.
+- [ ] Over `--total-memory`, fail tasks in descending number order, so the initial task
+      survives (ADR-015) — **half done.** A task created while the program is already at
+      the cap is refused (`run-spawn-memory-limit`). Failing a task that is *running* is
+      cancel, so the rest waits on the ending slice.
+- [x] Step budget: refresh, cap, negative balances, idle repayment [8.4] — refreshed at
+      step 10 for every task in the registry. A debt is repaid a round at a time by
+      parking again, not by arithmetic on the round counter.
+- [x] `sync()`, and the budget stop that is not an interruption point — `sync` is wired
+      and parks through the repay loop, so a debt still costs its rounds. It being an
+      *interruption* point is the ending slice's: nothing can be closing yet.
+- [x] `--strict-steps`: `OutOfSteps`, balance reset to `N` [8.4] — the reset is what
+      `tests/conformance/run-sync` turns into an observation.
+- [x] Deep copy: the reachable set is a **tree** now (owners cannot alias or cycle, and a
+      `tap` cannot be in a message type), so each object is copied once with no visited set
+      [8.2, 7.6]. A copy is detached — its objects belong to no task's table and carry no
+      handle — until step 5 adopts them into the receiver's. Mutation-tested: a shallow copy
+      makes `run-message-tree` abort in `alm_release`. Views and shared references by
+      identity wait on the view and `share` slices.
+- [x] `send` to `task of R`, and `DeadTask` for a task that ended in an earlier round
+      [8.2]. A send to a task that ends in *this* round discards the copy at step 5, as
+      [8.2] says. `mailbox` waits on `self`, below. Not done: releasing the objects still
+      sitting in an ended task's own queue — they are dropped, not released, which leaks
+      until the process exits.
+- [x] Queue memory charged to the **receiver** at step 5; a message that does not fit is
+      discarded and its sender's next `sync`/`await` raises `OutOfMemory` [8.2, 8.5]. The
+      per-task limits had to move into `TaskState::new`, since step 5 charges a task created
+      by step 4 of the same boundary, before any thread of its own has run.
+- [x] `receive` — never waits, answers `nil` on an empty queue, and the received root
+      becomes the receiver's to own [8.2].
+- [x] `await` blocks "until the first round in which one is" [8.2]: a loop around `receive`
+      that parks once per round, and parks *before* it looks, because a message sent this
+      round becomes receivable at step 5 of the boundary the park crosses. A child's failure
+      and an owed exception also end the wait, which is [8.6]'s second delivery point. Not
+      done: `Deadlock` [8.6], so an `await` that nothing can satisfy *and nothing will
+      close* waits through empty rounds. `Closed` at this interruption point is done, and
+      with it the two doc examples that loop on `await` for ever: both now run to the end and
+      exit 0, and their `pending` markers are gone.
+- [x] `self(queue)` [8.2] and `link(h)` [8.10] — both answer the handle word the argument
+      already holds, since an `inbox`, a `mailbox` and a `task` are one word and differ only
+      in what a program may do with them. [8.4] prices `link` at a step and gives `self` no
+      row, which is right: `self` renames a value the task already has.
+- [x] `replyTo(queue)` / `replyTo(queue, n)`, `answer(r, m)`, and the counter [8.2]. The
+      cell is **program-wide**, not per task: "every copy refers to the same cell", and a
+      copy can sit in a task that neither made it nor will answer it. The count is spent at
+      the boundary and not at the call, because [8.2] settles a round's answers "in the order
+      of the answering tasks' numbers and then of sending" — an order that does not exist
+      until the round is over, so spending it at the call would let the thread that ran
+      first decide which answer survives. Across rounds the call itself raises `DeadTask`.
+- [x] A `reply` travels inside a message and is copied by identity [8.2].
+- [ ] Two *tasks* answering one reply in the same round — the ordering and the surplus
+      discard are implemented and unit-tested, but no corpus case has it: a reply has to
+      reach a second task first, which needs it to cross in a message to one that can answer.
+- [x] `spawn` itself: a body started in the round after the one it was spawned in, with a
+      one-word handle [8.1]. It *was* an ordinary library call, on the grounds that abi
+      §12's convention was the whole answer, as it is for `sync`. The arguments took that
+      away: they need a descriptor each and a thunk per body, so `spawn` is now an
+      instruction and ir §3.9 says why the earlier reasoning stopped holding.
+- [x] `spawn` arguments [8.1]: plain data copied at the call, by the same walk a message
+      uses, and adopted into the child's table at step 4 — the first moment the heap they
+      belong to exists. A `mailbox`, a `reply` and a `view` pass as words, "copied by
+      identity". The copy is at the *call* because [8.2] copies the graph "at the moment of
+      the call": a copy deferred to the boundary would see the rest of the creator's round.
+- [x] The `inbox` form of `start` [9.1] — the initial task has no `spawn` to have been bound
+      at, so `alm_start` asks the runtime for its own inbox word (`alm_inbox`, abi §7).
+- [x] `spawn`: moves of `File`/`Listener`/`publisher` with nothing moved on failure,
+      `mailbox` holder registration, `DeadTask` refusal for marked or ended targets
+      [8.1, 8.10]. Lowering reports each of the three resource types as not-yet-lowered,
+      naming the move as what it waits for; a `mailbox` argument passes as a word today, so
+      what is missing there is the *recording*, not the passing.
+- [x] Handles: `send`, `link`, `cancel`, `awaitEnd`, `ended`, `closing`, `failed`, `disown`
+      [8.10]. Every answer lives in the registry **slot**, not in the task: [8.10] asks
+      `ended(h)` and `failed(h)` about a child that has ended, and [8.1] releases its heap
+      "at the end of the round in which it ends", so a field of the state would be gone
+      exactly when the questions start. "As of the start of the round" needs no snapshot:
+      every field it reads is written at a boundary and nowhere else.
+- [x] Holder graph and the task-number invariants; asserted in debug builds [8.10]. A
+      `mailbox` argument carries its own kind through abi §12.4, because a mailbox and an
+      `int` are both one word passed through and the holder graph is built from exactly the
+      mailboxes. Recorded at step 4, since the holder is the *new* task; judged at the call,
+      because "judged by the state at the start of the round" is what a running thread can
+      see.
+- [x] Cancel closure at the boundary; marked / closing / ended; waves [8.11]. The closure
+      is a fixpoint because "a cancelled holder in turn cancels its own holders and
+      descendants", and it keeps the two halves apart: "a finished task does not cancel its
+      holders, so they continue". The closing wave is computed against one state and written
+      after, so a parent that becomes closing in this wave cannot count as not-ended for one
+      task and as closing for the next -- which would be a difference in the round a
+      deferred call runs in.
+- [x] `Closed` itself [8.11]: raised at an interruption point in a closing task -- `sync`,
+      `await` and `awaitEnd` all ask before they do anything else -- sticky, because the test
+      is the task's state and not a one-shot flag, and never raised inside a deferred call.
+      That last exception is bit 2 of the task block's flags, which generated code sets
+      around the whole deferred-call sequence: without it a closing task whose clean-up
+      blocks raises `Closed` inside its own clean-up, for ever.
+- [x] Ending order [8.11]: a task's own deferred calls run after everything it started has
+      ended, and a task ends when they have run. Both halves needed something new. The wait
+      is `alm.std.endChildren`, emitted in front of the sequence, because a body's deferred
+      calls are emitted inline at its `ret` and nothing outside the body could run them
+      later. And *finished* and *returned* had to become separate marks: a task is finished
+      when its body returns, which is when the closure starts cancelling its descendants,
+      and ready to end only once the clean-up that waited for them has itself run. Ending on
+      `finished` alone had `awaitEnd(h)` answer before the parent's clean-up.
+- [x] `Closed` leaving a body is a normal end and not a failure [8.11, 8.6]: no report, no
+      delivery to the parent, no effect on the exit status. Cancel's whole point is that a
+      task stopped on purpose is not a task that went wrong.
+- [ ] New-work rule: `spawn` and `Net::accept` raise a catchable `Closed` in a marked task;
+      `Net::connect` allowed [8.11] — **partly done.** `spawn` raises it; `Net` is the
+      sockets slice's. No corpus case spawns from a task that is already marked.
+- [ ] `Closed`'s precedence over a *ready* message, child or version [8.11] — the check
+      precedes the queue and discards it, but no case yet has a receivable message waiting
+      when the task becomes closing, and `awaitChange` does not exist.
+- [x] Backstop: `--grace` counter over rounds the task ran; cumulative `--grace-time`;
+      `Timeout` then stop; runtime closes files [8.11]. The stop is a `park` that never
+      returns: an exception would run the deferred calls the backstop exists to skip, and a
+      thread cannot be unwound from outside through `nounwind` generated frames. So a stopped
+      task leaves the round's party like one that ended, and its thread blocks for ever. What
+      it still owns is never released, which is a leak until the process exits -- and the
+      alternative is running the clean-up that is being skipped. Listeners and publishers do
+      not exist to be closed yet. Not done: [8.7]'s record of the budget's expiry as a timer
+      event, which is Phase 7's, and no case yet puts a *closing* task into budget debt, which
+      is the one state the counter must not count.
+- [x] Failure handling: report at the boundary, single pending-failure slot,
+      lowest-numbered child wins, delivery at `sync`/`await`, `failed`/`awaitEnd` as
+      delivery, `disown`, undelivered → exit status 1 [8.6]. The report moved out of the
+      failing task's own thread and into step 8, where [8.6] puts it, in the `failed` form
+      with the `parent: task N` line -- it has to be there, because the report names the
+      parent and because whether the task has even ended depends on children of its own.
+      `awaitChange` waits on views. Undelivered is now per failure: a program-wide flag
+      recorded only the last answer, so observing one child's failure cleared another's and
+      a program with two, one seen and one not, exited 0.
+- [x] `Deadlock` with its exact preconditions [8.6], at the end of a round, after every step
+      that could still make a task runnable. Owed rather than raised: the tasks are parked,
+      and the one to receive it is inside a blocking call that asks `deliver_to_self` the
+      moment it wakes. `Parked::Blocked` is what tells `await` apart from a `sync` -- [8.6] is
+      explicit that "a task that has merely yielded or used up its budget is runnable, so it
+      prevents this". The outside-event precondition is only as real as `Parked::Outside`,
+      which reads do not use yet.
 - [ ] Standard input with several readers: the lowest-numbered blocked task receives an arriving line and the others stay blocked; a blocked reader is waiting for an outside event, so it prevents `Deadlock` [9.2, 8.6]
-- [ ] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11]
-- [ ] Signals as boundary events: cancel of the initial task, status 130/143, second signal immediate [8.11, 9.6]
-- [ ] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
-- [ ] Version immutability; `ReadOnly` on writes through a version reference [8.12]
-- [ ] View charging: owner, reader in full, message-carried references, and the after-owner-ends charge to every task given the view [8.12]
-- [ ] `share` initialization: pseudo-task 0, depth-first module order, read-only copy into the shared region, `ReadOnly` on writes, the `BadContext` operation set, `--init-steps`/`--init-memory`/`--shared-memory`, init failure before round 1 [4.2]
-- [ ] `now()` sampled once per round; `sleep`; `round()`; `sleepRounds`; the waiting rules [9.6]
-- [ ] `random(n)` per the pinned algorithm, per task, from seed + task number (D12)
-- [ ] Property test: same program, many runs, randomized thread scheduling, identical output
-- [ ] Property test: `--strict-steps` with a sweep of `--steps` values gives identical results (D14)
+- [x] Program end: initial task finishes → whole tree closes → exit [8.6, 8.11]. It is
+      marked finished *before* the wait, and that is what makes the wait terminate rather
+      than hang: "if X is finished then every descendant of X is cancelled", so the closure
+      cancels everything the program started and each task raises `Closed` at its next
+      interruption point. A worker looping on `await` has no other way to stop. The grace
+      backstop, for a task that ignores the closing state, is still open above.
+- [x] Signals as boundary events: cancel of the initial task, status 130/143, second signal
+      immediate [8.11, 9.6]. The handler stores two words and returns; step 7 turns the first
+      into a `cancel` of slot 0 and the tree closes by [8.11]'s ordinary procedure, so a
+      signal has no path through the shutdown of its own. A second signal `_exit`s from the
+      handler with the *first* one's status. `main` now applies step 6's rule -- a `Closed`
+      leaving the body is a normal end -- which `finish_task` already applied to every other
+      task, and the initial task does not go through it.
+      It also closes the hole the backstop left: slot 0's thread is the process's own, so for
+      the initial task the stop is the exit itself, taken only when a signal is what made it
+      closing. A finished initial task is still skipped, and that is the rule rather than an
+      exception: its body has returned and it is waiting for children with backstops of their
+      own (abi SS12.7).
+- [ ] A signal reaches a task blocked in a read at that boundary [8.3 step 9]. Reads cross a
+      boundary and then block in the operating system, so a signal arriving while a program
+      waits on input is not applied until the read returns; a second signal is the way out
+      meanwhile. The same gap as "reads block in place", and the same fix: reads that complete
+      at the boundary, which is Phase 7's.
+- [ ] A signal is "recorded with its round" for replay [8.11], [8.7]. One more outside event
+      with nothing to record it, like the clock and the seed.
+- [x] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
+- [x] Version immutability; `ReadOnly` on writes through a version reference [8.12].
+      Every object of a version carries `READ_ONLY_HANDLE` (-2) in its prefix, and the
+      backend emits a load, a compare and a branch in front of every write *through a
+      reference* -- a frame slot cannot be in a version, which is what keeps the check off
+      every local assignment (abi SS12.5).
+- [x] View charging: owner, reader in full, message-carried references, and the
+      after-owner-ends charge to every task given the view [8.12]. Descriptor member kind 4
+      is what lets the copy walk notice a `view` word inside a message, and spawn-argument
+      kind 4 the same for a `spawn`.
+- [x] `share` initialization: pseudo-task 0, depth-first module order, read-only copy into
+      the shared region, `ReadOnly` on writes, the `BadContext` operation set,
+      `--init-steps`/`--init-memory`/`--shared-memory`, init failure before round 1 [4.2].
+      The region's copy is the *only* walk that carries a visited map: [4.2] requires
+      sharing and cycles to survive where a message's reachable set is a tree. `Net`,
+      `Net` is not in the `BadContext` guard because it does not exist yet; `sleep` and
+      `sleepRounds` are in it now.
+- [ ] An initializer's heap is given back when its pseudo-task ends [4.2]. The live count
+      is reset for the next initializer but the objects are not freed: an initializer's own
+      graph is unreachable once its result is sealed, and nothing walks it. Given back at
+      process exit, like the other two.
+- [ ] A version's storage is reclaimed when the last reader drops its reference [8.12].
+      Given back at process exit instead. Releasing a read-only object is a no-op -- it has
+      to be, or the first reader to overwrite its variable would take the version from every
+      other -- so nothing tells the runtime when the last reader is done. The *charging* of
+      [8.12] is exact; only the reclamation is late (abi SS12.5).
+- [ ] An ended task's queued messages are released rather than dropped [8.3 step 3]. The
+      queue is drained at the boundary, but a queue holds roots and the descriptor of each
+      message's type is the *receiver's* code's, so the objects cannot be walked from there.
+      Also given back at process exit.
+- [x] `now()` sampled once per round; `sleep`; `round()`; `sleepRounds`; the waiting rules
+      [9.6]. The clock is read at step 10 and once before round 1, and nowhere else a
+      program can see. Both sleeps park and loop, so each is an interruption point. The one
+      wait on the clock is step 9's, and only when every live task is blocked with a sleeper
+      due and nobody in `sleepRounds` (abi SS12.6).
+- [x] `random(n)` per the pinned algorithm, per task, from seed + task number (D12). The
+      stream is seeded lazily, on the first draw, because the task number it is a function
+      of is assigned at a boundary and the state exists from the `spawn`. Initializers draw
+      from pseudo-task 0's stream, held apart from the initial task's.
+- [ ] "The clock value of each round and the seed are outside events and are recorded for
+      replay (8.7)" [9.6]. Both are sampled in one place each, which is what makes recording
+      them possible, but nothing records them: the log is Phase 7's. `round()` is explicitly
+      *not* recorded -- "It is derived from the run" -- and neither is the expiry of a grace
+      budget [8.7], which is the same gap from the backstop slice.
+- [x] Property test: same program, many runs, randomized thread scheduling, identical output.
+      Many runs alone do not test it: with step 1's sort dropped, ten plain runs of
+      `run-output-order` all gave the same wrong answer and three jitter seeds in ten gave a
+      different one. So the runtime has an `ALM_JITTER=<seed>` hook -- a yield or a short
+      sleep at the six points where two tasks can race for an ordering the boundary fixes
+      elsewhere: the gate, `send`, `answer`, `publish`, `spawn`, and a task body's first
+      instruction. An environment variable and not an option, because [8.4] makes the options
+      part of the program's identity and this must not be part of anything's.
+- [x] Property test: `--strict-steps` with a sweep of `--steps` values gives identical results
+      (D14). 98 programs at three budgets, 194 comparisons. The option is the whole
+      precondition and it is load-bearing: dropping it from the sweep fails, because
+      `run-grace-counter` needs the budget *stop* to advance [8.11]'s counter and at a
+      hundred-million-step budget the task never yields.
 - [ ] **M3: all task, view, store/client, shared-data and echo-server examples pass**
 
 ## Phase 7 — `Net` and replay (`almrt`) → **M4**

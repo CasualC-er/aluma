@@ -1,0 +1,17 @@
+# name: a task body's deferred calls run after everything it started has ended
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Order.alm
+# [8.11] step 4: "the deferred calls of the task body run last, after everything the task
+# started has ended." `parent`'s body returns at once, so without the hold-back its deferred
+# call would run before `child` had even been given its number -- the only reason
+# `parent clean-up` comes second is that the teardown waits.
+#
+# `child` ends by catching the `Closed` it gets once `parent` is finished and the closure
+# has cancelled it, which is also what makes the wait terminate at all [8.11].
+exit = 0
+
+[stdout]
+child ended
+parent clean-up
+parent ended

@@ -1,0 +1,21 @@
+type Block is record a: int; b: int; end;
+
+proc worker()
+begin
+  writeLine("worker ran");
+end;
+
+proc start(): int
+var held: ref Block;
+var h: task;
+begin
+  held := new(Block);
+  held.a := 1;
+  h := spawn(worker);
+  try
+    sync();
+  catch OutOfMemory do
+    writeLine("refused: the program is already at --total-memory");
+  end;
+  return 0;
+end;

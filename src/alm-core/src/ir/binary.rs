@@ -87,6 +87,9 @@ mod op {
     /// `fixed` division. Numbered after the §3.3 group rather than beside `DEC`, because
     /// the opcodes are numbered by hand and an existing number never moves (§7).
     pub const DEC_DIV: u8 = 0x29;
+    /// A scale-0 `fixed` into an `int` word [7.4]. Numbered after `DEC_DIV` for the same
+    /// reason `DEC_DIV` is numbered after `BYTE_CHECK`.
+    pub const TO_INT: u8 = 0x2a;
     // §3.4 allocation
     pub const NEW: u8 = 0x30;
     pub const NEW_ARRAY: u8 = 0x31;
@@ -108,6 +111,17 @@ mod op {
     // §3.8 accounting
     pub const CHARGE: u8 = 0x5a;
     pub const CHARGE_DYN: u8 = 0x5b;
+    // §3.9 tasks. `spawn` and `sync` are not here and never will be: they are library
+    // procedures, so a `CALL` is the instruction that realizes them (abi §12). These two
+    // need opcodes because they carry the message type, which a call cannot.
+    pub const SEND: u8 = 0x60;
+    pub const RECEIVE: u8 = 0x61;
+    /// A `spawn` with arguments. One without them is a `CALL` and stays one: this opcode
+    /// is for the per-argument descriptors and the body thunk (ir §3.9).
+    pub const SPAWN: u8 = 0x62;
+    /// `publish(pub, root)` [8.12]. An opcode for the reason `SEND` is one: the snapshot is
+    /// the same walk as a message copy, so it carries the published type (ir §3.9).
+    pub const PUBLISH: u8 = 0x63;
 }
 
 /// Constant-pool tags, in the order of `ir.md` §2.3.
@@ -624,6 +638,77 @@ impl Writer {
                 self.place(*place);
                 self.site(*site);
             }
+            Instr::Spawn {
+                dst,
+                module,
+                name,
+                inbox,
+                args,
+                site,
+            } => {
+                self.byte(op::SPAWN);
+                self.place(*dst);
+                self.str(module);
+                self.str(name);
+                self.bool(*inbox);
+                self.uint(args.len() as u64);
+                for a in args {
+                    self.place(a.word);
+                    match a.kind {
+                        crate::ir::SpawnKind::Word => self.byte(0),
+                        crate::ir::SpawnKind::Mailbox => self.byte(1),
+                        crate::ir::SpawnKind::Graph(ty) => {
+                            self.byte(2);
+                            self.type_id(ty);
+                        }
+                        crate::ir::SpawnKind::Moved => self.byte(3),
+                        crate::ir::SpawnKind::ViewWord => self.byte(4),
+                    }
+                }
+                self.site(*site);
+            }
+            Instr::Publish {
+                publisher,
+                root,
+                ty,
+                site,
+            } => {
+                self.byte(op::PUBLISH);
+                self.place(*publisher);
+                self.place(*root);
+                self.type_id(*ty);
+                self.site(*site);
+            }
+            Instr::Send {
+                target,
+                message,
+                ty,
+                reply,
+                site,
+            } => {
+                self.byte(op::SEND);
+                self.place(*target);
+                self.place(*message);
+                self.type_id(*ty);
+                self.bool(*reply);
+                self.site(*site);
+            }
+            Instr::Receive {
+                dst,
+                inbox,
+                into,
+                ty,
+                wait,
+                site,
+            } => {
+                self.byte(op::RECEIVE);
+                self.place(*dst);
+                self.place(*inbox);
+                self.place(*into);
+                self.type_id(*ty);
+                self.bool(*wait);
+                self.site(*site);
+            }
             Instr::Int {
                 op,
                 dst,
@@ -733,6 +818,12 @@ impl Writer {
                 self.byte(op::NOT);
                 self.place(*dst);
                 self.place(*src);
+            }
+            Instr::ToInt { dst, src, site } => {
+                self.byte(op::TO_INT);
+                self.place(*dst);
+                self.place(*src);
+                self.site(*site);
             }
             Instr::ByteCheck { place, site } => {
                 self.byte(op::BYTE_CHECK);
@@ -1377,6 +1468,62 @@ impl Reader<'_> {
                 place: self.place()?,
                 site: self.site()?,
             },
+            op::SPAWN => {
+                let dst = self.place()?;
+                let module = self.str("a module name")?;
+                let name = self.str("a procedure name")?;
+                let inbox = self.bool("the inbox flag")?;
+                let n = self.len("a spawn argument list")?;
+                let mut args = Vec::with_capacity(n);
+                for _ in 0..n {
+                    let word = self.place()?;
+                    let at = self.at;
+                    let kind = match self.byte("a spawn argument kind")? {
+                        0 => crate::ir::SpawnKind::Word,
+                        1 => crate::ir::SpawnKind::Mailbox,
+                        2 => crate::ir::SpawnKind::Graph(self.type_id("a spawn argument type")?),
+                        3 => crate::ir::SpawnKind::Moved,
+                        4 => crate::ir::SpawnKind::ViewWord,
+                        other => {
+                            return Err(ReadError::Unknown {
+                                at,
+                                what: "spawn argument kind",
+                                tag: u64::from(other),
+                            });
+                        }
+                    };
+                    args.push(crate::ir::SpawnArg { word, kind });
+                }
+                Instr::Spawn {
+                    dst,
+                    module,
+                    name,
+                    inbox,
+                    args,
+                    site: self.site()?,
+                }
+            }
+            op::PUBLISH => Instr::Publish {
+                publisher: self.place()?,
+                root: self.place()?,
+                ty: self.type_id("a published type")?,
+                site: self.site()?,
+            },
+            op::SEND => Instr::Send {
+                target: self.place()?,
+                message: self.place()?,
+                ty: self.type_id("a message type")?,
+                reply: self.bool("the answer flag")?,
+                site: self.site()?,
+            },
+            op::RECEIVE => Instr::Receive {
+                dst: self.place()?,
+                inbox: self.place()?,
+                into: self.place()?,
+                ty: self.type_id("a message type")?,
+                wait: self.bool("the await flag")?,
+                site: self.site()?,
+            },
             op::INT => {
                 let o = self.byte("an int operation")?;
                 Instr::Int {
@@ -1486,6 +1633,11 @@ impl Reader<'_> {
             op::NOT => Instr::Not {
                 dst: self.place()?,
                 src: self.place()?,
+            },
+            op::TO_INT => Instr::ToInt {
+                dst: self.place()?,
+                src: self.place()?,
+                site: self.site()?,
             },
             op::BYTE_CHECK => Instr::ByteCheck {
                 place: self.place()?,
@@ -1625,6 +1777,7 @@ pub fn tag_table() -> BTreeMap<&'static str, u8> {
         ("op::SAME", op::SAME),
         ("op::NOT", op::NOT),
         ("op::BYTE_CHECK", op::BYTE_CHECK),
+        ("op::TO_INT", op::TO_INT),
         ("op::NEW", op::NEW),
         ("op::NEW_ARRAY", op::NEW_ARRAY),
         ("op::BR", op::BR),

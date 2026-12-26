@@ -1,0 +1,23 @@
+# name: a disowned child's failure is written but changes nothing
+# source: documentation/language_reference.md:8.6
+mode = run
+main = Disown.alm
+# [8.10]: `disown(h)` says the parent "will not look at the failure" of that task. [8.6]
+# makes that exact: the failure is never pending, so no `sync` raises it, and "A disowned
+# child's failure is exempt" from the rule that an undelivered failure sets the exit status.
+#
+# The report is still written, because that "happens for every failure, whatever happens to
+# it next" -- disowning a child says nobody will be told, not that nothing happened.
+#
+# Two `sync`s so the case would have seen a delivery if there were one: the failure is
+# handled at the boundary that records the worker as ended, and the second `sync` is the
+# first point after it.
+exit = 0
+
+[stdout]
+nothing was raised here
+
+[stderr]
+failed Disown::Bad in Disown::worker (task 2)
+  evaluating: raise Bad
+  parent: task 1

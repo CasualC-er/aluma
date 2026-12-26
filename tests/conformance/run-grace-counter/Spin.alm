@@ -1,0 +1,29 @@
+# The backstop stops a closing task that never reaches an interruption point [8.11].
+
+type Job is record
+  value: int;
+end;
+
+proc farewell()
+begin
+  writeLine("this clean-up must not run");
+end;
+
+proc spinner(queue: inbox of Job)
+  var n: int;
+begin
+  defer farewell();
+  while true do
+    n := n + 1;
+  end;
+end;
+
+proc start()
+  var w: task of Job;
+begin
+  w := spawn(spinner);
+  sync();
+  cancel(w);
+  awaitEnd(w);
+  writeLine("the backstop ended it");
+end;

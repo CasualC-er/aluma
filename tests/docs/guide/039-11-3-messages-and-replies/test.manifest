@@ -4,5 +4,9 @@
 mode = run
 main = MessagesAndReplies.alm
 exit = 0
+# The `doubler` loops on `await` for ever and is ended only by the cancel [8.11] gives it
+# when the initial task returns. Exiting 0 is the claim: the `Closed` that stops the loop
+# leaves the body, and such an end "is not a failure".
 
-[stdout] ignore
+[stdout]
+42

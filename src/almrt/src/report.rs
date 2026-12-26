@@ -5,7 +5,6 @@
 //! is therefore taken at the raise, before any frame is popped, and travels with the
 //! in-flight exception.
 
-use std::cell::UnsafeCell;
 use std::io::Write;
 
 use crate::{Desc, Frame, task};
@@ -17,19 +16,19 @@ struct Entry {
 }
 
 #[derive(Default)]
-struct Record {
+pub(crate) struct Record {
     exception: i32,
     task: i64,
     chain: Vec<Entry>,
 }
 
-struct Held(UnsafeCell<Option<Record>>);
-unsafe impl Sync for Held {}
-static RECORD: Held = Held(UnsafeCell::new(None));
-
-#[allow(clippy::mut_from_ref)]
+/// The record this task captured at its raise (ADR-017).
+///
+/// Per task and not program-wide: two tasks can each have an exception in flight, and
+/// [8.6] writes "the uncaught-exception report (7.5), with `failed` in place of
+/// `uncaught`" for every one of them.
 fn held() -> &'static mut Option<Record> {
-    unsafe { &mut *RECORD.0.get() }
+    &mut crate::state().report
 }
 
 /// A C string from the artifact's own data, which is always NUL-terminated and UTF-8:
@@ -129,6 +128,57 @@ pub fn write() {
     let Some(record) = held().as_ref() else {
         return;
     };
+    emit(record, "uncaught", None);
+}
+
+/// The same report for a failed *task* [8.6]: "with `failed` in place of `uncaught` and a
+/// last line `  parent: task N`".
+///
+/// Written at step 8 of the boundary, from the thread running the steps, so it takes the
+/// record rather than looking it up: the task whose record it is has ended and its own
+/// thread is gone or going.
+pub(crate) fn write_failure(record: &Record, parent: i64) {
+    emit(record, "failed", Some(parent));
+}
+
+/// The record one task captured, read from the boundary phase.
+///
+/// Step 8 writes another task's report, so it cannot go through `held`, which is this
+/// thread's.
+pub(crate) fn held_by(state: &mut crate::TaskState) -> Option<&Record> {
+    state.report.as_ref()
+}
+
+/// What goes where the task number goes.
+///
+/// [7.5] gives `(task N)`, and [4.2] replaces it: "the report gives
+/// `(initialization of Module::Name)` in place of the task number". The text itself is the
+/// initializer procedure's own name -- lowering gives it that form rather than a qualified
+/// one, precisely so that nothing here has to compose it -- and the initializer is the
+/// *outermost* frame, so it is the last of the chain and not the first.
+///
+/// Asked of the record and not of `share::in_initializer`, because the report is written
+/// after the initializer has been left: an initializer's frames are what identify it.
+fn whose(record: &Record) -> String {
+    match record.chain.last() {
+        Some(outermost) if outermost.procedure.contains("(initialization of ") => {
+            // The frame's name is `Module::(initialization of Module::Name)`: the
+            // procedure's qualified form, of a procedure whose own name is already
+            // parenthesized. The parentheses printed here are the ones `(task N)` has, so
+            // the name's own are stripped rather than nested.
+            let at = outermost
+                .procedure
+                .find("(initialization of ")
+                .expect("the match above found it");
+            outermost.procedure[at + 1..]
+                .trim_end_matches(')')
+                .to_owned()
+        }
+        _ => format!("task {}", record.task),
+    }
+}
+
+fn emit(record: &Record, lead: &str, parent: Option<i64>) {
     let name = alm_core::Predefined::ALL
         .get(record.exception as usize)
         .map_or_else(
@@ -139,13 +189,10 @@ pub fn write() {
             |p| p.name().to_owned(),
         );
     let mut out = Vec::new();
+    let whose = whose(record);
     match record.chain.first() {
         Some(first) => {
-            let _ = writeln!(
-                out,
-                "uncaught {name} in {} (task {})",
-                first.procedure, record.task
-            );
+            let _ = writeln!(out, "{lead} {name} in {} ({whose})", first.procedure);
             if !first.evaluating.is_empty() {
                 let _ = writeln!(out, "  evaluating: {}", first.evaluating);
             }
@@ -156,8 +203,11 @@ pub fn write() {
         // Raised with no frame live: `alm_enter` failing is the case, since the frame it
         // refused is not on the list.
         None => {
-            let _ = writeln!(out, "uncaught {name} (task {})", record.task);
+            let _ = writeln!(out, "{lead} {name} ({whose})");
         }
+    }
+    if let Some(parent) = parent {
+        let _ = writeln!(out, "  parent: task {parent}");
     }
     let _ = std::io::stderr().write_all(&out);
     let _ = std::io::stderr().flush();

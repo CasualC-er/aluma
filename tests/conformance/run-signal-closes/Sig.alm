@@ -1,0 +1,29 @@
+# [8.11]: "An interrupt or terminate signal is an outside event, recorded with its round. It
+# is applied at step 7 of the boundary at which it takes effect, as a `cancel` of the initial
+# task. When the program ends because of a signal, its status is 130 or 143."
+#
+# So a signal takes the ordinary path: the initial task is marked, becomes closing, and has
+# `Closed` raised at its next interruption point -- "The frames unwind and run their deferred
+# calls" -- and a `Closed` that leaves the body "counts as a normal end, and is not a
+# failure" (step 6), so there is no report.
+
+proc cleanup()
+begin
+  writeLine("clean-up ran");
+end;
+
+proc start()
+var i: int;
+begin
+  defer cleanup();
+  writeLine("waiting");
+  # `sleep` is one of [8.11]'s interruption points, which is where the `Closed` lands. The
+  # loop is long enough that the program cannot reach its end before the signal: a case
+  # whose program finished on its own would assert nothing about signals at all.
+  i := 0;
+  while i < 400 do
+    sleep(50);
+    i := i + 1;
+  end;
+  writeLine("finished on my own");
+end;

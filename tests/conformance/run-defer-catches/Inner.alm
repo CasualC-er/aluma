@@ -1,0 +1,30 @@
+# A deferred call that catches its own exception leaves the outgoing one alone [5.1].
+
+exception Boom;
+exception Fizz;
+
+proc noisy()
+begin
+  try
+    raise Fizz;
+  catch Fizz do
+    writeLine("the clean-up caught its own");
+  end;
+end;
+
+proc inner()
+begin
+  defer noisy();
+  raise Boom;
+end;
+
+proc start()
+begin
+  try
+    inner();
+  catch Boom do
+    writeLine("Boom is what came out");
+  catch Fizz do
+    writeLine("wrong: Fizz came out");
+  end;
+end;

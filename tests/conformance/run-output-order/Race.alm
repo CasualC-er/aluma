@@ -1,0 +1,53 @@
+# [8.3] step 1: "Buffered output is written in task-number order, and socket output is
+# offered to the operating system." The order is the *number's*, not the order the tasks
+# wrote in and not the order they were created in -- and [8.1] numbers a round's new tasks
+# "by the creating task's number and then by the order of the calls" (step 4), which is a
+# different order from the one the `spawn` calls reached the runtime in.
+#
+# The two differ only when two *different* tasks spawn in one round, which is what this
+# program arranges: `start` makes two parents, and in the next round each parent makes a
+# child. Which parent's `spawn` gets its slot first is a race; which child is numbered first
+# is not. So a runtime that flushed in slot order rather than number order answers this
+# program differently depending on how the race went.
+#
+# Three rounds of output from each child, so the order is pinned at three boundaries rather
+# than one: a runtime that got it right once by luck has to get it right three times.
+
+type Note is record n: int; end;
+
+proc child(mail: mailbox of Note, tag: int)
+var i: int;
+begin
+  i := 0;
+  while i < 3 do
+    writeLine(concat("child ", intStr(tag)));
+    sync();
+    i := i + 1;
+  end;
+end;
+
+proc parent(mail: mailbox of Note, tag: int)
+var c: task of Note;
+var i: int;
+begin
+  c := spawn(child, mail, tag);
+  i := 0;
+  while i < 6 do
+    sync();
+    i := i + 1;
+  end;
+end;
+
+proc start(queue: inbox of Note)
+var a: task of Note;
+var b: task of Note;
+var i: int;
+begin
+  a := spawn(parent, self(queue), 1);
+  b := spawn(parent, self(queue), 2);
+  i := 0;
+  while i < 10 do
+    sync();
+    i := i + 1;
+  end;
+end;

@@ -1,0 +1,56 @@
+# [9.6]: in a `share` initializer `round()` "is 0", and `sleepRounds` "raises `BadContext`
+# in an initializer". [4.2] refuses `sleep` there for the same reason -- an initializer runs
+# before round 1, so there is no round to wake in.
+
+type Reading is record
+  at: int;
+  slept: bool;
+  ticked: bool;
+end;
+
+proc sample(): ref Reading
+var r: ref Reading;
+var n: int;
+begin
+  r := new(Reading);
+  r.at := round();
+  r.slept := false;
+  r.ticked := false;
+  try
+    sleep(1);
+    r.slept := true;
+  catch BadContext do
+  end;
+  try
+    sleepRounds(1);
+    r.ticked := true;
+  catch BadContext do
+  end;
+  # Reading is allowed in an initializer [4.2], and `now()` and `random` are readings.
+  n := random(10);
+  if n < 0 then
+    r.at := _1;
+  end;
+  if now() <= 0 then
+    r.at := _2;
+  end;
+  return r;
+end;
+
+share Before: ref Reading is sample();
+
+proc start()
+begin
+  writeLine(concat("round ", intStr(Before.at)));
+  if Before.slept then
+    writeLine("sleep ran in an initializer");
+  else
+    writeLine("sleep refused");
+  end;
+  if Before.ticked then
+    writeLine("sleepRounds ran in an initializer");
+  else
+    writeLine("sleepRounds refused");
+  end;
+  writeLine(concat("round now ", fixedStr(round())));
+end;

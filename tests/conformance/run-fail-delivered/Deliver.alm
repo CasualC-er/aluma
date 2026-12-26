@@ -1,0 +1,22 @@
+# A failed child's failure is raised in its parent at `sync` [8.6].
+
+exception Bad;
+
+proc worker()
+begin
+  writeLine("the worker is about to fail");
+  raise Bad;
+end;
+
+proc start()
+  var w: task;
+begin
+  w := spawn(worker);
+  try
+    sync();
+    sync();
+    writeLine("wrong: nothing was raised");
+  catch Bad do
+    writeLine("Bad reached the parent");
+  end;
+end;

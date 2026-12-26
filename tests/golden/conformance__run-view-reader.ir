@@ -1,0 +1,226 @@
+program main=Watch
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Watch::Price { value:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Watch::Price 0
+  8 view 7
+  9 fixed(36,0)
+  10 ref 7
+  11 fixed(1,0)
+  12 File
+  13 publisher 7
+  14 task
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 2
+  10 text "reader saw "
+  11 text ": "
+  12 int 7
+  13 int 8
+  14 text "done"
+module std (elided: see conformance__std.ir)
+module Watch
+  proc Watch::reader params=1 result=- places=1 defers=0
+    slot 0 : 8 param
+    slot 1 : 9 owns
+    slot 2 : 10 owns
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 11 owns
+    slot 6 : 1
+    slot 7 : 1
+    slot 8 : 11 owns
+    slot 9 : 4
+    slot 10 : 9 owns
+    slot 11 : 10 owns
+    slot 12 : 12
+    slot 13 : 3 owns
+    slot 14 : 3 owns
+    slot 15 : 3 owns
+    slot 16 : 3 owns
+    slot 17 : 1
+    slot 18 : 3 owns
+    slot 19 : 3 owns
+    slot 20 : 3 owns
+    site 0 "0"
+    site 1 "seen := 0"
+    site 2 "2"
+    site 3 "seen < 2"
+    site 4 "awaitChange(v, seen)"
+    site 5 "seen := awaitChange(v, seen)"
+    site 6 "latest(v)"
+    site 7 "got := latest(v)"
+    site 8 "writeLine(concat(concat(\"reader saw \", intStr(units(seen))), concat(\": \", intStr(got.value))))"
+    site 9 "\"reader saw \""
+    site 10 "units(seen)"
+    site 11 "intStr(units(seen))"
+    site 12 "concat(\"reader saw \", intStr(units(seen)))"
+    site 13 "\": \""
+    site 14 "got.value"
+    site 15 "intStr(got.value)"
+    site 16 "concat(\": \", intStr(got.value))"
+    site 17 "concat(concat(\"reader saw \", intStr(units(seen))), concat(\": \", intStr(got.value)))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s3 k0
+      load s4 k0
+      s5 = call std::fixed$fromUnits(s3, s4) @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s5
+      chargedyn release s5
+      release s5 @1
+      br L1
+    L1:
+      charge 1 cond
+      load s6 k9
+      load s7 k0
+      s8 = call std::fixed$fromUnits(s6, s7) @2
+      lt s9 s1 s8
+      chargedyn release s8
+      release s8 @3
+      brif s9 L3 L2
+    L3:
+      charge 1 stmt
+      charge 1 task
+      s10 = call std::awaitChange(s0, s1) @4
+      chargedyn release s1
+      release s1 @4
+      move s1 s10
+      chargedyn release s10
+      release s10 @5
+      charge 1 stmt
+      charge 1 task
+      s11 = call std::latest(s0) @6
+      chargedyn release s2
+      release s2 @6
+      move s2 s11
+      chargedyn release s11
+      release s11 @7
+      charge 1 stmt
+      s12 = call std::stdout() @8
+      charge 2 copy
+      newtext s15 k10 @9
+      s17 = call std::fixed$units(s1) @10
+      s16 = call std::intStr(s17) @11
+      s14 = call std::concat(s15, s16) @12
+      charge 2 copy
+      newtext s19 k11 @13
+      p0 = field s2 0 ref @14
+      s20 = call std::intStr(p0) @15
+      s18 = call std::concat(s19, s20) @16
+      s13 = call std::concat(s14, s18) @17
+      call std::writeLine(s12, s13) @8
+      chargedyn release s20
+      release s20 @8
+      chargedyn release s19
+      release s19 @8
+      chargedyn release s18
+      release s18 @8
+      chargedyn release s16
+      release s16 @8
+      chargedyn release s15
+      release s15 @8
+      chargedyn release s14
+      release s14 @8
+      chargedyn release s13
+      release s13 @8
+      br L1
+    L2:
+      ret
+  proc Watch::start params=0 result=- places=2 defers=0
+    slot 0 : 13
+    slot 1 : 8
+    slot 2 : 10 owns
+    slot 3 : 14
+    slot 4 : 14
+    slot 5 : 10 owns
+    slot 6 : 1
+    slot 7 : 1
+    slot 8 : 12
+    slot 9 : 3 owns
+    site 0 "newView(p, v)"
+    site 1 "spawn(reader, v)"
+    site 2 "new(Price)"
+    site 3 "board := new(Price)"
+    site 4 "board.value"
+    site 5 "7"
+    site 6 "publish(p, board)"
+    site 7 "sync()"
+    site 8 "8"
+    site 9 "awaitEnd(r)"
+    site 10 "writeLine(\"done\")"
+    site 11 "\"done\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 task
+      call std::newView(s0, s1) @0
+      charge 1 stmt
+      charge 1 spawn
+      s4 = spawn Watch::reader (s1 view) @1
+      copy s3 s4
+      charge 1 stmt
+      charge 2 copy
+      new s5 7 @2
+      chargedyn release s2
+      release s2 @2
+      move s2 s5
+      chargedyn release s5
+      release s5 @3
+      charge 1 stmt
+      p0 = field s2 0 ref @4
+      load s6 k12
+      copy p0 s6
+      charge 1 stmt
+      publish s0, s2 : t10 @6
+      charge 1 stmt
+      call std::sync() @7
+      charge 1 stmt
+      p1 = field s2 0 ref @4
+      load s7 k13
+      copy p1 s7
+      charge 1 stmt
+      publish s0, s2 : t10 @6
+      charge 1 stmt
+      call std::sync() @7
+      charge 1 stmt
+      charge 1 task
+      call std::awaitEnd(s3) @9
+      charge 1 stmt
+      s8 = call std::stdout() @10
+      charge 2 copy
+      newtext s9 k14 @11
+      call std::writeLine(s8, s9) @10
+      chargedyn release s9
+      release s9 @10
+      ret

@@ -393,9 +393,67 @@ unwinder counts it (ADR-006).
 
 ### 3.9 Tasks, links, replies and views *(Phase 6)*
 
-Reserved: `spawn`, `send`, `receive`, `sync`, `await`, `awaitend`, `cancel`, `disown`,
-`ended`, `failed`, `closing`, `link`, `replyto`, `answer`, `publish`, `newview`,
-`latest`, `version`, `awaitchange`, `round`.
+Reserved: `awaitend`, `cancel`, `disown`, `ended`, `failed`, `closing`, `publish`,
+`newview`, `latest`, `version`, `awaitchange`, `round`.
+
+    p = spawn M::body [inbox] (a : tR, b) @site
+    send t, m : tR @site
+    answer r, m : tR @site
+    d = receive q, m : tR @site
+    d = await q, m : tR @site
+
+`send` copies the graph at `m` into the queue `t` names [8.2]; `answer` does the same
+through a `reply of R`, using up one of its answers; `receive` takes the oldest receivable
+message into `m` and answers whether there was one, and `await` blocks until there is one.
+All four carry `tR`, the type `ref R` the queue's or the reply's own type names — and that
+is why they have instructions where `sync` is an ordinary call. A call passes places, and
+`R` is in *neither* argument's type: the queue is a `task of R` and the message a `ref R`,
+so only the pair together fixes it, and the backend needs it alone to emit the descriptor
+of abi §13.
+
+`send`/`answer` and `receive`/`await` are each one instruction with a flag, because [8.2]
+defines each pair as one act with one difference — `answer` "sends the message `m` to the
+task that made the reply, as `send` does", and `await` "does the same, but ... blocks". The
+backend turns the flag into a different entry point, so nothing downstream branches on it.
+
+None of them carries a charge. [8.4] prices a `send` and an `answer` at "the copy price of
+the objects copied", and a `receive` pays for the release it may have to do first — all
+three counts are the walk's, and the walk is the runtime's, exactly as for a release
+(ADR-006). `receive` releases because `m` is an owning place [7.6] and only the result says
+whether there is an assignment at all: releasing before the call frees the caller's previous
+message on a receive that finds nothing, and releasing after it means branching on the
+result.
+
+`spawn` has an instruction for a third reason, and only because of its **arguments**. A
+`spawn` with none was an ordinary library call until they arrived, and the body alone would
+not have justified one. Two things do. Each copied argument needs its own descriptor, and a
+call's argument list has room for places only. And the runtime cannot bind the parameters
+itself: a body has as many as its declaration says, and nothing in Rust can assemble a call
+of a width it learns at run time — so the backend synthesizes a thunk of one fixed shape per
+body (abi §12.4), which is the other thing only the backend can write. `kinds` is carried
+per argument: a plain word is passed through and a copied one names its message type, which
+is [8.1]'s own division between "plain data ... copied as a message is copied" and "`reply`
+and `view` values ... copied by identity".
+
+The [8.4] charge is split the way the table splits it. `spawn` is priced at "1 plus the copy
+price of the copied arguments": the 1 sits in front of the instruction, where the count is
+known, and the copy price is charged by the runtime after the walk.
+
+**`sync` has no opcode and will not get one.** It is a library procedure [9], so abi §12
+already gives it the ordinary calling convention and a second instruction would have nothing
+to do. The same holds for the thirteen one-step operations of [8.4]'s row — `round`,
+`replyTo`, `link`, `cancel`, `awaitEnd`, `disown`, `ended`, `failed`, `closing`, `newView`,
+`latest`, `version`, `awaitChange` — whose names stay in the reserved list above only until
+their slices arrive, as calls rather than opcodes. Their charges are placed against the
+`call` itself, which is the one place the verifier can check them: `charged_event`
+recognises them from `steps::TASK_OPERATIONS` by name, since abi §12 leaves nothing else to
+tell one apart from any other call. `self(queue)` is in neither list, because [8.4] gives it
+no row at all — it renames a value the task already holds.
+
+The rest of this list is reserved because each really does need an instruction — `publish`
+snapshots a graph, `newview` and `latest` carry a version type — and a charge for one of
+those rows is rejected until its instruction exists, so that a charge nobody can pay for
+cannot reach an artifact.
 
 ### 3.10 Input and output *(Phase 5)*
 

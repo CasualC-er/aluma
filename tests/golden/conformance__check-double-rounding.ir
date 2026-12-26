@@ -22,7 +22,9 @@ types
   4 refarray 1
   5 taparray 0
   6 fixed(9,2)
-  7 fixed(9,4)
+  7 fixed(2,2)
+  8 fixed(4,4)
+  9 fixed(9,4)
 constants
   0 int 0
   1 int 1
@@ -50,21 +52,21 @@ module Rounding
     slot 6 : 6 owns
     slot 7 : 6 owns
     slot 8 : 6 owns
-    slot 9 : 7 owns
+    slot 9 : 9 owns
     slot 10 : 6 owns
-    slot 11 : 7 owns
+    slot 11 : 9 owns
     slot 12 : 6 owns
-    slot 13 : 7 owns
-    slot 14 : 7 owns
-    slot 15 : 7 owns
+    slot 13 : 9 owns
+    slot 14 : 9 owns
+    slot 15 : 9 owns
     slot 16 : 6 owns
-    slot 17 : 7 owns
+    slot 17 : 9 owns
     slot 18 : 6 owns
-    slot 19 : 7 owns
+    slot 19 : 9 owns
     slot 20 : 6 owns
-    slot 21 : 7 owns
+    slot 21 : 9 owns
     slot 22 : 6 owns
-    slot 23 : 7 owns
+    slot 23 : 9 owns
     slot 24 : 6 owns
     slot 25 : 1 owns
     slot 26 : 2
@@ -72,9 +74,9 @@ module Rounding
     slot 28 : 6 owns
     slot 29 : 6 owns
     slot 30 : 6 owns
-    slot 31 : 7 owns
+    slot 31 : 9 owns
     slot 32 : 6 owns
-    slot 33 : 7 owns
+    slot 33 : 9 owns
     slot 34 : 6 owns
     site 0 "10v00"
     site 1 "a := 10v00"

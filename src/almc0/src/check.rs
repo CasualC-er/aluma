@@ -327,7 +327,7 @@ pub fn check(
 /// name, `divide(a, b, 2);` as a statement compiled in silence, against [7.2].
 fn builtin_has_result(name: &str) -> Option<bool> {
     // Every arm of `Checker::call` that yields a type other than `Typed::Unknown`.
-    const WITH_RESULT: [&str; 17] = [
+    const WITH_RESULT: [&str; 23] = [
         "divide",
         "rescale",
         "strFixed",
@@ -343,6 +343,12 @@ fn builtin_has_result(name: &str) -> Option<bool> {
         "max",
         "power",
         "spawn",
+        "self",
+        "link",
+        "replyTo",
+        "ended",
+        "closing",
+        "failed",
         "len",
         "fixedStr",
     ];
@@ -1947,6 +1953,55 @@ impl Checker<'_, '_> {
             // `spawn(body, args...)` [8.1]. Its rules are about what may cross into
             // another task, so they are checked here and not by a signature.
             "spawn" => self.spawn(call),
+            // `self(queue)` and `link(h)` [8.1], [8.2], [8.10]. Both answer a `mailbox of
+            // R`, and which `R` is a property of the argument's type: no signature can
+            // relate the two, for the reason `send`'s cannot.
+            "self" => self.own_mailbox(call, &args),
+            "link" => self.link(call, &args),
+            // `replyTo(queue)` and `answer(r, m)` [8.2]. Both relate a `reply of R` to a
+            // queue or a message, which is the same thing no signature can state.
+            "replyTo" => self.reply_to(call, &args),
+            // The handle operations of [8.10]. Each takes a `task` -- with or without an
+            // `R`, unlike `send` and `link` -- and `ended`, `closing` and `failed` answer
+            // a `bool` where `cancel`, `disown` and `awaitEnd` answer nothing.
+            // `ended` is two procedures under one name [8.10], [8.12]: `ended(h)` asks
+            // about a task and `ended(v)` about a view's owner. Told apart by the
+            // argument's type, which is the only thing that distinguishes them -- both
+            // take one word and both answer a `bool`.
+            "ended" if self.is_view_arg(&args) => self.view_query(call, &args, "ended"),
+            "ended" | "closing" | "failed" => self.handle_query(call, &args),
+            "cancel" | "disown" | "awaitEnd" => {
+                self.handle_act(call, &args);
+                Typed::Unknown
+            }
+            "answer" => self.answer(call, &args),
+            // The view operations of [8.12]. Each relates a `view of R` or a
+            // `publisher of R` to an `R`, which is the same thing no signature can state.
+            "newView" => {
+                self.new_view(call, &args);
+                Typed::Unknown
+            }
+            "publish" => {
+                self.publish(call, &args);
+                Typed::Unknown
+            }
+            "latest" => self.latest(call, &args),
+            "version" => self.view_query(call, &args, "version"),
+            "awaitChange" => self.await_change(call, &args),
+            // `round()` [9.6]: "the number of the current round as a `Round`", and
+            // "`Round` is `fixed(36, 0)`, as `Version` is". Here rather than in the
+            // signature table for the reason `version(v)` is: the table names types by
+            // `TypeId`, and the id of `fixed(36, 0)` exists only if the program interned
+            // it. The other four of [9.6] are `int` throughout and have signatures.
+            "round" => {
+                self.arity(call, &[0], "`round()`, which takes nothing");
+                Typed::number(Num::Fixed { scale: 0 })
+            }
+            // `send`, `receive` and `await` [8.2]. All three relate the message type to
+            // the queue's, which no signature can state: the `R` of `task of R` has to
+            // match the `R` of the message, and only the call site knows both.
+            "send" => self.send(call, &args),
+            "receive" | "await" => self.receive(call, &args),
             // "`len(a)`: length of any array" [9]. Unhidable [4.1], because the language
             // itself relies on it.
             "len" => {
@@ -2094,6 +2149,503 @@ impl Checker<'_, '_> {
             self.spawn_argument(*want_id, got, arg, i + 1, sig.span);
         }
         self.task_of(inbox)
+    }
+
+    /// `self(queue)` [8.2]: "returns a `mailbox of R` for the task's own inbox".
+    ///
+    /// The argument is the task's own `inbox of R` -- which is also the only `inbox` a
+    /// program can name, since one "can be used only by the task that owns it" [8.2].
+    fn own_mailbox(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1], "`self(queue)`, the task's own inbox") {
+            return Typed::Unknown;
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let TypeKind::Inbox(r) = self.types.kind(self.types.underlying(got)) else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`self(queue)` takes the task's own `inbox of R`, and this is {} [8.2]",
+                    self.types.describe(got)
+                ),
+            );
+            return Typed::Unknown;
+        };
+        self.mailbox_of(*r, call.span)
+    }
+
+    /// `link(h)` [8.10]: "return a `mailbox of R` for the child's inbox, to be passed to
+    /// `spawn`; only for a `task of R`".
+    ///
+    /// A `task` without an `R` is the case the table's last clause is for: the body had no
+    /// inbox, so there is no queue to hand anyone.
+    fn link(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1], "`link(h)`, a handle to a task with an inbox") {
+            return Typed::Unknown;
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let r = match self.types.kind(self.types.underlying(got)) {
+            TypeKind::Task(Some(r)) => *r,
+            TypeKind::Task(None) => {
+                self.diags.error(
+                    call.args[0].span,
+                    "`link(h)` is only for a `task of R`: this task's body has no inbox,                      so there is no queue to give a link to [8.10]"
+                        .to_owned(),
+                );
+                return Typed::Unknown;
+            }
+            _ => {
+                self.diags.error(
+                    call.args[0].span,
+                    format!(
+                        "`link(h)` takes a task handle, and this is {} [8.10]",
+                        self.types.describe(got)
+                    ),
+                );
+                return Typed::Unknown;
+            }
+        };
+        self.mailbox_of(r, call.span)
+    }
+
+    /// The type `mailbox of R`, if the program writes it anywhere.
+    ///
+    /// Found and not interned: the checker reads the type table. A program that never
+    /// writes `mailbox of R` has nowhere to put this value either -- the only things that
+    /// take one are a parameter and a variable, both of which would have written it -- so
+    /// a miss is a program that could not have used the result.
+    fn mailbox_of(&mut self, r: TypeId, span: Span) -> Typed {
+        match self.types.find(&TypeKind::Mailbox(r)) {
+            Some(id) => Typed::Known(id),
+            None => {
+                self.diags.error(
+                    span,
+                    format!(
+                        "this answers a `mailbox of {}`, and the program declares no such                          type: a link has to be given to a parameter or a variable of that                          type [8.2]",
+                        self.types.describe(r)
+                    ),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    /// `replyTo(queue)` and `replyTo(queue, n)` [8.2]: an address for answers.
+    ///
+    /// The queue is the task's own `inbox of R`, as `self`'s is: an answer is a message,
+    /// and it arrives in the queue the reply was made from.
+    fn reply_to(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1, 2], "`replyTo(queue)` or `replyTo(queue, n)`") {
+            return Typed::Unknown;
+        }
+        if call.args.len() == 2 {
+            // "with `n` of 1 or more"; a non-constant `n` is checked at run time, where
+            // "`n` less than 1 raises `NegativeSize`".
+            self.number_arg(call, args, 1, "replyTo");
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let TypeKind::Inbox(r) = self.types.kind(self.types.underlying(got)) else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`replyTo` takes the task's own `inbox of R`, and this is {} [8.2]",
+                    self.types.describe(got)
+                ),
+            );
+            return Typed::Unknown;
+        };
+        let r = *r;
+        match self.types.find(&TypeKind::Reply(r)) {
+            Some(id) => Typed::Known(id),
+            None => {
+                self.diags.error(
+                    call.span,
+                    format!(
+                        "this answers a `reply of {}`, and the program declares no such \
+                         type: a reply has to be given to a parameter, a variable or a \
+                         record field of that type [8.2]",
+                        self.types.describe(r)
+                    ),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    /// `answer(r, m)` [8.2]: "sends the message `m` to the task that made the reply, as
+    /// `send` does, and uses up one of the answers".
+    fn answer(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[2], "`answer(r, m)`, a reply and a message") {
+            return Typed::Unknown;
+        }
+        let Typed::Known(got) = args[0] else {
+            return Typed::Unknown;
+        };
+        let TypeKind::Reply(r) = self.types.kind(self.types.underlying(got)) else {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`answer(r, m)` takes a `reply of R`, and this is {} [8.2]",
+                    self.types.describe(got)
+                ),
+            );
+            return Typed::Unknown;
+        };
+        let want = *r;
+        self.message_arg(call, args, 1, want);
+        Typed::Unknown
+    }
+
+    // -- Views [8.12] ----------------------------------------------------------
+
+    /// Is the first argument a `view of R`? What tells `ended(v)` from `ended(h)`.
+    ///
+    /// Only a `view`, never a `publisher`: [8.12] gives `ended` a `view` and the owner has
+    /// no use for the question -- it is the owner.
+    fn is_view_arg(&self, args: &[Typed]) -> bool {
+        let Some(Typed::Known(id)) = args.first().copied() else {
+            return false;
+        };
+        matches!(
+            self.types.kind(self.types.underlying(id)),
+            TypeKind::View(_)
+        )
+    }
+
+    /// The `R` of a `view of R` or a `publisher of R`, with a diagnostic if it is neither.
+    ///
+    /// `which` names the end the operation wants, because getting the two the wrong way
+    /// round is the mistake this catches: `publish` through a `view` and `latest` of a
+    /// `publisher` are both a program that has the ends confused, and naming the one it
+    /// wanted is what says which way.
+    fn view_end(&mut self, call: &Call, args: &[Typed], at: usize, owner: bool) -> Option<TypeId> {
+        let Typed::Known(got) = args[at] else {
+            return None;
+        };
+        let found = match self.types.kind(self.types.underlying(got)) {
+            TypeKind::View(r) if !owner => Some(*r),
+            TypeKind::Publisher(r) if owner => Some(*r),
+            _ => None,
+        };
+        if found.is_none() {
+            let want = if owner { "publisher of R" } else { "view of R" };
+            self.diags.error(
+                call.args[at].span,
+                format!(
+                    "`{}` takes a `{want}`, and this is {} [8.12]",
+                    call.callee.name.text,
+                    self.types.describe(got)
+                ),
+            );
+        }
+        found
+    }
+
+    /// `newView(pub, v)` [8.12]: "create a pair and assign its two ends to the variables
+    /// `pub` and `v`".
+    ///
+    /// Both arguments are written, so both must be places -- and they must be the two ends
+    /// of the *same* `R`, which is the one thing a signature could not have said.
+    fn new_view(&mut self, call: &Call, args: &[Typed]) {
+        if !self.arity(call, &[2], "`newView(pub, v)`, a publisher and a view") {
+            return;
+        }
+        let publisher = self.view_end(call, args, 0, true);
+        let view = self.view_end(call, args, 1, false);
+        // Both ends are *written*, so both must be places a program can write to. The
+        // same requirement [8.1] puts on a moved `spawn` argument, for the same reason:
+        // the call assigns to the variable and an expression is not one.
+        for at in 0..2 {
+            let variable = match &call.args[at].kind {
+                ExprKind::Designator(d) => self.is_variable(d),
+                _ => false,
+            };
+            if !variable {
+                self.diags.error(
+                    call.args[at].span,
+                    "`newView` assigns its two ends to its arguments, so each must be a \
+                     variable [8.12]"
+                        .to_owned(),
+                );
+            }
+        }
+        if let (Some(p), Some(v)) = (publisher, view)
+            && self.types.underlying(p) != self.types.underlying(v)
+        {
+            self.diags.error(
+                call.span,
+                format!(
+                    "`newView` makes the two ends of one view, so they carry the same \
+                     record: this publisher carries {} and this view {} [8.12]",
+                    self.types.describe(p),
+                    self.types.describe(v)
+                ),
+            );
+        }
+    }
+
+    /// `publish(pub, root)` [8.12]: "make the graph reachable from the reference `root`
+    /// the new version of the view".
+    ///
+    /// The content rule is [8.12]'s own and stricter than a message's: "A published graph
+    /// may contain plain data. It may not contain a `mailbox`, `reply`, `view`, `inbox`,
+    /// `publisher`, `task`, `File`, `Listener` or `tap`." `restrict::Use::Published` is
+    /// that list.
+    fn publish(&mut self, call: &Call, args: &[Typed]) {
+        if !self.arity(
+            call,
+            &[2],
+            "`publish(pub, root)`, a publisher and a reference",
+        ) {
+            return;
+        }
+        let Some(r) = self.view_end(call, args, 0, true) else {
+            return;
+        };
+        // The same shape as a message's argument: a `ref R`, and not an `R`, because a
+        // record is not a value a program can hold [7.6].
+        let Typed::Known(got) = args[1] else {
+            return;
+        };
+        let reference = self.types.find(&TypeKind::Ref(r));
+        if reference != Some(got) {
+            let shown = reference.map_or_else(
+                || format!("a reference to {}", self.types.describe(r)),
+                |id| self.types.describe(id),
+            );
+            self.diags.error(
+                call.args[1].span,
+                format!(
+                    "the published graph must be {shown}, which is what this view \
+                     carries, and this is {} [8.12]",
+                    self.types.describe(got)
+                ),
+            );
+            return;
+        }
+        if let Some(bad) = crate::restrict::offender(self.types, r, crate::restrict::Use::Published)
+        {
+            self.diags.error(
+                call.args[1].span,
+                crate::restrict::why(crate::restrict::Use::Published, &bad),
+            );
+        }
+    }
+
+    /// `latest(v)` [8.12]: "a read-only reference to the current version, or `nil` before
+    /// the first one".
+    fn latest(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[1], "`latest(v)`, a view") {
+            return Typed::Unknown;
+        }
+        let Some(r) = self.view_end(call, args, 0, false) else {
+            return Typed::Unknown;
+        };
+        match self.types.find(&TypeKind::Ref(r)) {
+            Some(id) => Typed::Known(id),
+            None => {
+                self.diags.error(
+                    call.span,
+                    format!(
+                        "this answers a reference to {}, and the program declares no such \
+                         type: a version has to be given to a variable of that type [8.12]",
+                        self.types.describe(r)
+                    ),
+                );
+                Typed::Unknown
+            }
+        }
+    }
+
+    /// `version(v)` and `ended(v)` [8.12]: one view argument, and an answer that does not
+    /// depend on `R`.
+    ///
+    /// The answer is given whether or not the argument checked out, for the reason
+    /// `handle_query`'s is: a second error about the `if` around it would name a line that
+    /// is not the one to change.
+    fn view_query(&mut self, call: &Call, args: &[Typed], name: &str) -> Typed {
+        let shape = if name == "version" {
+            "`version(v)`, a view"
+        } else {
+            "`ended(v)`, a view"
+        };
+        if self.arity(call, &[1], shape) {
+            self.view_end(call, args, 0, false);
+        }
+        if name == "version" {
+            // "the number of the current version as a `Version`", which [8.12] makes
+            // `fixed(36, 0)`.
+            return Typed::number(Num::Fixed { scale: 0 });
+        }
+        self.find_predefined(TypeKind::Bool)
+    }
+
+    /// `awaitChange(v, seen)` [8.12]: "block until the version number is above `seen`, and
+    /// return it".
+    fn await_change(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[2], "`awaitChange(v, seen)`, a view and a version") {
+            return Typed::number(Num::Fixed { scale: 0 });
+        }
+        self.view_end(call, args, 0, false);
+        // `seen` is a `Version`, which is a `fixed(36, 0)`; an `int` counts as one, since
+        // [7.4] makes "an `int` act as a `fixed` of scale 0".
+        self.number_arg(call, args, 1, "awaitChange");
+        Typed::number(Num::Fixed { scale: 0 })
+    }
+
+    /// `ended(h)`, `closing(h)` and `failed(h)` [8.10]: questions about a child.
+    ///
+    /// The answer is a `bool` whether or not the argument checked out: a second error
+    /// about the `if` around it would name a line that is not the one to change.
+    fn handle_query(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        self.handle_act(call, args);
+        self.find_predefined(TypeKind::Bool)
+    }
+
+    /// The shared part: one argument, and it has to be a task handle.
+    ///
+    /// A `task` without an `R` is accepted here where `send` and `link` refuse it: [8.10]
+    /// marks only those two "only for a `task of R`", and the rest are about the task
+    /// rather than about its queue.
+    fn handle_act(&mut self, call: &Call, args: &[Typed]) -> bool {
+        let name = &call.callee.name.text;
+        if !self.arity(call, &[1], &format!("`{name}(h)`, a handle to a child")) {
+            return false;
+        }
+        let Typed::Known(got) = args[0] else {
+            return false;
+        };
+        if !matches!(
+            self.types.kind(self.types.underlying(got)),
+            TypeKind::Task(_)
+        ) {
+            self.diags.error(
+                call.args[0].span,
+                format!(
+                    "`{name}(h)` takes a handle to a child, and this is {} [8.10]",
+                    self.types.describe(got)
+                ),
+            );
+            return false;
+        }
+        true
+    }
+
+    /// `send(mb, m)` [8.2]: "takes a `mailbox of R` or a `task of R`".
+    ///
+    /// The second argument is the message, "a reference to a record of type `R`" -- and
+    /// the `R`s must agree. What may be *in* an `R` is not checked here: [8.2]'s rule
+    /// about `inbox`, `task`, `tap` and the rest is checked where the queue type is
+    /// written, so that the error names the line that has to change rather than every call
+    /// that sends one.
+    fn send(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        if !self.arity(call, &[2], "`send(mb, m)`, a queue and a message") {
+            return Typed::Unknown;
+        }
+        let Some(want) = self.queue_message_type(call, args, 0, "send") else {
+            return Typed::Unknown;
+        };
+        self.message_arg(call, args, 1, want);
+        Typed::Unknown
+    }
+
+    /// `receive(inbox, m)` and `await(inbox, m)` [8.2].
+    ///
+    /// Both take the task's own `inbox of R` and a variable of type `ref R`, and both
+    /// answer a `bool` -- `receive` "returns true", and `await` blocks until it can. The
+    /// variable is assigned to, so it has to be one: a temporary would be written and
+    /// thrown away, which for an owning place means the message is leaked.
+    fn receive(&mut self, call: &Call, args: &[Typed]) -> Typed {
+        let shape = "`receive(inbox, m)`, a queue and a variable";
+        if !self.arity(call, &[2], shape) {
+            return Typed::Unknown;
+        }
+        let bool_ = self.find_predefined(TypeKind::Bool);
+        let Some(want) = self.queue_message_type(call, args, 0, &call.callee.name.text) else {
+            return bool_;
+        };
+        if !matches!(call.args[1].kind, ExprKind::Designator(_)) {
+            self.diags.error(
+                call.args[1].span,
+                format!(
+                    "`{}` assigns the message to its second argument, so it must be a \
+                     variable [8.2]",
+                    call.callee.name.text
+                ),
+            );
+            return bool_;
+        }
+        self.message_arg(call, args, 1, want);
+        bool_
+    }
+
+    /// The `R` of a queue argument: the message type its end carries [8.2].
+    ///
+    /// `inbox of R` for the receiving end and `mailbox of R` or `task of R` for the
+    /// sending end. The three are not interchangeable and the error says which was given:
+    /// an `inbox` passed to `send` is a task trying to send to itself through the end it
+    /// receives on, which is a different mistake from passing an `int`.
+    fn queue_message_type(
+        &mut self,
+        call: &Call,
+        args: &[Typed],
+        at: usize,
+        what: &str,
+    ) -> Option<TypeId> {
+        let Typed::Known(id) = args[at] else {
+            return None;
+        };
+        let receiving = what != "send";
+        let kind = self.types.kind(self.types.underlying(id)).clone();
+        match (&kind, receiving) {
+            (TypeKind::Inbox(r), true) => Some(*r),
+            (TypeKind::Mailbox(r) | TypeKind::Task(Some(r)), false) => Some(*r),
+            _ => {
+                let want = if receiving {
+                    "an `inbox of R`"
+                } else {
+                    "a `mailbox of R` or a `task of R`"
+                };
+                self.diags.error(
+                    call.args[at].span,
+                    format!(
+                        "`{what}` takes {want}, and this is {} [8.2]",
+                        self.types.describe(id)
+                    ),
+                );
+                None
+            }
+        }
+    }
+
+    /// The message argument: "a reference to a record of type `R`" [8.2].
+    fn message_arg(&mut self, call: &Call, args: &[Typed], at: usize, want: TypeId) {
+        let Typed::Known(got) = args[at] else {
+            return;
+        };
+        // A `ref R`, and not an `R`: a message is a reference, and the record itself is not
+        // a value a program can hold [7.6].
+        let reference = self.types.find(&TypeKind::Ref(want));
+        if reference == Some(got) {
+            return;
+        }
+        let shown = reference.map_or_else(
+            || format!("a reference to {}", self.types.describe(want)),
+            |id| self.types.describe(id),
+        );
+        self.diags.error(
+            call.args[at].span,
+            format!(
+                "the message must be {shown}, which is what this queue carries, and this \
+                 is {} [8.2]",
+                self.types.describe(got)
+            ),
+        );
     }
 
     /// `task of R` when the body has an inbox of `R`, and `task` when it has none [8.1].

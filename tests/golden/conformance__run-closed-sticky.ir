@@ -1,0 +1,140 @@
+program main=Sticky
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Sticky::Job { value:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 named Sticky::Job 0
+  8 inbox 7
+  9 ref 7
+  10 File
+  11 task
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "closed at await"
+  10 text "closed again at sync"
+  11 text "worker ended by itself"
+  12 text "ended, and not failed"
+module std (elided: see conformance__std.ir)
+module Sticky
+  proc Sticky::worker params=1 result=- places=0 defers=0
+    slot 0 : 8 param
+    slot 1 : 9 owns
+    slot 2 : 4
+    slot 3 : 10
+    slot 4 : 3 owns
+    slot 5 : 10
+    slot 6 : 3 owns
+    slot 7 : 10
+    slot 8 : 3 owns
+    region 0
+      catch ::Closed -> L2
+    region 1
+      catch ::Closed -> L4
+    site 0 "await(queue, job)"
+    site 1 "writeLine(\"closed at await\")"
+    site 2 "\"closed at await\""
+    site 3 "sync()"
+    site 4 "writeLine(\"closed again at sync\")"
+    site 5 "\"closed again at sync\""
+    site 6 "writeLine(\"worker ended by itself\")"
+    site 7 "\"worker ended by itself\""
+    L0:
+      charge 1 entry
+      tryenter 0
+      charge 1 stmt
+      s2 = await s0, s1 : t9 @0
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      s3 = call std::stdout() @1
+      charge 2 copy
+      newtext s4 k9 @2
+      call std::writeLine(s3, s4) @1
+      chargedyn release s4
+      release s4 @1
+      br L1
+    L1:
+      tryenter 1
+      charge 1 stmt
+      call std::sync() @3
+      tryleave 1
+      br L3
+    L4:
+      charge 1 stmt
+      s5 = call std::stdout() @4
+      charge 3 copy
+      newtext s6 k10 @5
+      call std::writeLine(s5, s6) @4
+      chargedyn release s6
+      release s6 @4
+      br L3
+    L3:
+      charge 1 stmt
+      s7 = call std::stdout() @6
+      charge 3 copy
+      newtext s8 k11 @7
+      call std::writeLine(s7, s8) @6
+      chargedyn release s8
+      release s8 @6
+      ret
+  proc Sticky::start params=0 result=- places=0 defers=0
+    slot 0 : 11
+    slot 1 : 11
+    slot 2 : 10
+    slot 3 : 3 owns
+    site 0 "spawn(worker)"
+    site 1 "sync()"
+    site 2 "cancel(w)"
+    site 3 "awaitEnd(w)"
+    site 4 "writeLine(\"ended, and not failed\")"
+    site 5 "\"ended, and not failed\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 spawn
+      s1 = spawn Sticky::worker inbox () @0
+      copy s0 s1
+      charge 1 stmt
+      call std::sync() @1
+      charge 1 stmt
+      charge 1 task
+      call std::cancel(s0) @2
+      charge 1 stmt
+      charge 1 task
+      call std::awaitEnd(s0) @3
+      charge 1 stmt
+      s2 = call std::stdout() @4
+      charge 3 copy
+      newtext s3 k12 @5
+      call std::writeLine(s2, s3) @4
+      chargedyn release s3
+      release s3 @4
+      ret

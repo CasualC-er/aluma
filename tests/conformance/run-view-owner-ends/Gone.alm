@@ -1,0 +1,33 @@
+type Price is record value: int; end;
+
+proc owner(pub: publisher of Price)
+var board: ref Price;
+begin
+    board := new(Price);
+    board.value := 5;
+    publish(pub, board);
+end;
+
+proc start()
+var p: publisher of Price;
+var v: view of Price;
+var o: task;
+var got: ref Price;
+var seen: Version;
+begin
+    newView(p, v);
+    o := spawn(owner, p);
+    awaitEnd(o);
+
+    if ended(v) then writeLine("owner ended"); end;
+    got := latest(v);
+    writeLine(concat("last ", intStr(got.value)));
+
+    seen := version(v);
+    try
+        seen := awaitChange(v, seen);
+        writeLine("changed");
+    catch DeadTask do
+        writeLine("DeadTask");
+    end;
+end;

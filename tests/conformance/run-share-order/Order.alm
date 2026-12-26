@@ -1,0 +1,51 @@
+# [4.2]: "a module's own shared values are built from the top down" and "An initializer
+# can use any shared value built earlier". `Second` reads `First`, which is only legal
+# because `First` is above it.
+private proc fill(n: int): ref array of int
+var a: ref array of int;
+var i: int;
+begin
+    a := new(array of int, n);
+    i := 0;
+    while i < n do
+        a[i] := n - i;
+        i := i + 1;
+    end;
+    return a;
+end;
+
+private proc doubled(source: ref array of int): ref array of int
+var a: ref array of int;
+var i: int;
+begin
+    a := new(array of int, len(source));
+    i := 0;
+    while i < len(source) do
+        a[i] := source[i] * 2;
+        i := i + 1;
+    end;
+    return a;
+end;
+
+share First: ref array of int is fill(4);
+share Second: ref array of int is doubled(First);
+
+proc start()
+var line: String;
+var i: int;
+begin
+    line := "";
+    i := 0;
+    while i < len(First) do
+        line := concat(line, concat(intStr(First[i]), " "));
+        i := i + 1;
+    end;
+    writeLine(line);
+    line := "";
+    i := 0;
+    while i < len(Second) do
+        line := concat(line, concat(intStr(Second[i]), " "));
+        i := i + 1;
+    end;
+    writeLine(line);
+end;

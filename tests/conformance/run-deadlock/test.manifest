@@ -1,0 +1,20 @@
+# name: every live task blocked in `await` raises `Deadlock` in the lowest-numbered one
+# source: documentation/language_reference.md:8.6
+mode = run
+main = Stall.alm
+# [8.6]: "If at the end of a round every live task is blocked in `await`, `awaitChange` or
+# `awaitEnd`, no message is pending, no outside event is pending ... `Deadlock` is raised from
+# the blocked call of the lowest-numbered live task, which is the initial task unless it has
+# finished."
+#
+# Neither task will ever be sent anything, and neither is waiting on the outside world, so the
+# round that ends with both blocked is the last one in which anything could change. Without
+# this the program waits through empty rounds for ever, which is what `await` did before the
+# ending and failure slices.
+#
+# `start` catches it and returns 0, which also says the exception is an ordinary one at the
+# call: a `Deadlock` is a program's mistake, not a runtime fault.
+exit = 0
+
+[stdout]
+Deadlock in the initial task

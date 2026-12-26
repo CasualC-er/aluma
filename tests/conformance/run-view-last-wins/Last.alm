@@ -1,0 +1,23 @@
+type Price is record value: int; end;
+
+proc start()
+var p: publisher of Price;
+var v: view of Price;
+var board: ref Price;
+var got: ref Price;
+begin
+    newView(p, v);
+    board := new(Price);
+
+    board.value := 1;
+    publish(p, board);
+    board.value := 2;
+    publish(p, board);
+    board.value := 3;
+    publish(p, board);
+    sync();
+
+    writeLine(concat("version ", intStr(units(version(v)))));
+    got := latest(v);
+    writeLine(concat("value ", intStr(got.value)));
+end;

@@ -1,0 +1,334 @@
+program main=Clock
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=100000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Clock::Reading { at:1@1 }
+  1 int
+  2 char
+  3 refarray 2
+  4 bool
+  5 refarray 3
+  6 taparray 2
+  7 File
+  8 named Clock::Reading 0
+  9 mailbox 8
+  10 ref 8
+  11 inbox 8
+  12 task
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 4000000
+  10 text "unreachable"
+  11 text "one reading a round"
+  12 text "the reading moved inside a round by "
+  13 text "one reading for both tasks"
+  14 text "the tasks disagreed"
+  15 int 200
+  16 text "sleep waited"
+  17 text "sleep returned early by "
+module std (elided: see conformance__std.ir)
+module Clock
+  proc Clock::busy params=0 result=- places=0 defers=0
+    slot 0 : 1
+    slot 1 : 1
+    slot 2 : 1
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 4
+    slot 6 : 1
+    slot 7 : 1
+    slot 8 : 1
+    slot 9 : 1
+    slot 10 : 4
+    slot 11 : 7
+    slot 12 : 3 owns
+    site 0 "0"
+    site 1 "sum + i"
+    site 2 "i + 1"
+    site 3 "writeLine(\"unreachable\")"
+    site 4 "\"unreachable\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      load s2 k0
+      copy s0 s2
+      charge 1 stmt
+      load s3 k0
+      copy s1 s3
+      br L1
+    L1:
+      charge 1 cond
+      load s4 k9
+      lt s5 s0 s4
+      brif s5 L3 L2
+    L3:
+      charge 1 stmt
+      iadd s6 s1 s0 @1
+      copy s1 s6
+      charge 1 stmt
+      load s7 k1
+      iadd s8 s0 s7 @2
+      copy s0 s8
+      br L1
+    L2:
+      charge 1 cond
+      load s9 k0
+      lt s10 s1 s9
+      brif s10 L5 L6
+    L5:
+      charge 1 stmt
+      s11 = call std::stdout() @3
+      charge 2 copy
+      newtext s12 k10 @4
+      call std::writeLine(s11, s12) @3
+      chargedyn release s12
+      release s12 @3
+      br L4
+    L6:
+      br L4
+    L4:
+      ret
+  proc Clock::sampler params=1 result=- places=1 defers=0
+    slot 0 : 9 param
+    slot 1 : 10 owns
+    slot 2 : 10 owns
+    slot 3 : 1
+    site 0 "new(Reading)"
+    site 1 "r := new(Reading)"
+    site 2 "r.at"
+    site 3 "now()"
+    site 4 "send(mail, r)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s2 8 @0
+      chargedyn release s1
+      release s1 @0
+      move s1 s2
+      chargedyn release s2
+      release s2 @1
+      charge 1 stmt
+      p0 = field s1 0 ref @2
+      s3 = call std::now() @3
+      copy p0 s3
+      charge 1 stmt
+      send s0, s1 : t10 @4
+      ret
+  proc Clock::start params=1 result=- places=3 defers=0
+    slot 0 : 11 param
+    slot 1 : 10 owns
+    slot 2 : 10 owns
+    slot 3 : 1
+    slot 4 : 1
+    slot 5 : 1
+    slot 6 : 1
+    slot 7 : 4
+    slot 8 : 7
+    slot 9 : 3 owns
+    slot 10 : 7
+    slot 11 : 3 owns
+    slot 12 : 3 owns
+    slot 13 : 3 owns
+    slot 14 : 1
+    slot 15 : 9
+    slot 16 : 12
+    slot 17 : 10 owns
+    slot 18 : 1
+    slot 19 : 4
+    slot 20 : 4
+    slot 21 : 7
+    slot 22 : 3 owns
+    slot 23 : 7
+    slot 24 : 3 owns
+    slot 25 : 1
+    slot 26 : 1
+    slot 27 : 1
+    slot 28 : 1
+    slot 29 : 1
+    slot 30 : 4
+    slot 31 : 7
+    slot 32 : 3 owns
+    slot 33 : 7
+    slot 34 : 3 owns
+    slot 35 : 3 owns
+    slot 36 : 3 owns
+    slot 37 : 1
+    slot 38 : 1
+    slot 39 : 1
+    site 0 "now()"
+    site 1 "busy()"
+    site 2 "writeLine(\"one reading a round\")"
+    site 3 "\"one reading a round\""
+    site 4 "writeLine(concat(\"the reading moved inside a round by \", intStr(after - before)))"
+    site 5 "\"the reading moved inside a round by \""
+    site 6 "after - before"
+    site 7 "intStr(after - before)"
+    site 8 "concat(\"the reading moved inside a round by \", intStr(after - before))"
+    site 9 "spawn(sampler, self(queue))"
+    site 10 "self(queue)"
+    site 11 "sync()"
+    site 12 "new(Reading)"
+    site 13 "mine := new(Reading)"
+    site 14 "mine.at"
+    site 15 "await(queue, theirs)"
+    site 16 "theirs.at"
+    site 17 "writeLine(\"one reading for both tasks\")"
+    site 18 "\"one reading for both tasks\""
+    site 19 "writeLine(\"the tasks disagreed\")"
+    site 20 "\"the tasks disagreed\""
+    site 21 "sleep(200)"
+    site 22 "writeLine(\"sleep waited\")"
+    site 23 "\"sleep waited\""
+    site 24 "writeLine(concat(\"sleep returned early by \", intStr(200 - (after - before))))"
+    site 25 "\"sleep returned early by \""
+    site 26 "200 - (after - before)"
+    site 27 "intStr(200 - (after - before))"
+    site 28 "concat(\"sleep returned early by \", intStr(200 - (after - before)))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s5 = call std::now() @0
+      copy s3 s5
+      charge 1 stmt
+      call Clock::busy() @1
+      charge 1 stmt
+      s6 = call std::now() @0
+      copy s4 s6
+      charge 1 cond
+      eq s7 s3 s4
+      brif s7 L2 L3
+    L2:
+      charge 1 stmt
+      s8 = call std::stdout() @2
+      charge 3 copy
+      newtext s9 k11 @3
+      call std::writeLine(s8, s9) @2
+      chargedyn release s9
+      release s9 @2
+      br L1
+    L3:
+      charge 1 stmt
+      s10 = call std::stdout() @4
+      charge 4 copy
+      newtext s12 k12 @5
+      isub s14 s4 s3 @6
+      s13 = call std::intStr(s14) @7
+      s11 = call std::concat(s12, s13) @8
+      call std::writeLine(s10, s11) @4
+      chargedyn release s13
+      release s13 @4
+      chargedyn release s12
+      release s12 @4
+      chargedyn release s11
+      release s11 @4
+      br L1
+    L1:
+      charge 1 stmt
+      s15 = call std::self(s0) @10
+      charge 1 spawn
+      s16 = spawn Clock::sampler (s15 link) @9
+      charge 1 stmt
+      call std::sync() @11
+      charge 1 stmt
+      charge 2 copy
+      new s17 8 @12
+      chargedyn release s1
+      release s1 @12
+      move s1 s17
+      chargedyn release s17
+      release s17 @13
+      charge 1 stmt
+      p0 = field s1 0 ref @14
+      s18 = call std::now() @0
+      copy p0 s18
+      charge 1 stmt
+      s19 = await s0, s2 : t10 @15
+      charge 1 cond
+      p1 = field s1 0 ref @14
+      p2 = field s2 0 ref @16
+      eq s20 p1 p2
+      brif s20 L5 L6
+    L5:
+      charge 1 stmt
+      s21 = call std::stdout() @17
+      charge 3 copy
+      newtext s22 k13 @18
+      call std::writeLine(s21, s22) @17
+      chargedyn release s22
+      release s22 @17
+      br L4
+    L6:
+      charge 1 stmt
+      s23 = call std::stdout() @19
+      charge 3 copy
+      newtext s24 k14 @20
+      call std::writeLine(s23, s24) @19
+      chargedyn release s24
+      release s24 @19
+      br L4
+    L4:
+      charge 1 stmt
+      s25 = call std::now() @0
+      copy s3 s25
+      charge 1 stmt
+      load s26 k15
+      call std::sleep(s26) @21
+      charge 1 stmt
+      s27 = call std::now() @0
+      copy s4 s27
+      charge 1 cond
+      isub s28 s4 s3 @6
+      load s29 k15
+      le s30 s29 s28
+      brif s30 L8 L9
+    L8:
+      charge 1 stmt
+      s31 = call std::stdout() @22
+      charge 2 copy
+      newtext s32 k16 @23
+      call std::writeLine(s31, s32) @22
+      chargedyn release s32
+      release s32 @22
+      br L7
+    L9:
+      charge 1 stmt
+      s33 = call std::stdout() @24
+      charge 3 copy
+      newtext s35 k17 @25
+      load s37 k15
+      isub s38 s4 s3 @6
+      isub s39 s37 s38 @26
+      s36 = call std::intStr(s39) @27
+      s34 = call std::concat(s35, s36) @28
+      call std::writeLine(s33, s34) @24
+      chargedyn release s36
+      release s36 @24
+      chargedyn release s35
+      release s35 @24
+      chargedyn release s34
+      release s34 @24
+      br L7
+    L7:
+      ret

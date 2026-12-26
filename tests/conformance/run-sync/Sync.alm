@@ -1,0 +1,27 @@
+# The same loop as `run-strict-steps`, with one `sync()` added to the body.
+#
+# Under `--strict-steps` the balance is "set to `N` at the start of every round, so no
+# debt is carried" [8.4], and `sync()` "stops the caller for the rest of the round. It
+# stays runnable and resumes in the next round" [8.3]. So each iteration starts with a
+# full budget and the loop runs until the cap below stops it, where without the `sync`
+# the same budget stops it after six.
+
+proc blowUp()
+begin
+  raise Overflow;
+end;
+
+proc start()
+  var n: int;
+begin
+  n := 0;
+  while n < 20 do
+    try
+      blowUp();
+    catch Overflow do
+      n := n + 1;
+    end;
+    writeLine(intStr(n));
+    sync();
+  end;
+end;

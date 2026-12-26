@@ -1,0 +1,25 @@
+proc quiet()
+begin
+  writeLine("child ran");
+end;
+
+proc say(label: ref array of char, flag: bool)
+begin
+  if flag then
+    writeLine(concat(label, " yes"));
+  else
+    writeLine(concat(label, " no"));
+  end;
+end;
+
+proc start(): int
+var h: task;
+begin
+  h := spawn(quiet);
+  say("ended before", ended(h));
+  awaitEnd(h);
+  say("ended after", ended(h));
+  say("failed", failed(h));
+  say("closing", closing(h));
+  return 0;
+end;

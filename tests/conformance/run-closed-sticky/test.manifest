@@ -1,0 +1,19 @@
+# name: `Closed` is sticky, can be caught, and ends a task normally
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Sticky.alm
+# [8.11]: "It is sticky: a handler that catches it does not clear it, and it is raised again
+# at the next interruption point until the body ends." Both handlers therefore run: the
+# first at the `await` the worker is blocked in, the second at a `sync` in a task that is
+# still closing. The worker then returns of its own accord, which [8.11] step 6 makes "a
+# normal end, and ... not a failure" -- so `awaitEnd` raises nothing and the parent prints.
+#
+# The `sync` in `start` is what makes the worker blocked rather than not yet started: a
+# `cancel` in the round of the `spawn` would reach a task step 4 has not numbered.
+exit = 0
+
+[stdout]
+closed at await
+closed again at sync
+worker ended by itself
+ended, and not failed

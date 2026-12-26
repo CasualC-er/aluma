@@ -1,0 +1,31 @@
+type Node is record
+  value: int;
+  tail: ref Node;
+end;
+
+proc worker(head: ref Node)
+var n: tap Node;
+var sum: int;
+begin
+  n := head;
+  sum := 0;
+  while not n ~ nil do
+    sum := sum + n.value;
+    n := n.tail;
+  end;
+  writeLine(concat("sum ", intStr(sum)));
+end;
+
+proc start()
+var head: ref Node;
+var h: task;
+begin
+  head := new(Node);
+  head.value := 1;
+  head.tail := new(Node);
+  head.tail.value := 2;
+  h := spawn(worker, head);
+  head.value := 100;
+  sync();
+  writeLine("parent done");
+end;

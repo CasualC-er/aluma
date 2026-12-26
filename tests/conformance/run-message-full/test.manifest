@@ -1,0 +1,23 @@
+# name: a message that does not fit the receiver's limit fails its sender
+# source: documentation/language_reference.md:8.2
+mode = run
+main = Full.alm
+# [8.2]: "Queued messages count toward the receiving task's memory limit (8.5). When the
+# messages sent in a round are appended to a queue (8.3) and one does not fit, it is
+# discarded and its sender's next return from `sync` or `await` raises `OutOfMemory`."
+#
+# Three things have to be right for this to happen at all. The charge is the *receiver's*,
+# not the sender's -- both hold a graph of the same size here and the sender's own `new`
+# succeeded. It is made at the boundary, where step 5 appends, and not at the `send`, which
+# is a round earlier and cannot know what the receiver will be holding by then. And the
+# exception reaches the sender at the *next* `sync`, not at the `send`, which had already
+# returned.
+#
+# The child keeps running afterwards, which is the other half of the rule: the message is
+# discarded, the receiver is not at fault and nothing is raised in it.
+options = --memory 5000
+exit = 0
+
+[stdout]
+the message did not fit the receiver
+child done

@@ -311,6 +311,34 @@ pub unsafe extern "C" fn alm_dec_fits(a: *const u8, precision: i64, scale: i64) 
     }
 }
 
+/// `(ptr out, ptr a) -> i32` — a scale-0 decimal as an `int` word, or `Overflow`.
+///
+/// [7.4]: "a `fixed` is assigned to an `int` under the assignment rule above", and "Too
+/// many integer digits raises `Overflow`". The fractional digits are already gone when
+/// this runs -- the rescale to scale 0 in front of it is the rounding step that loses
+/// them, and it is there that `LostPrecision` is raised.
+///
+/// A null source is 0, as every other decimal entry point reads one: [3.3] makes 0 the
+/// zero value of a `fixed`, and a frame slot starts zeroed (abi §6).
+///
+/// # Safety
+/// `out` is the caller's place for an `int`; `a` is a scale-0 decimal, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn alm_dec_to_int(out: *mut i64, a: *const u8) -> i32 {
+    let value = unsafe { read(a) };
+    debug_assert_eq!(value.scale(), 0, "a rescale to scale 0 comes first");
+    let Some(n) = value.to_i64() else {
+        // "Too many integer digits raises `Overflow`" [7.4]. An `int` is a checked 64-bit
+        // integer [7.3], so what does not fit in one is too many digits for it, whatever
+        // the `fixed` type's declared precision was.
+        raise(alm_core::Predefined::Overflow);
+        return abi::status::RAISED;
+    };
+    // Sound: the caller's place for an `int`.
+    unsafe { out.write(n) };
+    abi::status::OK
+}
+
 /// `(ptr a) -> i64` — the scale of a stored decimal, for `scaleOf` on a value [9.5].
 ///
 /// # Safety
@@ -673,7 +701,7 @@ mod tests {
     ///
     /// A test binary never runs `alm_task`, so the limit starts at zero and every
     /// allocation is refused — which looks exactly like a bug in the thing being tested.
-    fn ready() -> std::sync::MutexGuard<'static, ()> {
+    fn ready() -> crate::tests::Alone {
         let held = crate::tests::alone();
         crate::task().limit = 1 << 20;
         held

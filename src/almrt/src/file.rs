@@ -15,7 +15,6 @@
 //! limit are enforced against it as written, and it moves into the task block with the
 //! scheduler in Phase 6.
 
-use std::cell::UnsafeCell;
 use std::io::{BufRead, Write};
 
 use alm_core::abi;
@@ -39,7 +38,7 @@ enum Backing {
 }
 
 /// One file of the task's table.
-struct Entry {
+pub(crate) struct Entry {
     /// Which occupant of this slot. Starts at 1, so that 0 is never a live file and the
     /// zero word is `nil`.
     generation: i64,
@@ -56,24 +55,14 @@ struct Entry {
     order: u64,
 }
 
-struct Table(UnsafeCell<Vec<Entry>>);
-unsafe impl Sync for Table {}
-static FILES: Table = Table(UnsafeCell::new(Vec::new()));
-
-struct Counter(UnsafeCell<u64>);
-unsafe impl Sync for Counter {}
-static OPENED: Counter = Counter(UnsafeCell::new(0));
-
-#[allow(clippy::mut_from_ref)]
+/// This task's file table (ADR-017). [9.3]: "A `File` belongs to one task."
 fn files() -> &'static mut Vec<Entry> {
-    // Sound by the single-thread invariant of the sequential runtime, as the object
-    // table is.
-    unsafe { &mut *FILES.0.get() }
+    &mut crate::state().files
 }
 
-#[allow(clippy::mut_from_ref)]
+/// The counter that gives each open its order, which is the order [9.3] closes them in.
 fn opened() -> &'static mut u64 {
-    unsafe { &mut *OPENED.0.get() }
+    &mut crate::state().opened
 }
 
 /// Index 0, 1 and 2 of the table, in the order [9.3] names them.
@@ -177,11 +166,52 @@ fn owed(index: usize) -> Option<i32> {
 /// file, or ... `close`".
 pub(crate) fn flush() {
     ensure_standard();
-    let table = files();
+    flush_table(files());
+}
+
+/// Step 1 of the boundary [8.3]: "Buffered output is written in task-number order."
+///
+/// Reaches every task's buffers through the registry rather than through `files()`,
+/// because `files()` asks for *this thread's* task and the thread running the steps is
+/// whichever one arrived at the gate last. Which thread that is depends on timing, and
+/// ADR-017 rule 2 is what makes reading all of them sound: every task is parked.
+///
+/// The order is the task's number and not the registry's index. They agree today, since
+/// numbers are handed out in creation order, but step 1 names the number and a task that
+/// ends will one day leave a hole in the registry.
+pub(crate) fn flush_at_boundary() {
+    let mut tasks: Vec<(i64, &'static mut crate::TaskState)> = crate::registry_at_boundary()
+        .map(|state| (state.block_at_boundary().number, state))
+        .collect();
+    tasks.sort_by_key(|(number, _)| *number);
+    for (_, state) in tasks {
+        flush_table(state.files_at_boundary());
+    }
+}
+
+/// Close one task's files from the boundary, for [8.11]'s backstop.
+///
+/// `close_all` does this for the task's own thread; a stopped task has no thread that will
+/// ever run again, so the runtime does it instead -- "The runtime closes its files and
+/// listeners and ends its publishers". Flushed first, in the order the files were opened,
+/// because closing is still the last write [9.3].
+pub(crate) fn close_table_at_boundary(table: &mut [Entry]) {
+    flush_table(table);
     let mut order: Vec<usize> = (0..table.len()).collect();
     order.sort_by_key(|i| table[*i].order);
     for index in order {
-        flush_one(index);
+        if let Some(entry) = table.get_mut(index) {
+            entry.backing = None;
+        }
+    }
+}
+
+/// Write out one table's buffers, in the order its files were opened [9.3].
+fn flush_table(table: &mut [Entry]) {
+    let mut order: Vec<usize> = (0..table.len()).collect();
+    order.sort_by_key(|i| table[*i].order);
+    for index in order {
+        flush_one_in(table, index);
     }
 }
 
@@ -193,7 +223,11 @@ pub(crate) fn flush() {
 /// everything would put `f1`'s bytes on the disk early, where another process reading
 /// that file -- or the program failing right after -- can tell the difference.
 fn flush_one(index: usize) {
-    let table = files();
+    flush_one_in(files(), index);
+}
+
+/// The flush itself, against a table the caller names.
+fn flush_one_in(table: &mut [Entry], index: usize) {
     // Nothing buffered is nothing to report. The test is here and not in `flush`'s loop
     // because `close` comes through too: `close(stdin())` with an empty buffer would
     // otherwise take the `Stdin` arm below, be recorded as a failed write, and raise
@@ -302,6 +336,13 @@ pub unsafe extern "C" fn open(out: *mut i64, path: *const *const u8, mode: *cons
         Ok(t) => t,
         Err(status) => return status,
     };
+    if unsafe { mode.read() } != abi::mode::READ && crate::share::refused() {
+        // "It can also call ... the reading operations (`open` for reading, `readLine`,
+        // `readBytes`, `close`, `stdin`, `exists`, `list`)" [4.2], so `open` is refused by
+        // its mode and not by its name: an initializer that reads a table out of a file is
+        // exactly what [4.2] means a `share` to be for.
+        return abi::status::RAISED;
+    }
     let Some(options) = options_for(unsafe { mode.read() }) else {
         // Unreachable from a well-formed program: the compiler writes the mode. A bad
         // one is a broken artifact, not a program error, and `IOError` is the honest
@@ -313,7 +354,7 @@ pub unsafe extern "C" fn open(out: *mut i64, path: *const *const u8, mode: *cons
     // round in which its result is available" [9.3]. The boundary is crossed before the
     // file is touched, for the reason `readLine` crosses it first -- a prompt written in
     // this round reaches the terminal before the program waits on the disk.
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     ensure_standard();
     let table = files();
     // [9.3]: "The number of open files and sockets of a task is limited by `--handles`,
@@ -388,6 +429,12 @@ pub unsafe extern "C" fn close(_out: *mut u8, f: *const i64) -> i32 {
 
 /// Append `bytes` to a file's buffer [9.3]: "Writes are buffered".
 fn buffer_write(index: usize, bytes: &[u8]) -> i32 {
+    // "Writes (including standard output) ... raise `BadContext`" [4.2]. Here and not at
+    // each of the five entry points that write, because all five end here -- and a guard
+    // per entry point is a guard a sixth would be written without.
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     if let Some(status) = owed(index) {
         return status;
     }
@@ -461,7 +508,7 @@ fn read_from(index: usize, take: Take, deadline: Deadline) -> Result<Vec<u8>, i3
     // round in which its result is available", so the boundary is crossed before the
     // bytes are asked for -- which also puts a prompt written in this round on the
     // terminal before the program waits on the answer.
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     // The limit is applied before the read and not around it, because the read itself is
     // what would have to be interrupted and [8.4] says an operation cannot be: "if it
     // costs more than the budget left, it completes". `Timeout` is therefore raised for a
@@ -806,7 +853,7 @@ pub unsafe extern "C" fn write_bytes(_out: *mut u8, f: *const i64, a: *const *co
 /// `path` is a place holding a `ref array of char`.
 unsafe fn path_arg(path: *const *const u8) -> Result<std::path::PathBuf, i32> {
     let name = unsafe { text::text_or_raise(path.read()) }?;
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     Ok(std::path::PathBuf::from(name))
 }
 
@@ -852,6 +899,9 @@ pub unsafe extern "C" fn exists(out: *mut i64, path: *const *const u8) -> i32 {
 /// As `exists`, with no result.
 #[unsafe(export_name = "alm.std.delete")]
 pub unsafe extern "C" fn delete(_out: *mut u8, path: *const *const u8) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     let path = match unsafe { path_arg(path) } {
         Ok(p) => p,
         Err(status) => return status,
@@ -880,6 +930,9 @@ pub unsafe extern "C" fn rename(
     from: *const *const u8,
     to: *const *const u8,
 ) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     // Both strings read before the boundary is crossed, so the operation blocks once.
     let source = match unsafe { text::text_or_raise(from.read()) } {
         Ok(t) => t,
@@ -889,7 +942,7 @@ pub unsafe extern "C" fn rename(
         Ok(t) => t,
         Err(status) => return status,
     };
-    crate::park();
+    crate::park_as(crate::sched::Parked::Outside);
     // `fs::rename` replaces an existing file, which is what [9.3] asks for.
     done(std::fs::rename(source, target))
 }
@@ -901,6 +954,9 @@ pub unsafe extern "C" fn rename(
 /// As `exists`, with no result.
 #[unsafe(export_name = "alm.std.mkdir")]
 pub unsafe extern "C" fn mkdir(_out: *mut u8, path: *const *const u8) -> i32 {
+    if crate::share::refused() {
+        return abi::status::RAISED;
+    }
     let path = match unsafe { path_arg(path) } {
         Ok(p) => p,
         Err(status) => return status,
@@ -968,7 +1024,7 @@ use crate::stdlib;
 mod tests {
     use super::*;
 
-    fn ready() -> std::sync::MutexGuard<'static, ()> {
+    fn ready() -> crate::tests::Alone {
         let held = crate::tests::alone();
         crate::task().limit = 1 << 20;
         crate::task().steps = 1 << 20;

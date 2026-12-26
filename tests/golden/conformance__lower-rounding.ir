@@ -23,9 +23,14 @@ types
   5 taparray 0
   6 fixed(7,2)
   7 fixed(9,4)
-  8 fixed(7,4)
-  9 fixed(7,3)
-  10 fixed(7,1)
+  8 fixed(2,2)
+  9 fixed(4,4)
+  10 fixed(7,4)
+  11 fixed(7,0)
+  12 fixed(3,3)
+  13 fixed(7,3)
+  14 fixed(1,1)
+  15 fixed(7,1)
 constants
   0 int 0
   1 int 1
@@ -52,15 +57,15 @@ module Round
     slot 6 : 7 owns
     slot 7 : 6 owns
     slot 8 : 7 owns
-    slot 9 : 8 owns
+    slot 9 : 10 owns
     slot 10 : 6 owns
-    slot 11 : 8 owns
+    slot 11 : 10 owns
     slot 12 : 6 owns
-    slot 13 : 2
+    slot 13 : 11 owns
     slot 14 : 6 owns
-    slot 15 : 9 owns
+    slot 15 : 13 owns
     slot 16 : 6 owns
-    slot 17 : 10 owns
+    slot 17 : 15 owns
     slot 18 : 6 owns
     site 0 "1v00"
     site 1 "a := 1v00"
@@ -73,12 +78,13 @@ module Round
     site 8 "a / b + 1v00"
     site 9 "a := rounded a / b + 1v00"
     site 10 "a"
-    site 11 "a + b"
-    site 12 "a := a + b"
-    site 13 "1v005"
-    site 14 "a := rounded 1v005"
-    site 15 "1v0"
-    site 16 "a := 1v0"
+    site 11 "n := rounded a"
+    site 12 "a + b"
+    site 13 "a := a + b"
+    site 14 "1v005"
+    site 15 "a := rounded 1v005"
+    site 16 "1v0"
+    site 17 "a := 1v0"
     L0:
       charge 1 entry
       charge 1 stmt
@@ -139,33 +145,35 @@ module Round
       release s9 @9
       charge 1 stmt
       rescale s13 s0 scale=0 - rounded @10
-      copy s3 s13
+      toint s3 s13 @10
+      chargedyn release s13
+      release s13 @11
       charge 1 stmt
       chargedyn fixedadd s0 s1
-      dadd s14 s0 s1 @11
+      dadd s14 s0 s1 @12
       chargedyn release s0
-      release s0 @11
+      release s0 @12
       move s0 s14
       chargedyn release s14
-      release s14 @12
+      release s14 @13
       charge 1 stmt
       load s15 k11
-      rescale s16 s15 scale=2 - rounded @13
+      rescale s16 s15 scale=2 - rounded @14
       chargedyn release s0
-      release s0 @13
+      release s0 @14
       move s0 s16
       chargedyn release s16
-      release s16 @14
+      release s16 @15
       chargedyn release s15
-      release s15 @14
+      release s15 @15
       charge 1 stmt
       load s17 k12
-      rescale s18 s17 scale=2 - exact @15
+      rescale s18 s17 scale=2 - exact @16
       chargedyn release s0
-      release s0 @15
+      release s0 @16
       move s0 s18
       chargedyn release s18
-      release s18 @16
+      release s18 @17
       chargedyn release s17
-      release s17 @16
+      release s17 @17
       ret

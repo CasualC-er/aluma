@@ -1,0 +1,26 @@
+proc say(label: ref array of char, flag: bool)
+begin
+  if flag then
+    writeLine(concat(label, " yes"));
+  else
+    writeLine(concat(label, " no"));
+  end;
+end;
+
+proc worker()
+begin
+  writeLine("worker ran");
+end;
+
+proc start(): int
+var h: task;
+begin
+  h := spawn(worker);
+  cancel(h);
+  say("closing at once", closing(h));
+  sync();
+  say("closing next round", closing(h));
+  sync();
+  say("ended", ended(h));
+  return 0;
+end;

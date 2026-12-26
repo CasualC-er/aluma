@@ -1,0 +1,20 @@
+# name: a `share` initializer reads a share declared above it
+# source: documentation/language_reference.md:4.2
+mode = run
+main = Order.alm
+# [4.2]: "a module's own shared values are built from the top down" and "An initializer can
+# use any shared value built earlier, including those of imported modules."
+#
+# `Second` is `doubled(First)`, so the second line is the first doubled -- which it can only
+# be if `First` was sealed into the shared region before `Second`'s initializer ran. A
+# runtime that built them in the other order, or that ran them all against an unsealed
+# table, would read zeros and print `0 0 0 0`.
+#
+# The order is the IR's own: ir §2 fixes module order as [4.2]'s depth-first import
+# traversal and each module's share order as its declaration order, precisely so that the
+# backend's driver can be a walk and not a sort (ADR-008).
+exit = 0
+
+[stdout]
+4 3 2 1 
+8 6 4 2 

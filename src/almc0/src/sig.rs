@@ -488,6 +488,18 @@ fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
                 names: vec![],
             },
         ),
+        // [8.3]: "`sync()` stops the caller for the rest of the round. It stays runnable
+        // and resumes in the next round."
+        (
+            "sync",
+            Sig {
+                params: vec![],
+                result: None,
+                has_result: false,
+                span: at,
+                names: vec![],
+            },
+        ),
         one("intStr", int, "n", Some(string)),
         one("charStr", ch, "c", Some(string)),
         one("strInt", string, "s", Some(int)),
@@ -510,6 +522,24 @@ fn in_runtime(out: &mut Signatures, types: &Types, loaded: &Loaded) {
         ints("wrapSub"),
         ints("wrapMul"),
         ints("gcd"),
+        // [9.6]'s time and randomness, all but `round`. `now()` is "the time as an `int`
+        // of milliseconds"; `sleep(ms)` and `random(n)` take an `int` each. `round()` is
+        // not here: it answers a `Round`, a `fixed(36, 0)`, and the checker types it the
+        // way it types `version(v)` -- a `fixed` scale is not a `TypeId` this table can
+        // name unless the program happens to have interned it.
+        (
+            "now",
+            Sig {
+                params: vec![],
+                result: Some(int),
+                has_result: true,
+                span: at,
+                names: vec![],
+            },
+        ),
+        one("sleep", int, "ms", None),
+        one("sleepRounds", int, "n", None),
+        one("random", int, "n", Some(int)),
     ] {
         debug_assert!(
             alm_core::library::in_runtime(name).is_some(),

@@ -1,0 +1,179 @@
+program main=MessagesAndReplies
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record MessagesAndReplies::Result { value:2@1 }
+  1 record MessagesAndReplies::Job { value:2@1, back:4@2 }
+  2 int
+  3 named MessagesAndReplies::Result 0
+  4 reply 3
+  5 char
+  6 refarray 5
+  7 bool
+  8 refarray 6
+  9 taparray 5
+  10 named MessagesAndReplies::Job 1
+  11 inbox 10
+  12 ref 10
+  13 ref 3
+  14 inbox 3
+  15 task
+  16 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 2
+  10 int 21
+  11 int 255
+module std (elided: see conformance__std.ir)
+module MessagesAndReplies
+  proc MessagesAndReplies::doubler params=1 result=- places=3 defers=0
+    slot 0 : 11 param
+    slot 1 : 12 owns
+    slot 2 : 13 owns
+    slot 3 : 7
+    slot 4 : 7
+    slot 5 : 13 owns
+    slot 6 : 2
+    slot 7 : 2
+    site 0 "await(queue, job)"
+    site 1 "new(Result)"
+    site 2 "out := new(Result)"
+    site 3 "out.value"
+    site 4 "job.value"
+    site 5 "job.value * 2"
+    site 6 "answer(job.back, out)"
+    site 7 "job.back"
+    L0:
+      charge 1 entry
+      br L1
+    L1:
+      charge 1 cond
+      load s3 k4
+      brif s3 L3 L2
+    L3:
+      charge 1 stmt
+      s4 = await s0, s1 : t12 @0
+      charge 1 stmt
+      charge 2 copy
+      new s5 3 @1
+      chargedyn release s2
+      release s2 @1
+      move s2 s5
+      chargedyn release s5
+      release s5 @2
+      charge 1 stmt
+      p0 = field s2 0 ref @3
+      p1 = field s1 0 ref @4
+      load s6 k9
+      imul s7 p1 s6 @5
+      copy p0 s7
+      charge 1 stmt
+      p2 = field s1 1 ref @7
+      answer p2, s2 : t13 @6
+      br L1
+    L2:
+      ret
+  proc MessagesAndReplies::start params=1 result=2 places=3 defers=0
+    slot 0 : 14 param
+    slot 1 : 15
+    slot 2 : 12 owns
+    slot 3 : 13 owns
+    slot 4 : 15
+    slot 5 : 12 owns
+    slot 6 : 2
+    slot 7 : 2
+    slot 8 : 4
+    slot 9 : 7
+    slot 10 : 16
+    slot 11 : 6 owns
+    slot 12 : 2
+    slot 13 : 2
+    slot 14 : 2
+    slot 15 : 7
+    slot 16 : 2
+    slot 17 : 7
+    site 0 "spawn(doubler)"
+    site 1 "new(Job)"
+    site 2 "job := new(Job)"
+    site 3 "job.value"
+    site 4 "21"
+    site 5 "job.back"
+    site 6 "replyTo(queue)"
+    site 7 "send(worker, job)"
+    site 8 "await(queue, result)"
+    site 9 "writeLine(intStr(result.value))"
+    site 10 "result.value"
+    site 11 "intStr(result.value)"
+    site 12 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 spawn
+      s4 = spawn MessagesAndReplies::doubler inbox () @0
+      copy s1 s4
+      charge 1 stmt
+      charge 2 copy
+      new s5 10 @1
+      chargedyn release s2
+      release s2 @1
+      move s2 s5
+      chargedyn release s5
+      release s5 @2
+      charge 1 stmt
+      p0 = field s2 0 ref @3
+      load s6 k10
+      copy p0 s6
+      charge 1 stmt
+      p1 = field s2 1 ref @5
+      load s7 k1
+      charge 1 task
+      s8 = call std::replyTo(s0, s7) @6
+      copy p1 s8
+      charge 1 stmt
+      send s1, s2 : t12 @7
+      charge 1 stmt
+      s9 = await s0, s3 : t13 @8
+      charge 1 stmt
+      s10 = call std::stdout() @9
+      p2 = field s3 0 ref @10
+      s11 = call std::intStr(p2) @11
+      call std::writeLine(s10, s11) @9
+      chargedyn release s11
+      release s11 @9
+      charge 1 stmt
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L1 L2
+    L1:
+      load s16 k11
+      le s17 s12 s16
+      brif s17 L3 L2
+    L2:
+      raise ::Overflow @12
+    L3:
+      ret s12
+    L4:
+      ret

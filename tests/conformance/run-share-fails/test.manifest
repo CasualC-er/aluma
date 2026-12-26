@@ -1,0 +1,23 @@
+# name: an exception leaving an initializer ends the program before round 1
+# source: documentation/language_reference.md:4.2
+mode = run
+main = Fails.alm
+# [4.2]: "If an exception leaves an initializer, or a limit is exceeded, the program ends
+# with status 1 before round 1, and the report gives `(initialization of Module::Name)` in
+# place of the task number."
+#
+# All three clauses. `start` does not run, which is what "before round 1" means and what the
+# empty `[stdout]` pins; the status is 1; and the report's header carries the initializer's
+# name where [7.5] would have put `(task 1)`.
+#
+# The name is not composed by the report: lowering gives the initializer procedure that
+# exact name, so the frame chain carries it like any other procedure's and the report only
+# has to notice that the *outermost* frame is one.
+exit = 1
+
+[stdout]
+
+[stderr]
+uncaught Fails::Unlucky in Fails::refuse (initialization of Fails::Doomed)
+  evaluating: raise Unlucky
+  called from: Fails::(initialization of Fails::Doomed)

@@ -1,0 +1,22 @@
+# name: a view's first version becomes visible at the boundary
+# source: documentation/language_reference.md:8.12
+mode = run
+main = Pub.alm
+# [8.12]: "`publish` takes a snapshot of the graph at the call ... The version becomes
+# visible at the next boundary (8.3, step 6)" and "Version numbers count visible versions,
+# starting at 1."
+#
+# Both halves are in the output. Before any publish, `version(v)` is 0 -- "0 if there is
+# none" -- and the version read *after* the `sync` is 1, because the boundary is where step
+# 6 promotes the snapshot. A runtime that made a publish visible at the call would also
+# print 1 and 7, so the case is the two lines together and not either on its own: the first
+# `version` is what pins the delay.
+#
+# One task throughout. A view needs no second task to exist -- the owner can read its own
+# view -- and keeping the reader out of this case leaves it testing step 6 and nothing else.
+exit = 0
+
+[stdout]
+version 0
+version 1
+value 7

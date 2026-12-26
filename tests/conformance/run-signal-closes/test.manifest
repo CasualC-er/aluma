@@ -1,0 +1,23 @@
+# name: an interrupt closes the initial task and the clean-up runs
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Sig.alm
+# The whole of [8.11]'s signal paragraph but the second-signal rule, in three observable
+# facts: the clean-up ran, the status is 130, and nothing was reported.
+#
+# "finished on my own" is the line that is *not* here, and it is what makes the case a test
+# of the signal rather than of the clean-up: the program's own loop runs for 20 seconds, so
+# every line below is the signal's doing.
+#
+# An empty `[stderr]` is the no-report half. A `Closed` leaving the body "counts as a normal
+# end, and is not a failure" [8.11 step 6], so a runtime that reported it -- which this one
+# did, until `main` was taught the rule that `finish_task` already applied to every other
+# task -- fails here with an `uncaught Closed` and a status of 1.
+signal = INT after 500
+exit = 130
+
+[stdout]
+waiting
+clean-up ran
+
+[stderr]

@@ -123,6 +123,75 @@ pub struct Manifest {
     /// Per-line expectations gathered from the sources' `#!error` and `#!warning`
     /// annotations.
     pub expected: Vec<Expected>,
+    /// From `pending = <why>`: this case compiles but does not yet *run* correctly, for a
+    /// reason the value names.
+    ///
+    /// For the one shape the other markers cannot express. A case that does not compile is
+    /// pending already -- the compiler says so, in the diagnostic -- but a program whose
+    /// missing feature is one the source never names is not: the store-and-client example
+    /// [8.2] waits for cancel, which nothing in its text mentions, and it would simply
+    /// hang. The harness still runs it and fails if it now passes, so a marker left behind
+    /// after its slice arrives is caught rather than inherited.
+    pub pending: Option<String>,
+    /// From `signal = <name> after <ms>` [, <name> after <ms>]: signals to send the running
+    /// program, each after that many milliseconds from its start.
+    ///
+    /// The only manifest key that is about the *environment* rather than the program, and
+    /// [8.11] is why there is one: "An interrupt or terminate signal is an outside event
+    /// ... applied at step 7 of the boundary at which it takes effect, as a `cancel` of the
+    /// initial task", with a status of 130 or 143 and a second signal ending the program at
+    /// once. None of that can be reached from inside a program -- there is no
+    /// program-controlled `exit(n)` [9.1] and nothing a program can do to signal itself --
+    /// so a case for it has to come from outside, and a harness that could not send one
+    /// would leave the whole paragraph untested.
+    ///
+    /// A time and not a step count, because a signal *is* a wall-clock event: what the rules
+    /// turn on is which boundary it reaches, and the harness cannot see the boundaries.
+    pub signals: Vec<Signal>,
+}
+
+/// Parse `signal = INT after 1000, INT after 2000`.
+///
+/// `BadValue` on anything else, with the whole value in the message: a manifest key that
+/// quietly meant nothing would leave a case asserting less than it says.
+fn parse_signals(line: u32, value: &str) -> Result<Vec<Signal>, ParseError> {
+    let bad = |value: &str| ParseError::BadValue {
+        line,
+        key: "signal",
+        value: value.to_owned(),
+    };
+    let mut out = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            return Err(bad(value));
+        }
+        let Some((name, after)) = part.split_once(" after ") else {
+            return Err(bad(value));
+        };
+        // The two [8.11] names, and only those: "Programs cannot handle signals other than
+        // by being closed", so a case that sent a third would be testing the operating
+        // system rather than the language.
+        let number = match name.trim() {
+            "INT" => 2,
+            "TERM" => 15,
+            _ => return Err(bad(value)),
+        };
+        let Ok(after_ms) = after.trim().parse::<u64>() else {
+            return Err(bad(value));
+        };
+        out.push(Signal { number, after_ms });
+    }
+    Ok(out)
+}
+
+/// One entry of a manifest's `signal` key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Signal {
+    /// The signal number, as the operating system numbers it: 2 for `INT`, 15 for `TERM`.
+    pub number: i32,
+    /// Milliseconds from the program's start.
+    pub after_ms: u64,
 }
 
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -275,6 +344,8 @@ impl Manifest {
                 "options" => "options",
                 "args" => "args",
                 "exit" => "exit",
+                "pending" => "pending",
+                "signal" => "signal",
                 _ => {
                     return Err(ParseError::UnknownKey {
                         line: lineno,
@@ -338,6 +409,11 @@ impl Manifest {
             Some(Expect::Ignore) | None => String::new(),
         };
 
+        let pending = keys.get("pending").map(|(_, v)| v.clone());
+        let signals = match keys.get("signal") {
+            Some((line, v)) => parse_signals(*line, v)?,
+            None => Vec::new(),
+        };
         Ok(Manifest {
             dir,
             name: name.unwrap_or_else(|| "unnamed".to_owned()),
@@ -348,6 +424,8 @@ impl Manifest {
             args: split("args"),
             stdin,
             exit,
+            pending,
+            signals,
             stdout: sections
                 .remove("stdout")
                 .unwrap_or(Expect::Exact(String::new())),
@@ -920,6 +998,67 @@ mod tests {
     fn an_escaped_quote_does_not_end_the_literal() {
         let src = "  writeLine(\"say \\\"#!error\\\" loudly\");\n";
         assert!(annotations("M.alm", src).is_empty());
+    }
+
+    /// `signal = <name> after <ms>`, the key [8.11]'s signal rules need: one signal, two,
+    /// and the shapes that are refused.
+    ///
+    /// A key that quietly meant nothing is the failure to guard against: a case whose
+    /// manifest said `signal = INT after 500` and whose harness sent none would pass by
+    /// running the program to its own end, and the manifest would read as if it had tested
+    /// the signal.
+    #[test]
+    fn the_signal_key_is_a_name_and_a_time() {
+        let one = Manifest::parse("t", "mode = run\nmain = M.alm\nsignal = INT after 500\n")
+            .expect("one signal");
+        assert_eq!(
+            one.signals,
+            vec![Signal {
+                number: 2,
+                after_ms: 500
+            }]
+        );
+
+        let two = Manifest::parse(
+            "t",
+            "mode = run\nmain = M.alm\nsignal = INT after 500, TERM after 1500\n",
+        )
+        .expect("two signals");
+        assert_eq!(
+            two.signals,
+            vec![
+                Signal {
+                    number: 2,
+                    after_ms: 500
+                },
+                Signal {
+                    number: 15,
+                    after_ms: 1500
+                },
+            ]
+        );
+
+        let none = Manifest::parse("t", "mode = run\nmain = M.alm\n").expect("no key");
+        assert!(none.signals.is_empty());
+
+        // "Programs cannot handle signals other than by being closed" [8.11], so a third
+        // name is a case testing the operating system; and a time is required, because what
+        // the rules turn on is which boundary the signal reaches.
+        for bad in [
+            "signal = HUP after 500",
+            "signal = INT",
+            "signal = INT after soon",
+            "signal = INT after 500,",
+        ] {
+            let text = format!("mode = run\nmain = M.alm\n{bad}\n");
+            assert!(
+                matches!(
+                    Manifest::parse("t", &text),
+                    Err(ParseError::BadValue { key: "signal", .. })
+                ),
+                "`{bad}` was accepted"
+            );
+        }
     }
 
     #[test]

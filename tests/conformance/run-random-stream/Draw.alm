@@ -1,0 +1,75 @@
+# [9.6]: `random(n)` is "an `int` `r` with `0 <= r < n`; `n` less than 1 raises
+# `NegativeSize`", and "Each task has its own random sequence, determined by the run seed
+# (8.9) and the task number. The same seed and the same task numbering give the same
+# numbers."
+
+type Note is record
+  value: int;
+end;
+
+# A second task, so that the per-task streams can be compared. Its number is 2 [8.1].
+proc other(mail: mailbox of Note)
+var n: ref Note;
+begin
+  n := new(Note);
+  n.value := random(1000000);
+  send(mail, n);
+end;
+
+proc start(queue: inbox of Note)
+var mine: int;
+var again: int;
+var theirs: ref Note;
+var i: int;
+var r: int;
+begin
+  # A fixed seed is a compiler option, so these numbers are the program's identity [8.4].
+  mine := random(1000000);
+  void spawn(other, self(queue));
+  await(queue, theirs);
+
+  # "Each task has its own random sequence": the two streams are seeded from different task
+  # numbers, so the first draw of each differs. A runtime with one shared stream would
+  # answer the same number here whenever the two tasks drew in the same order.
+  if mine = theirs.value then
+    writeLine("the two tasks shared a stream");
+  else
+    writeLine("a stream each");
+  end;
+
+  # "an `int` `r` with `0 <= r < n`". A bound of 1 has exactly one answer, which is the
+  # only bound whose every draw can be named.
+  i := 0;
+  while i < 20 do
+    if not random(1) = 0 then
+      writeLine("a draw outside its bound");
+    end;
+    i := i + 1;
+  end;
+  writeLine("every draw inside its bound");
+
+  # "`n` less than 1 raises `NegativeSize`". That the check happens *before any draw*
+  # cannot be seen from inside a task -- there is no way back to an earlier position in a
+  # stream, and another task's stream is a different one by design -- so it is pinned by
+  # `almrt::time::a_refused_bound_does_not_move_the_stream`, which holds the state itself.
+  # What a program can see is that a refusal leaves the stream usable, which is the last
+  # line here.
+  again := random(1000000);
+  try
+    r := random(0);
+    writeLine("a bound of zero was accepted");
+  catch NegativeSize do
+    writeLine("zero refused");
+  end;
+  try
+    r := random(_5);
+    writeLine("a negative bound was accepted");
+  catch NegativeSize do
+    writeLine("negative refused");
+  end;
+  if random(1000000) = again then
+    writeLine("the stream stood still");
+  else
+    writeLine("the stream runs on after a refusal");
+  end;
+end;

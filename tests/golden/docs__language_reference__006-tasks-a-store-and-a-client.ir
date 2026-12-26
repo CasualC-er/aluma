@@ -1,0 +1,311 @@
+program main=TasksAStoreAndAClient
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record TasksAStoreAndAClient::Reply { found:2@1, value:3@2 }
+  1 record TasksAStoreAndAClient::Request { kind:3@1, key:3@2, value:3@3, back:5@4 }
+  2 bool
+  3 int
+  4 named TasksAStoreAndAClient::Reply 0
+  5 reply 4
+  6 char
+  7 refarray 6
+  8 refarray 7
+  9 taparray 6
+  10 named TasksAStoreAndAClient::Request 1
+  11 inbox 10
+  12 array[100]of 3
+  13 array[100]of 2
+  14 ref 10
+  15 ref 4
+  16 inbox 4
+  17 mailbox 10
+  18 mailbox 4
+  19 task
+  20 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int 7
+  10 int 42
+  11 text "value "
+  12 int 255
+module std (elided: see conformance__std.ir)
+module TasksAStoreAndAClient
+  proc TasksAStoreAndAClient::store params=1 result=- places=14 defers=0
+    slot 0 : 11 param
+    slot 1 : 12
+    slot 2 : 13
+    slot 3 : 14 owns
+    slot 4 : 15 owns
+    slot 5 : 2
+    slot 6 : 2
+    slot 7 : 15 owns
+    slot 8 : 3
+    slot 9 : 2
+    slot 10 : 2
+    slot 11 : 3
+    slot 12 : 2
+    site 0 "await(queue, req)"
+    site 1 "new(Reply)"
+    site 2 "rep := new(Reply)"
+    site 3 "req.kind"
+    site 4 "table[req.key]"
+    site 5 "req.key"
+    site 6 "req.value"
+    site 7 "present[req.key]"
+    site 8 "true"
+    site 9 "rep.found"
+    site 10 "rep.value"
+    site 11 "answer(req.back, rep)"
+    site 12 "req.back"
+    L0:
+      charge 1 entry
+      br L1
+    L1:
+      charge 1 cond
+      load s5 k4
+      brif s5 L3 L2
+    L3:
+      charge 1 stmt
+      s6 = await s0, s3 : t14 @0
+      charge 1 stmt
+      charge 2 copy
+      new s7 4 @1
+      chargedyn release s4
+      release s4 @1
+      move s4 s7
+      chargedyn release s7
+      release s7 @2
+      charge 1 cond
+      p0 = field s3 0 ref @3
+      load s8 k1
+      eq s9 p0 s8
+      brif s9 L5 L6
+    L5:
+      charge 1 stmt
+      p1 = field s3 1 ref @5
+      p2 = elem s1 p1 ref @4
+      p3 = field s3 2 ref @6
+      copy p2 p3
+      charge 1 stmt
+      p4 = field s3 1 ref @5
+      p5 = elem s2 p4 ref @7
+      load s10 k4
+      copy p5 s10
+      br L4
+    L6:
+      charge 1 cond
+      p6 = field s3 0 ref @3
+      load s11 k0
+      eq s12 p6 s11
+      brif s12 L7 L8
+    L7:
+      charge 1 stmt
+      p7 = field s4 0 ref @9
+      p8 = field s3 1 ref @5
+      p9 = elem s2 p8 ref @7
+      copy p7 p9
+      charge 1 stmt
+      p10 = field s4 1 ref @10
+      p11 = field s3 1 ref @5
+      p12 = elem s1 p11 ref @4
+      copy p10 p12
+      br L4
+    L8:
+      br L4
+    L4:
+      charge 1 stmt
+      p13 = field s3 3 ref @12
+      answer p13, s4 : t15 @11
+      br L1
+    L2:
+      ret
+  proc TasksAStoreAndAClient::client params=3 result=- places=7 defers=0
+    slot 0 : 16 param
+    slot 1 : 17 param
+    slot 2 : 18 param
+    slot 3 : 14 owns
+    slot 4 : 15 owns
+    slot 5 : 14 owns
+    slot 6 : 3
+    slot 7 : 3
+    slot 8 : 3
+    slot 9 : 3
+    slot 10 : 5
+    slot 11 : 2
+    slot 12 : 14 owns
+    slot 13 : 3
+    slot 14 : 3
+    slot 15 : 3
+    slot 16 : 5
+    slot 17 : 2
+    site 0 "new(Request)"
+    site 1 "req := new(Request)"
+    site 2 "req.kind"
+    site 3 "Put"
+    site 4 "req.key"
+    site 5 "7"
+    site 6 "req.value"
+    site 7 "42"
+    site 8 "req.back"
+    site 9 "replyTo(queue)"
+    site 10 "send(server, req)"
+    site 11 "await(queue, rep)"
+    site 12 "Get"
+    site 13 "send(parent, rep)"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s5 10 @0
+      chargedyn release s3
+      release s3 @0
+      move s3 s5
+      chargedyn release s5
+      release s5 @1
+      charge 1 stmt
+      p0 = field s3 0 ref @2
+      load s6 k1
+      copy p0 s6
+      charge 1 stmt
+      p1 = field s3 1 ref @4
+      load s7 k9
+      copy p1 s7
+      charge 1 stmt
+      p2 = field s3 2 ref @6
+      load s8 k10
+      copy p2 s8
+      charge 1 stmt
+      p3 = field s3 3 ref @8
+      load s9 k1
+      charge 1 task
+      s10 = call std::replyTo(s0, s9) @9
+      copy p3 s10
+      charge 1 stmt
+      send s1, s3 : t14 @10
+      charge 1 stmt
+      s11 = await s0, s4 : t15 @11
+      charge 1 stmt
+      charge 2 copy
+      new s12 10 @0
+      chargedyn release s3
+      release s3 @0
+      move s3 s12
+      chargedyn release s12
+      release s12 @1
+      charge 1 stmt
+      p4 = field s3 0 ref @2
+      load s13 k0
+      copy p4 s13
+      charge 1 stmt
+      p5 = field s3 1 ref @4
+      load s14 k9
+      copy p5 s14
+      charge 1 stmt
+      p6 = field s3 3 ref @8
+      load s15 k1
+      charge 1 task
+      s16 = call std::replyTo(s0, s15) @9
+      copy p6 s16
+      charge 1 stmt
+      send s1, s3 : t14 @10
+      charge 1 stmt
+      s17 = await s0, s4 : t15 @11
+      charge 1 stmt
+      send s2, s4 : t15 @13
+      ret
+  proc TasksAStoreAndAClient::start params=1 result=3 places=1 defers=0
+    slot 0 : 16 param
+    slot 1 : 19
+    slot 2 : 15 owns
+    slot 3 : 19
+    slot 4 : 17
+    slot 5 : 18
+    slot 6 : 19
+    slot 7 : 2
+    slot 8 : 20
+    slot 9 : 7 owns
+    slot 10 : 7 owns
+    slot 11 : 7 owns
+    slot 12 : 3
+    slot 13 : 3
+    slot 14 : 3
+    slot 15 : 2
+    slot 16 : 3
+    slot 17 : 2
+    site 0 "spawn(store)"
+    site 1 "spawn(client, link(s), self(queue))"
+    site 2 "link(s)"
+    site 3 "self(queue)"
+    site 4 "await(queue, rep)"
+    site 5 "writeLine(concat(\"value \", intStr(rep.value)))"
+    site 6 "\"value \""
+    site 7 "rep.value"
+    site 8 "intStr(rep.value)"
+    site 9 "concat(\"value \", intStr(rep.value))"
+    site 10 "0"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 spawn
+      s3 = spawn TasksAStoreAndAClient::store inbox () @0
+      copy s1 s3
+      charge 1 stmt
+      charge 1 task
+      s4 = call std::link(s1) @2
+      s5 = call std::self(s0) @3
+      charge 1 spawn
+      s6 = spawn TasksAStoreAndAClient::client inbox (s4 link, s5 link) @1
+      charge 1 stmt
+      s7 = await s0, s2 : t15 @4
+      charge 1 stmt
+      s8 = call std::stdout() @5
+      charge 2 copy
+      newtext s10 k11 @6
+      p0 = field s2 1 ref @7
+      s11 = call std::intStr(p0) @8
+      s9 = call std::concat(s10, s11) @9
+      call std::writeLine(s8, s9) @5
+      chargedyn release s11
+      release s11 @5
+      chargedyn release s10
+      release s10 @5
+      chargedyn release s9
+      release s9 @5
+      charge 1 stmt
+      load s13 k0
+      copy s12 s13
+      load s14 k0
+      le s15 s14 s12
+      brif s15 L1 L2
+    L1:
+      load s16 k12
+      le s17 s12 s16
+      brif s17 L3 L2
+    L2:
+      raise ::Overflow @10
+    L3:
+      ret s12
+    L4:
+      ret

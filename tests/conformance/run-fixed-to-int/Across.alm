@@ -1,0 +1,55 @@
+# [7.4]: "There are no conversion procedures. An `int` mixes with `fixed` values as a
+# scale-0 `fixed`, and a `fixed` is assigned to an `int` under the assignment rule above."
+# The assignment rule is "Too many integer digits raises `Overflow`. If non-zero fractional
+# digits would be lost, `LostPrecision` is raised, unless the statement says `rounded`".
+
+proc takesInt(n: int)
+begin
+  writeLine(concat("int ", intStr(n)));
+end;
+
+proc takesFixed(x: fixed(10, 2))
+begin
+  writeLine(concat("fixed ", fixedStr(x)));
+end;
+
+proc start()
+var a: fixed(10, 2);
+var wide: fixed(30, 0);
+var n: int;
+begin
+  # A whole number loses nothing, so the assignment needs no `rounded`.
+  a := 7;
+  n := a;
+  writeLine(concat("whole ", intStr(n)));
+
+  # "If non-zero fractional digits would be lost, `LostPrecision` is raised, unless the
+  # statement says `rounded`, which rounds half away from zero."
+  a := 2v50;
+  try
+    n := a;
+    writeLine("a lost digit was not reported");
+  catch LostPrecision do
+    writeLine("digits refused");
+  end;
+  n := rounded a;
+  writeLine(concat("rounded ", intStr(n)));
+
+  # "Too many integer digits raises `Overflow`": an `int` is a checked 64-bit integer
+  # [7.3], so a `fixed(30, 0)` can hold what no `int` can.
+  wide := 1;
+  wide := wide * 100000000000;
+  wide := wide * 1000000000;
+  try
+    n := wide;
+    writeLine("an oversized value was not reported");
+  catch Overflow do
+    writeLine("too many digits refused");
+  end;
+
+  # "An argument that is a variable must have exactly the type of its parameter (7.2). Any
+  # other argument follows the assignment rule" -- so both directions convert at a call too,
+  # and the temporary the callee aliases has the parameter's own type and scale.
+  takesInt(a + 0v50);
+  takesFixed(n + 1);
+end;
