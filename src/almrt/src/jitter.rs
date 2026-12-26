@@ -56,32 +56,42 @@ fn on() -> bool {
     SEED.load(Ordering::Relaxed) != 0
 }
 
-/// Advance this thread's stream, SplitMix64 as ADR-012 writes it.
+/// Advance one stream, SplitMix64 as ADR-012 writes it.
 ///
 /// The same generator as `random`, because there is no reason for a second one; a stream of
 /// its own, because this one must not be observable.
+///
+/// The state and the seed are arguments rather than the thread-local and the static, so that
+/// a test can drive the generator without writing `SEED` -- a test that wrote it would be
+/// turning jitter on for every other test in the process, which run on threads beside it.
+fn advance(state: &mut u64, seed: u64) -> u64 {
+    if *state == 0 {
+        // Seeded from the jitter seed and this thread, so that two threads perturb
+        // differently and one seed reproduces a whole run's pattern as far as the
+        // operating system lets it.
+        let thread = format!("{:?}", std::thread::current().id());
+        let mut mixed = seed;
+        for b in thread.bytes() {
+            mixed = mixed
+                .wrapping_add(u64::from(b))
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        }
+        *state = mixed | 1;
+    }
+    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut z = *state;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    z ^ (z >> 31)
+}
+
+/// Advance this thread's stream.
 fn draw() -> u64 {
     STREAM.with(|s| {
         let mut state = s.get();
-        if state == 0 {
-            // Seeded from the jitter seed and this thread, so that two threads perturb
-            // differently and one seed reproduces a whole run's pattern as far as the
-            // operating system lets it.
-            let thread = format!("{:?}", std::thread::current().id());
-            let mut mixed = SEED.load(Ordering::Relaxed);
-            for b in thread.bytes() {
-                mixed = mixed
-                    .wrapping_add(u64::from(b))
-                    .wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            }
-            state = mixed | 1;
-        }
-        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = state;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        let drawn = advance(&mut state, SEED.load(Ordering::Relaxed));
         s.set(state);
-        z ^ (z >> 31)
+        drawn
     })
 }
 
@@ -118,13 +128,17 @@ mod tests {
 
     /// The stream is this module's, and drawing from it moves nothing a program can see.
     /// Checked the only way a unit test can: two draws differ, and the seed is what starts
-    /// them.
+    /// them. Driven through `advance` with a state of its own, because `SEED` is shared with
+    /// every other test in the process and `on()` reads it.
     #[test]
     fn the_stream_is_its_own() {
-        SEED.store(7, Ordering::Relaxed);
-        let first = draw();
-        let second = draw();
+        let mut state = 0;
+        let first = advance(&mut state, 7);
+        let second = advance(&mut state, 7);
         assert_ne!(first, second);
-        SEED.store(0, Ordering::Relaxed);
+
+        // A different seed starts a different stream.
+        let mut other = 0;
+        assert_ne!(first, advance(&mut other, 11));
     }
 }
