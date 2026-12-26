@@ -295,6 +295,7 @@ pub unsafe extern "C" fn publish_entry(
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    crate::jitter::perturb();
     if crate::in_share_initializer() {
         crate::raise(alm_core::Predefined::BadContext);
         return abi::status::RAISED;

@@ -440,8 +440,19 @@ is what makes "alongside" checkable.
       them possible, but nothing records them: the log is Phase 7's. `round()` is explicitly
       *not* recorded -- "It is derived from the run" -- and neither is the expiry of a grace
       budget [8.7], which is the same gap from the backstop slice.
-- [ ] Property test: same program, many runs, randomized thread scheduling, identical output
-- [ ] Property test: `--strict-steps` with a sweep of `--steps` values gives identical results (D14)
+- [x] Property test: same program, many runs, randomized thread scheduling, identical output.
+      Many runs alone do not test it: with step 1's sort dropped, ten plain runs of
+      `run-output-order` all gave the same wrong answer and three jitter seeds in ten gave a
+      different one. So the runtime has an `ALM_JITTER=<seed>` hook -- a yield or a short
+      sleep at the six points where two tasks can race for an ordering the boundary fixes
+      elsewhere: the gate, `send`, `answer`, `publish`, `spawn`, and a task body's first
+      instruction. An environment variable and not an option, because [8.4] makes the options
+      part of the program's identity and this must not be part of anything's.
+- [x] Property test: `--strict-steps` with a sweep of `--steps` values gives identical results
+      (D14). 98 programs at three budgets, 194 comparisons. The option is the whole
+      precondition and it is load-bearing: dropping it from the sweep fails, because
+      `run-grace-counter` needs the budget *stop* to advance [8.11]'s counter and at a
+      hundred-million-step budget the task never yields.
 - [ ] **M3: all task, view, store/client, shared-data and echo-server examples pass**
 
 ## Phase 7 — `Net` and replay (`almrt`) → **M4**

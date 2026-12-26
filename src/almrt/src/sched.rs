@@ -229,6 +229,10 @@ pub(crate) fn set_expected(live: usize) {
 /// that is depends on timing and nothing may observe it, which is why the steps touch only
 /// state the boundary owns.
 pub(crate) fn park(why: Parked) -> i64 {
+    // Before the lock: which thread arrives last is what decides which runs the ten steps,
+    // and [8.3] lets that be any of them. Perturbed here so the property test sees a
+    // different one each run.
+    crate::jitter::perturb();
     let mut gate = BOUNDARY.gate.lock().unwrap_or_else(|e| e.into_inner());
     // Under the lock, so that the thread running the steps reads it in order: step 2 asks
     // every closing task whether it ran in the round that is ending [8.11].
@@ -1002,6 +1006,9 @@ fn start_threads(starting: Vec<Starting>) {
 /// to bind this thread to it, and then the body is an ordinary call.
 fn run_task(slot: usize, body: Body, words: Vec<i64>) {
     crate::bind_thread_to(slot);
+    // Before the body's first instruction: the order in which a round's new tasks get going
+    // is the operating system's, and a program may not see it.
+    crate::jitter::perturb();
     // Sound: `body` is the code address of a procedure of exactly this shape, taken by
     // `ProcOf` from a name the checker resolved [8.1], and the shape was chosen at the
     // `spawn` from that same signature.
@@ -1336,6 +1343,7 @@ pub unsafe extern "C" fn send(
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    crate::jitter::perturb();
     if crate::share::refused() {
         return abi::status::RAISED;
     }
@@ -2039,6 +2047,7 @@ pub unsafe extern "C" fn answer(
     root: *const *mut u8,
     ty: *const crate::TypeDesc,
 ) -> i32 {
+    crate::jitter::perturb();
     if crate::share::refused() {
         return abi::status::RAISED;
     }
@@ -2182,6 +2191,7 @@ pub unsafe extern "C" fn spawn(
     argc: i64,
     args: *const SpawnArg,
 ) -> i32 {
+    crate::jitter::perturb();
     if crate::share::refused() {
         return abi::status::RAISED;
     }

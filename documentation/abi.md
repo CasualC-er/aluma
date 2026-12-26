@@ -950,6 +950,32 @@ outside event to take effect at a boundary, and the reads that complete there ar
 Until then, a second signal is the way out of a program waiting on input, which is the
 behaviour a shell user expects anyway.
 
+### 12.8 `ALM_JITTER`, and why it is not an option
+
+Not part of the ABI a program sees: an environment variable the runtime reads in `main`,
+whose only effect is to yield or sleep briefly at six points. It exists for the determinism
+property test, `almbe::run::every_program_gives_the_same_answer_under_a_perturbed_
+interleaving`.
+
+[8.3] runs a round's tasks on real threads in an unspecified order and fixes every ordering
+a program can see at the boundary instead. That is a property, and running a program twice
+does not test one: a machine takes the same path through a race nearly every time. With
+step 1's sort dropped -- so output order follows the `spawn` race rather than the task
+numbers -- ten plain runs of `run-output-order` all gave the same wrong answer, and three
+jitter seeds in ten gave a different one.
+
+The six points are the ones where two tasks can race for an ordering something else fixes:
+arriving at the gate (which thread runs the ten steps), `send` (step 5 sorts by sender
+number then send order), `answer` (the first answer in a round wins), `publish` (step 6),
+`spawn` (step 4 numbers by creator number then call order), and a task body's first
+instruction. Each draws from a stream of its own, seeded from the variable and the thread --
+never from the task's `random` stream [9.6], which it must not move.
+
+**An environment variable and not a compiler option.** [8.4] makes the options "part of the
+program's identity, so a replay must use the same ones". A knob that changed a program's
+identity could not be used to show that one binary answers the same whatever the schedule,
+which is the claim. One binary, several schedules, one answer.
+
 ## 13. Type descriptors
 
 `almrt` allocates and releases objects it did not compile, so `almbe` emits a **type

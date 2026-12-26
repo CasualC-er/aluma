@@ -602,6 +602,9 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | a corpus case whose manifest will not load is reported, not dropped from the gate | `almbe run` (mutation-tested) | tested |
 | `--depth` is enforced at `alm_enter`, raising `StackOverflow` [8.9] | `tests/conformance/run-stack-overflow` | tested |
 | `--strict-steps` raises `OutOfSteps` at the next charge once the balance is spent [8.4] | `tests/conformance/run-strict-steps` | tested |
+| "a run that raises no `OutOfSteps` gives the same results for every value of `--steps`" under `--strict-steps` [8.4] (D14) | `almbe::run::strict_steps_gives_the_same_answer_for_every_budget` (98 programs at 3 budgets, 194 comparisons) | tested |
+| the tasks of a round run in an unspecified order and every ordering a program can see is fixed at the boundary, so the answer does not depend on the interleaving [8.3] | `almbe::run::every_program_gives_the_same_answer_under_a_perturbed_interleaving` (106 programs, 424 comparisons, under `ALM_JITTER`) | tested |
+| step 1 writes buffered output "in task-number order", which is not the order the `spawn` calls reached the runtime in [8.3], [8.1] | `tests/conformance/run-output-order` (two creators spawning in one round), under the interleaving test | tested |
 | the balance is set to `N` at the raise, so handlers and deferred calls can run [8.4] | `tests/conformance/run-out-of-steps-caught` (mutation-tested: the program never terminates) | tested |
 | a refresh **adds** `N` and caps at `N`, so an overspent task idles for as many rounds as it owes [8.4] | `tests/conformance/run-strict-steps` | partial (the strict path; the parking path needs a second task) |
 | a corpus program that does not terminate is a failure of the gate, named, not a hang | `almbe run::wait_or_kill` (mutation-tested) | tested |

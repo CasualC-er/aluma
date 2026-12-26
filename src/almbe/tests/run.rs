@@ -116,6 +116,7 @@ enum Trouble {
     Failed(String),
 }
 
+#[derive(PartialEq, Eq)]
 struct Outcome {
     status: i32,
     stdout: String,
@@ -133,9 +134,26 @@ fn build_and_run(m: &almtest::Manifest, work: &Path) -> Result<Outcome, Trouble>
 /// two pipelines to agree on every corpus program, so the harness that checks it builds
 /// each one twice through exactly this function.
 fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<Outcome, Trouble> {
+    let binary = build_at(m, work, level, &[])?;
+    run_binary(m, &binary, work, &[])
+}
+
+/// Compile and link one case, and answer the binary. `Err` is "not buildable yet".
+///
+/// `extra` goes to the compiler after the manifest's own options, for the property test that
+/// sweeps `--steps`. Last, so that it wins where the two name the same option -- and a case
+/// that names one the sweep also names is excluded from the sweep rather than overridden,
+/// because its answer is *about* the option (8.4 makes them part of the program's identity).
+fn build_at(
+    m: &almtest::Manifest,
+    work: &Path,
+    level: &str,
+    extra: &[String],
+) -> Result<PathBuf, Trouble> {
     let artifact = work.join("program.almir");
     let out = Command::new(compiler())
         .args(&m.options)
+        .args(extra)
         .arg("--std")
         .arg(std_dir())
         .arg("-o")
@@ -166,8 +184,22 @@ fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<O
             String::from_utf8_lossy(&out.stderr).trim().to_owned(),
         ));
     }
+    Ok(binary)
+}
 
-    let mut child = Command::new(&binary)
+/// Run a built binary and collect its answer.
+///
+/// `env` is set in the program's environment. Only `ALM_JITTER` uses it: the runtime reads
+/// that to perturb the thread interleaving, which changes no semantics -- a compiler option
+/// would be part of the program's identity [8.4], and this must not be.
+fn run_binary(
+    m: &almtest::Manifest,
+    binary: &Path,
+    work: &Path,
+    env: &[(&str, String)],
+) -> Result<Outcome, Trouble> {
+    let mut child = Command::new(binary)
+        .envs(env.iter().map(|(k, v)| (*k, v.clone())))
         .args(&m.args)
         // In the case's own directory, not the suite's. [9.3]'s programs make files, and
         // a relative path in one would otherwise land in the repository -- and two cases
@@ -504,6 +536,245 @@ fn the_two_optimisation_levels_give_the_same_answer() {
 /// a link error in whatever program first used that feature. `alm_yield` was such a name:
 /// declared in §7's table, never defined, left behind when the budget park moved into
 /// `alm_charge` (abi §7). The archive is the only honest witness, so the test reads it.
+/// Cases the two property tests below both skip, with the reason.
+///
+/// `None` means run it.
+fn why_not_a_property_case(m: &almtest::Manifest, shown: &str) -> Option<&'static str> {
+    if m.pending.is_some() {
+        // A case that does not give its answer yet has no answer to be stable.
+        return Some("pending");
+    }
+    if !m.signals.is_empty() {
+        // A signal arrives at a wall-clock time, so what it interrupts depends on how far
+        // the program got -- which is the one thing these tests deliberately move around.
+        // [8.11] does not promise the same answer for a signal that landed somewhere else.
+        return Some("signalled");
+    }
+    let _ = shown;
+    None
+}
+
+/// [8.3]: the tasks of a round run on real threads in an unspecified order, and every
+/// ordering a program can see is fixed at the boundary instead. So the same program must
+/// give the same answer however the threads interleaved.
+///
+/// **Many runs alone do not test this.** A machine takes the same path through a race
+/// nearly every time: with step 1's sort removed -- so that output order follows the
+/// `spawn` race rather than the task numbers -- ten plain runs of `run-output-order` all
+/// gave the same wrong answer, and three jitter seeds in ten gave a different one. That is
+/// the whole reason the runtime has an `ALM_JITTER` hook, and why this test sets it.
+///
+/// One build per case and several runs: the jitter is an environment variable, so nothing
+/// is recompiled and the cost is the runs.
+#[test]
+fn every_program_gives_the_same_answer_under_a_perturbed_interleaving() {
+    let root = repo_root();
+    let cases = running_cases(&root);
+    assert!(!cases.is_empty(), "no `mode = run` cases found");
+    let work = std::env::temp_dir().join(format!("almbe-jitter-{}", std::process::id()));
+    std::fs::create_dir_all(&work).expect("a scratch directory");
+
+    // Fixed seeds, so a failure is reproducible: the test names the seed that broke it and
+    // `ALM_JITTER=<seed>` on the same binary is the repro. Five, because the interleaving
+    // the operating system gives is itself different each run, so these are five *extra*
+    // perturbations rather than five samples of the whole space.
+    const SEEDS: [u64; 5] = [1, 2, 3, 5, 8];
+
+    let mut checked = 0;
+    let mut compared = 0;
+    let mut differ: Vec<String> = Vec::new();
+    for dir in &cases {
+        let shown = dir
+            .strip_prefix(root.join("tests"))
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .into_owned();
+        let Ok(m) = almtest::manifest::load(dir) else {
+            continue;
+        };
+        if why_not_a_property_case(&m, &shown).is_some() {
+            continue;
+        }
+        let case = work.join(shown.replace(['/', '\\'], "__"));
+        std::fs::create_dir_all(&case).expect("a case directory");
+        let binary = match build_at(&m, &case, "-O0", &[]) {
+            Ok(b) => b,
+            // Not buildable yet is the other gate's business.
+            Err(Trouble::Pending(_)) => continue,
+            Err(Trouble::Failed(why)) => {
+                differ.push(format!("{shown}: {why}"));
+                continue;
+            }
+        };
+        let mut first: Option<Outcome> = None;
+        for seed in SEEDS {
+            // Counted here rather than from the seed list, so the number printed is the
+            // comparisons actually made and not the ones the test intended.
+            if first.is_some() {
+                compared += 1;
+            }
+            let env = [("ALM_JITTER", seed.to_string())];
+            let got = match run_binary(&m, &binary, &case, &env) {
+                Ok(got) => got,
+                Err(Trouble::Pending(_)) => break,
+                Err(Trouble::Failed(why)) => {
+                    differ.push(format!("{shown}: at ALM_JITTER={seed}, {why}"));
+                    break;
+                }
+            };
+            match &first {
+                None => first = Some(got),
+                Some(want) if *want == got => {}
+                Some(want) => {
+                    differ.push(format!(
+                        "{shown}: ALM_JITTER={seed} gave exit {} {:?} {:?}, \
+                         the first seed gave exit {} {:?} {:?}",
+                        got.status, got.stdout, got.stderr, want.status, want.stdout, want.stderr
+                    ));
+                    break;
+                }
+            }
+        }
+        if first.is_some() {
+            checked += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    println!(
+        "interleaving: {checked} programs, {compared} schedule comparisons, {} differ",
+        differ.len()
+    );
+    assert!(
+        compared >= checked * (SEEDS.len() - 1),
+        "{compared} comparisons over {checked} programs is fewer than one per extra seed: \
+         some runs did not happen"
+    );
+    assert!(
+        differ.is_empty(),
+        "answers depend on the schedule:\n{}",
+        differ.join("\n")
+    );
+}
+
+/// D14, and [8.4]: "a run that raises no `OutOfSteps` gives the same results for every value
+/// of `--steps`" under `--strict-steps`.
+///
+/// The plan calls this "the cheapest real check on the determinism story", and it is: the
+/// budget is the one compiler option that changes *when* a task yields, so a program whose
+/// answer depends on the budget is a program whose answer depends on the schedule.
+///
+/// **`--strict-steps` is the whole precondition, and it is load-bearing.** Dropping it from
+/// the sweep makes this test fail: `run-grace-counter` depends on the budget *stop* to
+/// advance [8.11]'s counter, so at a hundred-million-step budget the task never yields and
+/// the program does not finish. Without strict steps a budget is a time slice, and which
+/// round a thing happens in is observable -- [8.4] promises invariance only under the
+/// option, and that is exactly why.
+///
+/// A case that raises `OutOfSteps` at some budget is excluded at that budget and not
+/// failed -- the claim is about runs that do not raise. A case whose own options name
+/// `--steps` or `--strict-steps` is excluded altogether: its answer is *about* the budget,
+/// which is what [8.4] makes part of the program's identity.
+#[test]
+fn strict_steps_gives_the_same_answer_for_every_budget() {
+    let root = repo_root();
+    let cases = running_cases(&root);
+    assert!(!cases.is_empty(), "no `mode = run` cases found");
+    let work = std::env::temp_dir().join(format!("almbe-steps-{}", std::process::id()));
+    std::fs::create_dir_all(&work).expect("a scratch directory");
+
+    // Three budgets spanning four orders of magnitude. A small one that most programs
+    // exceed, one that most fit in, and one nothing reaches.
+    const BUDGETS: [&str; 3] = ["10000", "1000000", "100000000"];
+
+    let mut checked = 0;
+    let mut compared = 0;
+    let mut raised = 0;
+    let mut differ: Vec<String> = Vec::new();
+    for dir in &cases {
+        let shown = dir
+            .strip_prefix(root.join("tests"))
+            .unwrap_or(dir)
+            .to_string_lossy()
+            .into_owned();
+        let Ok(m) = almtest::manifest::load(dir) else {
+            continue;
+        };
+        if why_not_a_property_case(&m, &shown).is_some() {
+            continue;
+        }
+        if m.options
+            .iter()
+            .any(|o| o == "--steps" || o == "--strict-steps")
+        {
+            continue;
+        }
+        let mut first: Option<(Outcome, &str)> = None;
+        for budget in BUDGETS {
+            let case = work.join(format!("{}__{budget}", shown.replace(['/', '\\'], "__")));
+            std::fs::create_dir_all(&case).expect("a case directory");
+            let extra = vec![
+                "--strict-steps".to_owned(),
+                "--steps".to_owned(),
+                budget.to_owned(),
+            ];
+            let got = match build_at(&m, &case, "-O0", &extra)
+                .and_then(|b| run_binary(&m, &b, &case, &[]))
+            {
+                Ok(got) => got,
+                Err(Trouble::Pending(_)) => break,
+                Err(Trouble::Failed(why)) => {
+                    differ.push(format!("{shown}: at --steps {budget}, {why}"));
+                    break;
+                }
+            };
+            // "a run that raises no `OutOfSteps`" -- so a run that did is not a run this
+            // claim is about, at that budget.
+            if got.stderr.contains("OutOfSteps") {
+                raised += 1;
+                continue;
+            }
+            if first.is_some() {
+                compared += 1;
+            }
+            match &first {
+                None => first = Some((got, budget)),
+                Some((want, _)) if *want == got => {}
+                Some((want, at)) => {
+                    differ.push(format!(
+                        "{shown}: --steps {budget} gave exit {} {:?} {:?}, \
+                         --steps {at} gave exit {} {:?} {:?}",
+                        got.status, got.stdout, got.stderr, want.status, want.stdout, want.stderr
+                    ));
+                    break;
+                }
+            }
+        }
+        if first.is_some() {
+            checked += 1;
+        }
+    }
+    let _ = std::fs::remove_dir_all(&work);
+    // The counts are printed because the pass is only as strong as them: a sweep where
+    // every program raised `OutOfSteps` at every budget but one would compare nothing and
+    // still pass. `compared` is the number of answers actually held against another.
+    println!(
+        "strict steps: {checked} programs at {} budgets, {compared} comparisons, \
+         {raised} runs raised OutOfSteps, {} differ",
+        BUDGETS.len(),
+        differ.len()
+    );
+    assert!(
+        compared >= checked,
+        "{compared} comparisons over {checked} programs: most programs were compared at \
+         only one budget, so the sweep tested almost nothing"
+    );
+    assert!(
+        differ.is_empty(),
+        "answers depend on the step budget:\n{}",
+        differ.join("\n")
+    );
+}
+
 #[test]
 fn every_entry_point_the_abi_declares_is_defined_by_the_runtime() {
     let archive = runtime_archive();

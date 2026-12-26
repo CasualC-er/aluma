@@ -20,6 +20,7 @@ use alm_core::abi;
 
 mod dec;
 pub mod file;
+mod jitter;
 mod message;
 mod report;
 mod sched;
@@ -1956,6 +1957,9 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // signal during one of those is still a signal, and the handler's whole job is to store
     // two words, which is safe whatever is running.
     signal::install();
+    // Test-only, and it changes nothing a program can see: `ALM_JITTER` perturbs the thread
+    // interleaving so that the determinism property test has something to try to break.
+    jitter::install();
 
     // The limits are the task's own, set when the task was made: `state()` creates the
     // initial task's entry on first use and `TaskState::new` reads the options there, so
