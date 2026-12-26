@@ -1215,6 +1215,7 @@ fn site_of(i: &Instr) -> Option<super::Site> {
         | Instr::Dec { site, .. }
         | Instr::DecDiv { site, .. }
         | Instr::Rescale { site, .. }
+        | Instr::ToInt { site, .. }
         | Instr::ByteCheck { site, .. }
         | Instr::New { site, .. }
         | Instr::NewArray { site, .. }
@@ -1310,6 +1311,7 @@ fn charged_event(i: &Instr) -> Option<steps::Event> {
         | Instr::Compare { .. }
         | Instr::Same { .. }
         | Instr::Not { .. }
+        | Instr::ToInt { .. }
         | Instr::ByteCheck { .. } => None,
 
         // Charged elsewhere, not here. A `call` is charged *inside* the callee, by its
@@ -1433,6 +1435,7 @@ fn reads(i: &Instr) -> Vec<(Place, &'static str)> {
         Instr::IntNeg { src, .. }
         | Instr::DecNeg { src, .. }
         | Instr::Rescale { src, .. }
+        | Instr::ToInt { src, .. }
         | Instr::Not { src, .. } => vec![(*src, "the operand")],
         Instr::ByteCheck { place, .. } => vec![(*place, "the place checked")],
         Instr::New { .. } => Vec::new(),
@@ -1471,6 +1474,7 @@ fn writes(i: &Instr) -> Vec<(Place, &'static str)> {
         | Instr::DecDiv { dst, .. }
         | Instr::DecNeg { dst, .. }
         | Instr::Rescale { dst, .. }
+        | Instr::ToInt { dst, .. }
         | Instr::Compare { dst, .. }
         | Instr::Same { dst, .. }
         | Instr::Not { dst, .. }

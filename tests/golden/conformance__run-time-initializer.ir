@@ -1,0 +1,314 @@
+program main=Init
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 record Init::Reading { at:1@1, slept:2@2, ticked:2@3 }
+  1 int
+  2 bool
+  3 char
+  4 refarray 3
+  5 refarray 4
+  6 taparray 3
+  7 named Init::Reading 0
+  8 ref 7
+  9 fixed(36,0)
+  10 File
+  11 fixed(1,0)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 int -2
+  10 text "round "
+  11 text "sleep ran in an initializer"
+  12 text "sleep refused"
+  13 text "sleepRounds ran in an initializer"
+  14 text "sleepRounds refused"
+  15 text "round now "
+module std (elided: see conformance__std.ir)
+module Init
+  share Before : 8
+    proc Init::(initialization of Init::Before) params=0 result=8 places=0 defers=0
+      slot 0 : 8 owns
+      slot 1 : 8 owns
+      site 0 "sample()"
+      L0:
+        charge 1 entry
+        charge 1 stmt
+        s1 = call Init::sample() @0
+        chargedyn release s0
+        release s0 @0
+        move s0 s1
+        chargedyn release s1
+        release s1 @0
+        ret s0
+      L1:
+        ret
+  proc Init::sample params=0 result=8 places=7 defers=0
+    slot 0 : 8 owns
+    slot 1 : 1
+    slot 2 : 8 owns
+    slot 3 : 9 owns
+    slot 4 : 2
+    slot 5 : 2
+    slot 6 : 1
+    slot 7 : 2
+    slot 8 : 1
+    slot 9 : 2
+    slot 10 : 1
+    slot 11 : 1
+    slot 12 : 1
+    slot 13 : 2
+    slot 14 : 1
+    slot 15 : 1
+    slot 16 : 1
+    slot 17 : 2
+    slot 18 : 1
+    slot 19 : 8 owns
+    region 0
+      catch ::BadContext -> L2
+    region 1
+      catch ::BadContext -> L4
+    site 0 "new(Reading)"
+    site 1 "r := new(Reading)"
+    site 2 "r.at"
+    site 3 "round()"
+    site 4 "r.at := round()"
+    site 5 "r.slept"
+    site 6 "false"
+    site 7 "r.ticked"
+    site 8 "sleep(1)"
+    site 9 "true"
+    site 10 "sleepRounds(1)"
+    site 11 "random(10)"
+    site 12 "_1"
+    site 13 "now()"
+    site 14 "_2"
+    site 15 "r"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 2 copy
+      new s2 7 @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s2
+      chargedyn release s2
+      release s2 @1
+      charge 1 stmt
+      p0 = field s0 0 ref @2
+      charge 1 task
+      s3 = call std::round() @3
+      toint p0 s3 @3
+      chargedyn release s3
+      release s3 @4
+      charge 1 stmt
+      p1 = field s0 1 ref @5
+      load s4 k3
+      copy p1 s4
+      charge 1 stmt
+      p2 = field s0 2 ref @7
+      load s5 k3
+      copy p2 s5
+      tryenter 0
+      charge 1 stmt
+      load s6 k1
+      call std::sleep(s6) @8
+      charge 1 stmt
+      p3 = field s0 1 ref @5
+      load s7 k4
+      copy p3 s7
+      tryleave 0
+      br L1
+    L2:
+      br L1
+    L1:
+      tryenter 1
+      charge 1 stmt
+      load s8 k1
+      call std::sleepRounds(s8) @10
+      charge 1 stmt
+      p4 = field s0 2 ref @7
+      load s9 k4
+      copy p4 s9
+      tryleave 1
+      br L3
+    L4:
+      br L3
+    L3:
+      charge 1 stmt
+      load s11 k7
+      s10 = call std::random(s11) @11
+      copy s1 s10
+      charge 1 cond
+      load s12 k0
+      lt s13 s1 s12
+      brif s13 L6 L7
+    L6:
+      charge 1 stmt
+      p5 = field s0 0 ref @2
+      load s14 k2
+      copy p5 s14
+      br L5
+    L7:
+      br L5
+    L5:
+      charge 1 cond
+      s15 = call std::now() @13
+      load s16 k0
+      le s17 s15 s16
+      brif s17 L9 L10
+    L9:
+      charge 1 stmt
+      p6 = field s0 0 ref @2
+      load s18 k9
+      copy p6 s18
+      br L8
+    L10:
+      br L8
+    L8:
+      charge 1 stmt
+      chargedyn release s19
+      release s19 @15
+      move s19 s0
+      ret s19
+    L11:
+      ret
+  proc Init::start params=0 result=- places=6 defers=0
+    slot 0 : 10
+    slot 1 : 4 owns
+    slot 2 : 4 owns
+    slot 3 : 4 owns
+    slot 4 : 10
+    slot 5 : 4 owns
+    slot 6 : 10
+    slot 7 : 4 owns
+    slot 8 : 10
+    slot 9 : 4 owns
+    slot 10 : 10
+    slot 11 : 4 owns
+    slot 12 : 10
+    slot 13 : 4 owns
+    slot 14 : 4 owns
+    slot 15 : 9 owns
+    slot 16 : 4 owns
+    site 0 "writeLine(concat(\"round \", intStr(Before.at)))"
+    site 1 "\"round \""
+    site 2 "Before.at"
+    site 3 "intStr(Before.at)"
+    site 4 "concat(\"round \", intStr(Before.at))"
+    site 5 "Before.slept"
+    site 6 "writeLine(\"sleep ran in an initializer\")"
+    site 7 "\"sleep ran in an initializer\""
+    site 8 "writeLine(\"sleep refused\")"
+    site 9 "\"sleep refused\""
+    site 10 "Before.ticked"
+    site 11 "writeLine(\"sleepRounds ran in an initializer\")"
+    site 12 "\"sleepRounds ran in an initializer\""
+    site 13 "writeLine(\"sleepRounds refused\")"
+    site 14 "\"sleepRounds refused\""
+    site 15 "writeLine(concat(\"round now \", fixedStr(round())))"
+    site 16 "\"round now \""
+    site 17 "fixedStr(round())"
+    site 18 "round()"
+    site 19 "concat(\"round now \", fixedStr(round()))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s0 = call std::stdout() @0
+      charge 2 copy
+      newtext s2 k10 @1
+      p0 = shared Init 0
+      p1 = field p0 0 ref @2
+      s3 = call std::intStr(p1) @3
+      s1 = call std::concat(s2, s3) @4
+      call std::writeLine(s0, s1) @0
+      chargedyn release s3
+      release s3 @0
+      chargedyn release s2
+      release s2 @0
+      chargedyn release s1
+      release s1 @0
+      charge 1 cond
+      p2 = shared Init 0
+      p3 = field p2 1 ref @5
+      brif p3 L2 L3
+    L2:
+      charge 1 stmt
+      s4 = call std::stdout() @6
+      charge 3 copy
+      newtext s5 k11 @7
+      call std::writeLine(s4, s5) @6
+      chargedyn release s5
+      release s5 @6
+      br L1
+    L3:
+      charge 1 stmt
+      s6 = call std::stdout() @8
+      charge 2 copy
+      newtext s7 k12 @9
+      call std::writeLine(s6, s7) @8
+      chargedyn release s7
+      release s7 @8
+      br L1
+    L1:
+      charge 1 cond
+      p4 = shared Init 0
+      p5 = field p4 2 ref @10
+      brif p5 L5 L6
+    L5:
+      charge 1 stmt
+      s8 = call std::stdout() @11
+      charge 4 copy
+      newtext s9 k13 @12
+      call std::writeLine(s8, s9) @11
+      chargedyn release s9
+      release s9 @11
+      br L4
+    L6:
+      charge 1 stmt
+      s10 = call std::stdout() @13
+      charge 3 copy
+      newtext s11 k14 @14
+      call std::writeLine(s10, s11) @13
+      chargedyn release s11
+      release s11 @13
+      br L4
+    L4:
+      charge 1 stmt
+      s12 = call std::stdout() @15
+      charge 2 copy
+      newtext s14 k15 @16
+      charge 1 task
+      s15 = call std::round() @18
+      s16 = call std::fixed$str(s15) @17
+      s13 = call std::concat(s14, s16) @19
+      call std::writeLine(s12, s13) @15
+      chargedyn release s16
+      release s16 @15
+      chargedyn release s15
+      release s15 @15
+      chargedyn release s14
+      release s14 @15
+      chargedyn release s13
+      release s13 @15
+      ret

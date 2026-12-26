@@ -26,6 +26,7 @@ mod sched;
 mod share;
 mod stdlib;
 mod text;
+mod time;
 mod view;
 
 /// The task block of `abi.md` §2.
@@ -245,6 +246,14 @@ pub struct TaskState {
     /// Has the grace budget been used up? Sticky [8.11]: once it has, "the blocking call
     /// the task is in raises `Timeout`, and so does every later blocking call it makes".
     grace_timed_out: bool,
+    /// This task's random stream [9.6], seeded from the run's seed and the task number on
+    /// the first draw (ADR-012).
+    ///
+    /// Lazy because the number is not known when the state is made: [8.1] assigns numbers
+    /// "at the boundary at the end of the round in which tasks are created", and the state
+    /// exists from the `spawn` that asked for the task. A task that never draws never
+    /// seeds, which costs nothing and keeps the stream a function of the number alone.
+    pub(crate) rng: Option<u64>,
     /// Which thread may touch this between boundaries (ADR-017, rule 1), checked in debug
     /// builds. `None` before the task's thread starts and after it ends, when only the
     /// boundary phase reaches it.
@@ -264,6 +273,15 @@ pub(crate) struct Failure {
 }
 
 impl TaskState {
+    /// This task's number [8.1], as its own thread reads it.
+    ///
+    /// `number_at_boundary` is the same field read by the thread crossing the boundary;
+    /// two names because ADR-017's two rules are about who may read it when, and a name
+    /// that said neither would make every call site a judgement.
+    pub(crate) fn own_number(&self) -> i64 {
+        self.block.number
+    }
+
     /// Record a child's failure, keeping the lowest-numbered one [8.6].
     pub(crate) fn fail_child(&mut self, slot: usize, number: i64, exception: i64) -> bool {
         // "If the parent ... has no pending failure, the failure becomes the parent's
@@ -352,6 +370,7 @@ impl TaskState {
             grace: 0,
             grace_blocked: 0,
             grace_timed_out: false,
+            rng: None,
             #[cfg(debug_assertions)]
             owner: None,
         })
@@ -1922,6 +1941,11 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // The limits are the task's own, set when the task was made: `state()` creates the
     // initial task's entry on first use and `TaskState::new` reads the options there, so
     // every task gets them the same way and there is one copy of that rule.
+    // [9.6] samples the clock "at the start of each round", and round 1 has no boundary in
+    // front of it -- step 10 is what samples every later round. Sampled before the
+    // initializers rather than after, because an initializer may call `now()`: [4.2] refuses
+    // `sleep` there but not a reading, and a reading of zero would be a wrong answer.
+    time::sample();
     // "Before round 1, the shared values are built" [4.2], [9.1]: before `start` runs, and
     // before the boundary has a round to be in. "If an exception leaves an initializer, or
     // a limit is exceeded, the program ends with status 1 before round 1, and the report

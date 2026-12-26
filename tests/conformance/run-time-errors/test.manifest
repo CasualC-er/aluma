@@ -1,0 +1,13 @@
+# name: a negative sleep is refused before it parks
+# source: documentation/language_reference.md:9.6
+mode = run
+main = Bad.alm
+# The two refusals [9.6] names, and the thing neither of them may do. A `sleep` parks, so
+# the order of the sign check against the park is observable: the round counter is the same
+# before and after a refused call, and a runtime that parked first would have advanced it.
+exit = 0
+
+[stdout]
+sleep refused
+sleepRounds refused
+still the same round

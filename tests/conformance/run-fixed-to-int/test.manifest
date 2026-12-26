@@ -1,0 +1,32 @@
+# name: a fixed assigned and passed to an int, and back
+# source: documentation/language_reference.md:7.4
+mode = run
+main = Across.alm
+# A `fixed` is a decimal object in the heap and an `int` is a word (abi §11.1), so every
+# crossing between the two is a conversion -- and [7.4] puts the conversion in the
+# assignment rather than in a procedure, which is what "There are no conversion procedures"
+# means.
+#
+# Each line is one clause of the rule: a whole number crosses, a fractional digit raises
+# `LostPrecision` and `rounded` rounds it away, and a value too large for a 64-bit `int`
+# raises `Overflow` whatever the `fixed` type's own precision allowed.
+#
+# The last two lines are the argument form, which is a separate path: a `fixed` expression
+# given to an `int` parameter and an `int` expression given to a `fixed` one. `takesFixed`
+# prints two decimal places, which is the parameter's scale and not the argument's -- the
+# temporary [7.2] aliases has the parameter's type, so `scaleOf` inside the callee has to
+# answer 2.
+#
+# This case is here because all of it was silently wrong: the assignment stored the decimal
+# object's *address* into the `int`, which is one word and so assembled and ran, and the
+# argument forms emitted integer arithmetic over two pointers. `round()` [9.6] is what made
+# it reachable in ordinary code.
+exit = 0
+
+[stdout]
+whole 7
+digits refused
+rounded 3
+too many digits refused
+int 3
+fixed 4.00

@@ -69,6 +69,19 @@ pub(crate) enum Parked {
     /// that is ending becomes visible at step 6 of this very boundary, so a reader parked
     /// here is about to wake and `Deadlock` must not count it as blocked for good.
     AwaitingChange(i64, i64),
+    /// Blocked in `sleep(ms)` [9.6]: waiting for the clock to reach this reading.
+    ///
+    /// The deadline and not the remaining time, because `now()` is sampled once a round:
+    /// a task that asked to wake at a time wakes at the first round whose sample is at or
+    /// past it, however many rounds that takes.
+    Sleeping(i64),
+    /// Blocked in `sleepRounds(n)` [9.6]: waiting for this round to begin.
+    ///
+    /// Told apart from `Sleeping` because "A task in `sleepRounds` does not wait for time:
+    /// when every task is blocked or sleeping by rounds, the rounds go on at once" -- so a
+    /// task parked here is a reason *not* to wait for the clock, and one parked in
+    /// `Sleeping` is the only reason to.
+    SleepingRounds(i64),
     // An `Ended` reason belongs here too, but the ending slice is what gives it a meaning:
     // a thread that leaves changes the party, and nothing yet changes the party. A variant
     // no code can construct is a promise, not a fact, so it is added with the step 3 that
@@ -331,10 +344,12 @@ fn cross(step: Step, gate: &mut Gate) {
         //    ran: the rest waits on the ending slice.
         Step::Failures => deliver_failures(),
         // 9. "Outside events take effect: input, accepts, connects, expiries of timers and
-        //    timeouts, and completions of writes." Reads block in place for now, which is
-        //    the same round they would complete in with one task; the replay log [8.7] is
-        //    Phase 7's and is what makes the distinction observable.
-        Step::Outside => {}
+        //    timeouts, and completions of writes." The expiry of a `sleep` is one of those
+        //    timers, and this is where [9.6] puts the one wait a round ever makes. Reads
+        //    block in place for now, which is the same round they would complete in with
+        //    one task; the replay log [8.7] is Phase 7's and is what makes the distinction
+        //    observable.
+        Step::Outside => wait_for_a_sleeper(),
         // 10. "The next round begins", which is where [8.4] refreshes every live task's
         //     budget: "At the start of every round each live task's budget is increased by
         //     `N`, capped at `N`".
@@ -344,6 +359,10 @@ fn cross(step: Step, gate: &mut Gate) {
             // events at 9 -- has already run, so what is still blocked is blocked for good.
             detect_deadlock(gate);
             gate.round += 1;
+            // "sampled once at the start of each round, so every task sees the same value
+            // in a round" [9.6]. Here and nowhere else: a second reading anywhere would be
+            // two tasks in one round disagreeing about `now()`.
+            crate::time::sample();
             refresh_budgets();
         }
     }
@@ -1065,6 +1084,169 @@ pub(crate) fn wait_until_no_tasks() {
             .wait(gate)
             .unwrap_or_else(|e| e.into_inner());
     }
+}
+
+/// Step 9's one wait on the clock [9.6].
+///
+/// "A round does not wait for time to pass unless every task is blocked and a sleeper is
+/// the next thing due; then the program waits until the earliest wake-up time."
+///
+/// Three conditions, and each of them is a sentence of [9.6] or [8.3]:
+///
+/// - *every task is blocked*: nothing parked as `Yielded` or `Repaying`, which [8.3] calls
+///   runnable, and nothing owed an exception, which is runnable for the same reason
+///   `detect_deadlock` treats it so -- it raises the moment the task wakes.
+/// - *a sleeper is the next thing due*: at least one task in `sleep`, with a deadline the
+///   round's clock has not reached.
+/// - and no task in `sleepRounds`, because "A task in `sleepRounds` does not wait for time:
+///   when every task is blocked or sleeping by rounds, the rounds go on at once".
+///
+/// A task created at step 4 is not consulted: it runs in the round about to begin, so the
+/// program has work to do and nothing waits.
+///
+/// The wait happens with the gate held, which is where [8.3] puts a step that blocks on the
+/// outside world: every task is parked, so nothing runs while the process sleeps.
+fn wait_for_a_sleeper() {
+    let mut earliest: Option<i64> = None;
+    for entry in crate::slots_at_boundary().iter_mut() {
+        if entry.has_ended() {
+            continue;
+        }
+        let Some(state) = entry.state_mut() else {
+            // A slot a `spawn` reserved: its task runs next round.
+            return;
+        };
+        if state.is_owed_something() {
+            return;
+        }
+        match state.parked {
+            Parked::Sleeping(deadline) => {
+                if earliest.is_none_or(|soonest| deadline < soonest) {
+                    earliest = Some(deadline);
+                }
+            }
+            // Blocked on something this boundary may already have settled, or on the
+            // outside world. Either way the clock is not what it is waiting for.
+            Parked::Blocked
+            | Parked::Outside
+            | Parked::AwaitingEnd(_)
+            | Parked::AwaitingChange(_, _) => {}
+            // Runnable, or sleeping by rounds: the next round starts at once.
+            Parked::Yielded | Parked::Repaying | Parked::SleepingRounds(_) => return,
+        }
+    }
+    let Some(deadline) = earliest else {
+        return;
+    };
+    let now = crate::time::clock();
+    if deadline <= now {
+        // The sleeper is already due; the round about to begin is the one it wakes in.
+        return;
+    }
+    #[allow(clippy::cast_sign_loss)]
+    let wait = (deadline - now) as u64;
+    std::thread::sleep(std::time::Duration::from_millis(wait));
+}
+
+/// `now()`, `round()`, `sleep(ms)` and `sleepRounds(n)` [9.6].
+///
+/// `now` and `random` are in `time.rs`, which answers without touching the scheduler.
+/// These two park, and parking is this module's.
+///
+/// `sleep(ms)` blocks "until the first round that starts at or after `now() + ms`". The
+/// deadline is worked out once, from the round's own clock reading, and then the task
+/// parks until a round's sample has reached it. Overflow saturates: a deadline past the
+/// end of the clock is one no round will reach, which is what a program asking to sleep
+/// for the age of the universe asked for.
+#[unsafe(export_name = "alm.std.sleep")]
+pub unsafe extern "C" fn sleep(_out: *mut u8, ms: *const i64) -> i32 {
+    // Sound: a place of the caller's.
+    let ms = unsafe { ms.read() };
+    if ms < 0 {
+        // "A negative `ms` raises `NegativeSize`" [9.6].
+        crate::raise(alm_core::Predefined::NegativeSize);
+        return abi::status::RAISED;
+    }
+    if crate::share::refused() {
+        // [4.2] refuses `sleep` in a `share` initializer: there is no round to wake in.
+        // After the sign check, so that the exception a program sees for `sleep(_1)` is
+        // the one the argument earns wherever it is written.
+        return abi::status::RAISED;
+    }
+    if ms == 0 {
+        // "`sleep(0)` is the same as `sync()`" [9.6] -- the same call, so that the
+        // interruption point and the delivery of a child's failure are not two behaviours.
+        return unsafe { sync() };
+    }
+    let deadline = crate::time::clock().saturating_add(ms);
+    loop {
+        if crate::time::clock() >= deadline {
+            return abi::status::OK;
+        }
+        crate::park_as(Parked::Sleeping(deadline));
+        let status = deliver_to_self();
+        if status != abi::status::OK {
+            return status;
+        }
+    }
+}
+
+/// `sleepRounds(n)` [9.6]: "blocks the task until the start of round `round() + n`".
+///
+/// "It is an interruption point and raises `BadContext` in an initializer." An interruption
+/// point is what `deliver_to_self` makes every park into: a closing task has `Closed` raised
+/// there, ahead of everything ready.
+#[unsafe(export_name = "alm.std.sleepRounds")]
+pub unsafe extern "C" fn sleep_rounds(_out: *mut u8, n: *const i64) -> i32 {
+    // Sound: a place of the caller's.
+    let n = unsafe { n.read() };
+    if n < 0 {
+        // "A negative `n` raises `NegativeSize`" [9.6].
+        crate::raise(alm_core::Predefined::NegativeSize);
+        return abi::status::RAISED;
+    }
+    if crate::in_share_initializer() {
+        // "raises `BadContext` in an initializer" [9.6], said there in so many words --
+        // which is why this one does not go through `share::refused`.
+        crate::raise(alm_core::Predefined::BadContext);
+        return abi::status::RAISED;
+    }
+    if n == 0 {
+        // "`sleepRounds(0)` is the same as `sync()`" [9.6].
+        return unsafe { sync() };
+    }
+    let target = round().saturating_add(n);
+    loop {
+        if round() >= target {
+            return abi::status::OK;
+        }
+        crate::park_as(Parked::SleepingRounds(target));
+        let status = deliver_to_self();
+        if status != abi::status::OK {
+            return status;
+        }
+    }
+}
+
+/// `round()` [9.6]: "the number of the current round as a `Round`".
+///
+/// 0 in a `share` initializer, which [9.6] states and [4.2] agrees with: an initializer
+/// runs before round 1, so there is no round it is in. Not refused there -- reading is
+/// allowed in an initializer, and this is a reading.
+#[unsafe(export_name = "alm.std.round")]
+pub unsafe extern "C" fn round_entry(out: *mut *mut u8) -> i32 {
+    let n = if crate::in_share_initializer() {
+        0
+    } else {
+        round()
+    };
+    let object = crate::dec::write(&alm_core::decimal::Decimal::from_i64(n));
+    if object.is_null() {
+        return abi::status::RAISED;
+    }
+    // Sound: the caller's place for a reference.
+    unsafe { out.write(object) };
+    abi::status::OK
 }
 
 /// `sync()` -- [8.3]: "stops the caller for the rest of the round. It stays runnable and

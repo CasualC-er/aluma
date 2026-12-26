@@ -1,0 +1,32 @@
+# [9.6]: `round()` is "the number of the current round as a `Round`, the same for every task
+# in a round. The first round is 1", and `sleepRounds(n)` "blocks the task until the start
+# of round `round() + n`".
+
+proc start()
+var at: fixed(36, 0);
+var n: int;
+begin
+  # "The first round is 1."
+  writeLine(concat("first ", fixedStr(round())));
+
+  # "`sleepRounds(0)` is the same as `sync()`", so it advances one round and no more.
+  sleepRounds(0);
+  writeLine(concat("after sleepRounds(0) ", fixedStr(round())));
+
+  at := round();
+  sleepRounds(3);
+  if round() = at + 3 then
+    writeLine("three rounds on");
+  else
+    writeLine(concat("wrong round ", fixedStr(round())));
+  end;
+
+  # "a `fixed` is assigned to an `int` under the assignment rule" [7.4]: a `Round` counts
+  # rounds, and a program that wants to do `int` arithmetic on it assigns it across.
+  n := round();
+  if n = 5 then
+    writeLine("the same number as an int");
+  else
+    writeLine(concat("wrong int ", intStr(n)));
+  end;
+end;

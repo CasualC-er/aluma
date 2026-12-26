@@ -1,0 +1,241 @@
+program main=Rounds
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(36,0)
+  7 File
+  8 fixed(1,0)
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "first "
+  10 text "after sleepRounds(0) "
+  11 int 3
+  12 text "three rounds on"
+  13 text "wrong round "
+  14 int 5
+  15 text "the same number as an int"
+  16 text "wrong int "
+module std (elided: see conformance__std.ir)
+module Rounds
+  proc Rounds::start params=0 result=- places=0 defers=0
+    slot 0 : 6 owns
+    slot 1 : 2
+    slot 2 : 7
+    slot 3 : 1 owns
+    slot 4 : 1 owns
+    slot 5 : 6 owns
+    slot 6 : 1 owns
+    slot 7 : 2
+    slot 8 : 7
+    slot 9 : 1 owns
+    slot 10 : 1 owns
+    slot 11 : 6 owns
+    slot 12 : 1 owns
+    slot 13 : 6 owns
+    slot 14 : 2
+    slot 15 : 6 owns
+    slot 16 : 2
+    slot 17 : 2
+    slot 18 : 8 owns
+    slot 19 : 8 owns
+    slot 20 : 3
+    slot 21 : 7
+    slot 22 : 1 owns
+    slot 23 : 7
+    slot 24 : 1 owns
+    slot 25 : 1 owns
+    slot 26 : 6 owns
+    slot 27 : 1 owns
+    slot 28 : 6 owns
+    slot 29 : 2
+    slot 30 : 3
+    slot 31 : 7
+    slot 32 : 1 owns
+    slot 33 : 7
+    slot 34 : 1 owns
+    slot 35 : 1 owns
+    slot 36 : 1 owns
+    site 0 "writeLine(concat(\"first \", fixedStr(round())))"
+    site 1 "\"first \""
+    site 2 "fixedStr(round())"
+    site 3 "round()"
+    site 4 "concat(\"first \", fixedStr(round()))"
+    site 5 "sleepRounds(0)"
+    site 6 "writeLine(concat(\"after sleepRounds(0) \", fixedStr(round())))"
+    site 7 "\"after sleepRounds(0) \""
+    site 8 "concat(\"after sleepRounds(0) \", fixedStr(round()))"
+    site 9 "at := round()"
+    site 10 "sleepRounds(3)"
+    site 11 "3"
+    site 12 "at + 3"
+    site 13 "round() = at + 3"
+    site 14 "writeLine(\"three rounds on\")"
+    site 15 "\"three rounds on\""
+    site 16 "writeLine(concat(\"wrong round \", fixedStr(round())))"
+    site 17 "\"wrong round \""
+    site 18 "concat(\"wrong round \", fixedStr(round()))"
+    site 19 "n := round()"
+    site 20 "writeLine(\"the same number as an int\")"
+    site 21 "\"the same number as an int\""
+    site 22 "writeLine(concat(\"wrong int \", intStr(n)))"
+    site 23 "\"wrong int \""
+    site 24 "intStr(n)"
+    site 25 "concat(\"wrong int \", intStr(n))"
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      s2 = call std::stdout() @0
+      charge 2 copy
+      newtext s4 k9 @1
+      charge 1 task
+      s5 = call std::round() @3
+      s6 = call std::fixed$str(s5) @2
+      s3 = call std::concat(s4, s6) @4
+      call std::writeLine(s2, s3) @0
+      chargedyn release s6
+      release s6 @0
+      chargedyn release s5
+      release s5 @0
+      chargedyn release s4
+      release s4 @0
+      chargedyn release s3
+      release s3 @0
+      charge 1 stmt
+      load s7 k0
+      call std::sleepRounds(s7) @5
+      charge 1 stmt
+      s8 = call std::stdout() @6
+      charge 3 copy
+      newtext s10 k10 @7
+      charge 1 task
+      s11 = call std::round() @3
+      s12 = call std::fixed$str(s11) @2
+      s9 = call std::concat(s10, s12) @8
+      call std::writeLine(s8, s9) @6
+      chargedyn release s12
+      release s12 @6
+      chargedyn release s11
+      release s11 @6
+      chargedyn release s10
+      release s10 @6
+      chargedyn release s9
+      release s9 @6
+      charge 1 stmt
+      charge 1 task
+      s13 = call std::round() @3
+      chargedyn release s0
+      release s0 @3
+      move s0 s13
+      chargedyn release s13
+      release s13 @9
+      charge 1 stmt
+      load s14 k11
+      call std::sleepRounds(s14) @10
+      charge 1 cond
+      charge 1 task
+      s15 = call std::round() @3
+      load s16 k11
+      load s17 k0
+      s18 = call std::fixed$fromUnits(s16, s17) @11
+      chargedyn fixedadd s0 s18
+      dadd s19 s0 s18 @12
+      eq s20 s15 s19
+      chargedyn release s19
+      release s19 @13
+      chargedyn release s18
+      release s18 @13
+      chargedyn release s15
+      release s15 @13
+      brif s20 L2 L3
+    L2:
+      charge 1 stmt
+      s21 = call std::stdout() @14
+      charge 2 copy
+      newtext s22 k12 @15
+      call std::writeLine(s21, s22) @14
+      chargedyn release s22
+      release s22 @14
+      br L1
+    L3:
+      charge 1 stmt
+      s23 = call std::stdout() @16
+      charge 2 copy
+      newtext s25 k13 @17
+      charge 1 task
+      s26 = call std::round() @3
+      s27 = call std::fixed$str(s26) @2
+      s24 = call std::concat(s25, s27) @18
+      call std::writeLine(s23, s24) @16
+      chargedyn release s27
+      release s27 @16
+      chargedyn release s26
+      release s26 @16
+      chargedyn release s25
+      release s25 @16
+      chargedyn release s24
+      release s24 @16
+      br L1
+    L1:
+      charge 1 stmt
+      charge 1 task
+      s28 = call std::round() @3
+      toint s1 s28 @3
+      chargedyn release s28
+      release s28 @19
+      charge 1 cond
+      load s29 k14
+      eq s30 s1 s29
+      brif s30 L5 L6
+    L5:
+      charge 1 stmt
+      s31 = call std::stdout() @20
+      charge 3 copy
+      newtext s32 k15 @21
+      call std::writeLine(s31, s32) @20
+      chargedyn release s32
+      release s32 @20
+      br L4
+    L6:
+      charge 1 stmt
+      s33 = call std::stdout() @22
+      charge 2 copy
+      newtext s35 k16 @23
+      s36 = call std::intStr(s1) @24
+      s34 = call std::concat(s35, s36) @25
+      call std::writeLine(s33, s34) @22
+      chargedyn release s36
+      release s36 @22
+      chargedyn release s35
+      release s35 @22
+      chargedyn release s34
+      release s34 @22
+      br L4
+    L4:
+      ret

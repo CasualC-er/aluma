@@ -1,0 +1,20 @@
+# name: time in a share initializer
+# source: documentation/language_reference.md:9.6
+mode = run
+main = Init.alm
+# "in a `share` initializer the value is 0" for `round()`, and both sleeps raise
+# `BadContext` there. The last line is what makes the first one a test: `round()` answers 0
+# inside the initializer and 1 inside `start`, so a runtime that simply had no counter yet
+# would print 0 twice.
+#
+# `now()` and `random` are *not* refused: [4.2] allows reading in an initializer, and both
+# are readings. The case checks that by using each and reporting nothing -- a `BadContext`
+# from either would leave the initializer and end the program with status 1 before round 1,
+# so the program running at all is the check.
+exit = 0
+
+[stdout]
+round 0
+sleep refused
+sleepRounds refused
+round now 1

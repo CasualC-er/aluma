@@ -1,0 +1,32 @@
+# name: a random stream per task, bounded draws, and a refusal that does not move it
+# source: documentation/language_reference.md:9.6
+mode = run
+main = Draw.alm
+# `--seed` pins the run, so these lines do not depend on which numbers came up -- but none
+# of them names a number either. Every check is a property, because a case that asserted
+# the actual draws would be asserting ADR-012's constants twice: `almrt`'s unit tests
+# already check the generator against the ADR's text, and a corpus case that repeated them
+# would break on a reseeding that was *correct*.
+#
+# "Each task has its own random sequence, determined by the run seed (8.9) and the task
+# number": two tasks, two first draws, over a bound wide enough that a collision is
+# vanishingly unlikely -- a shared stream is what this catches, not a coincidence.
+#
+# "an `int` `r` with `0 <= r < n`": twenty draws at a bound of 1, the one bound whose every
+# answer can be named.
+#
+# "`n` less than 1 raises `NegativeSize`", twice, and then a draw that still works. That
+# the bound is checked *before any draw* is not in here: no program can see it, because
+# there is no way back to an earlier position in a stream and another task's stream is a
+# different one by design. `almrt::time::a_refused_bound_does_not_move_the_stream` holds the
+# state in its hand and checks it there. The last line of this case is the weaker thing a
+# program can see -- that a refusal leaves the stream usable.
+options = --seed 7
+exit = 0
+
+[stdout]
+a stream each
+every draw inside its bound
+zero refused
+negative refused
+the stream runs on after a refusal

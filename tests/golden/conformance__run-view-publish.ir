@@ -28,6 +28,7 @@ types
   10 ref 7
   11 File
   12 fixed(1,0)
+  13 fixed(36,0)
 constants
   0 int 0
   1 int 1
@@ -52,7 +53,7 @@ module Pub
     slot 5 : 3 owns
     slot 6 : 3 owns
     slot 7 : 3 owns
-    slot 8 : 12 owns
+    slot 8 : 13 owns
     slot 9 : 1
     slot 10 : 10 owns
     slot 11 : 1
@@ -60,7 +61,7 @@ module Pub
     slot 13 : 3 owns
     slot 14 : 3 owns
     slot 15 : 3 owns
-    slot 16 : 12 owns
+    slot 16 : 13 owns
     slot 17 : 1
     slot 18 : 10 owns
     slot 19 : 11

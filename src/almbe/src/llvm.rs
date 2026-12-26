@@ -149,6 +149,7 @@ impl Emitter<'_> {
             ),
             (abi::sym::DEC_FITS, "i32 @alm_dec_fits(ptr, i64, i64)"),
             (abi::sym::DEC_SCALE, "i64 @alm_dec_scale(ptr)"),
+            (abi::sym::DEC_TO_INT, "i32 @alm_dec_to_int(ptr, ptr)"),
         ];
         // Both directions. The first says nothing is declared that the ABI does not list;
         // the second, that nothing the ABI lists goes undeclared -- which is the one that
@@ -1569,6 +1570,20 @@ impl Function<'_, '_, '_> {
             // [7.3]: "the operation is carried out on `int` values, and assigning the
             // result to a `byte` raises `Overflow` outside 0 to 255". The check is at the
             // write, so one expression narrows once however many operations built it.
+            // A scale-0 `fixed` into an `int` word, or `Overflow` [7.4]. No
+            // `release_fixed` on the destination: it holds a word, not a reference, so
+            // there is nothing there to release.
+            Instr::ToInt { dst, src, site } => {
+                let (v, _) = self.load(*src)?;
+                self.store_site(*site);
+                let out = self.place_ptr(*dst)?;
+                let got = self.e.m.reg();
+                self.e.m.line(format!(
+                    "{got} = call i32 @{}(ptr {out}, ptr {v})",
+                    abi::sym::DEC_TO_INT
+                ));
+                self.after_status(got)
+            }
             Instr::ByteCheck { place, site } => {
                 let (v, ty) = self.load(*place)?;
                 let low = self.e.m.reg();

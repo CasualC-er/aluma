@@ -133,6 +133,8 @@ enumerate those, and rows are added here as each is implemented.
 | a constant expression contains no calls (amendment A-004) | `consts.rs::what_is_not_a_constant`, `tests/conformance/consts-no-calls` | tested |
 | the `rounded` assignment rules, and single rounding | — | todo |
 | a value fits a `fixed(p, s)`'s integer part | `decimal.rs::digit_counts_are_what_an_assignment_checks` | tested |
+| "a `fixed` is assigned to an `int` under the assignment rule": `LostPrecision` for a fractional digit, `rounded` to round it away, `Overflow` past a 64-bit `int` [7.4] | `tests/conformance/run-fixed-to-int`, `tests/conformance/lower-rounding` | tested |
+| "There are no conversion procedures": an `int` argument to a `fixed` parameter and a `fixed` argument to an `int` one convert at the call, and the temporary [7.2] aliases has the parameter's own scale | `tests/conformance/run-fixed-to-int` | tested |
 
 ## Types [3.3], [3.5], [4.3], [7.1], [7.4] — Phase 2
 
@@ -630,3 +632,12 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | exit statuses 0, the `int` form, 1 for uncaught [9.1] | `tests/conformance/run-exit-status`, `tests/conformance/run-exit-overflow`, `tests/conformance/run-report` | tested |
 | a returned status outside 0 to 255 is the `return` raising `Overflow`, not a truncation to the low byte [9.1] | `tests/conformance/run-exit-overflow` | tested |
 | exit statuses 130 and 143, for the signals of [8.11] | — | todo |
+| `now()` is "sampled once at the start of each round, so every task sees the same value in a round" [9.6] | `tests/conformance/run-time-clock` | tested |
+| `sleep(ms)` "blocks the task until the first round that starts at or after `now() + ms`"; `sleep(0)` is `sync()`; a negative `ms` raises `NegativeSize` [9.6] | `tests/conformance/run-time-clock`, `tests/conformance/run-time-errors` | tested |
+| `round()` answers a `Round`, "the first round is 1", and 0 in a `share` initializer [9.6] | `tests/conformance/run-time-rounds`, `tests/conformance/run-time-initializer` | tested |
+| `sleepRounds(n)` lands on `round() + n`; `sleepRounds(0)` is `sync()`; a negative `n` raises `NegativeSize`; `BadContext` in an initializer [9.6] | `tests/conformance/run-time-rounds`, `tests/conformance/run-time-errors`, `tests/conformance/run-time-initializer` | tested |
+| "A round does not wait for time to pass unless every task is blocked and a sleeper is the next thing due"; a task in `sleepRounds` does not wait for time [9.6] | `tests/conformance/run-time-clock` (the wait), `tests/conformance/run-time-rounds` (the rounds go on at once) | partial |
+| `random(n)` answers `0 <= r < n`; "`n` less than 1 raises `NegativeSize`", checked before any draw (ADR-012) | `tests/conformance/run-random-stream`, `almrt::time::a_refused_bound_does_not_move_the_stream` (the order, which no program can see) | tested |
+| "Each task has its own random sequence, determined by the run seed (8.9) and the task number" [9.6] | `tests/conformance/run-random-stream`, `almrt::time::each_task_number_has_a_stream_of_its_own` | tested |
+| the generator is SplitMix64 with rejection sampling, as ADR-012 pins it | `almrt::time::the_generator_is_the_one_the_adr_writes_down`, `almrt::time::the_rejection_bound_is_the_remainder_of_the_word`, `almrt::time::a_draw_is_inside_the_bound_and_every_value_comes_up` | tested |
+| "The clock value of each round and the seed are outside events and are recorded for replay (8.7)" | — | todo |

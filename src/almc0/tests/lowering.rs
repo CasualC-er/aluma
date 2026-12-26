@@ -396,11 +396,22 @@ fn rounding_steps_round_where_seven_four_says() {
         "the assignment rounds again, at the destination's scale: {twice:?}"
     );
 
-    // "The same rule applies when a `fixed` is assigned to an `int`" [7.4].
+    // "The same rule applies when a `fixed` is assigned to an `int`" [7.4]: a rescale to
+    // scale 0, which is the rounding step that loses the fractional digits, and then the
+    // conversion from a decimal object to a word -- two instructions, because the two
+    // things they can raise are different. `LostPrecision` belongs to the rescale and
+    // `Overflow` to the conversion, and an `int` holding what a `fixed(30, 0)` held is
+    // `Overflow` with nothing lost.
+    let across = body
+        .iter()
+        .position(|l| l.contains("rescale") && l.contains("scale=0") && l.contains("rounded"))
+        .unwrap_or_else(|| panic!("a `fixed` into an `int` rescales to 0:\n{start}"));
     assert!(
-        body.iter()
-            .any(|l| l.contains("rescale") && l.contains("scale=0") && l.contains("rounded")),
-        "a `fixed` into an `int` rescales to 0:\n{start}"
+        body[across..(across + 3).min(body.len())]
+            .iter()
+            .any(|l| l.starts_with("toint")),
+        "and then converts: {:?}",
+        &body[across..(across + 3).min(body.len())]
     );
 
     // "Addition and subtraction are exact, with the larger of the two scales": both

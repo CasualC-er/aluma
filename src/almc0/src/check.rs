@@ -1988,6 +1988,15 @@ impl Checker<'_, '_> {
             "latest" => self.latest(call, &args),
             "version" => self.view_query(call, &args, "version"),
             "awaitChange" => self.await_change(call, &args),
+            // `round()` [9.6]: "the number of the current round as a `Round`", and
+            // "`Round` is `fixed(36, 0)`, as `Version` is". Here rather than in the
+            // signature table for the reason `version(v)` is: the table names types by
+            // `TypeId`, and the id of `fixed(36, 0)` exists only if the program interned
+            // it. The other four of [9.6] are `int` throughout and have signatures.
+            "round" => {
+                self.arity(call, &[0], "`round()`, which takes nothing");
+                Typed::number(Num::Fixed { scale: 0 })
+            }
             // `send`, `receive` and `await` [8.2]. All three relate the message type to
             // the queue's, which no signature can state: the `R` of `task of R` has to
             // match the `R` of the message, and only the call site knows both.

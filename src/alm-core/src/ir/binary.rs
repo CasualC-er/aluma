@@ -87,6 +87,9 @@ mod op {
     /// `fixed` division. Numbered after the §3.3 group rather than beside `DEC`, because
     /// the opcodes are numbered by hand and an existing number never moves (§7).
     pub const DEC_DIV: u8 = 0x29;
+    /// A scale-0 `fixed` into an `int` word [7.4]. Numbered after `DEC_DIV` for the same
+    /// reason `DEC_DIV` is numbered after `BYTE_CHECK`.
+    pub const TO_INT: u8 = 0x2a;
     // §3.4 allocation
     pub const NEW: u8 = 0x30;
     pub const NEW_ARRAY: u8 = 0x31;
@@ -815,6 +818,12 @@ impl Writer {
                 self.byte(op::NOT);
                 self.place(*dst);
                 self.place(*src);
+            }
+            Instr::ToInt { dst, src, site } => {
+                self.byte(op::TO_INT);
+                self.place(*dst);
+                self.place(*src);
+                self.site(*site);
             }
             Instr::ByteCheck { place, site } => {
                 self.byte(op::BYTE_CHECK);
@@ -1625,6 +1634,11 @@ impl Reader<'_> {
                 dst: self.place()?,
                 src: self.place()?,
             },
+            op::TO_INT => Instr::ToInt {
+                dst: self.place()?,
+                src: self.place()?,
+                site: self.site()?,
+            },
             op::BYTE_CHECK => Instr::ByteCheck {
                 place: self.place()?,
                 site: self.site()?,
@@ -1763,6 +1777,7 @@ pub fn tag_table() -> BTreeMap<&'static str, u8> {
         ("op::SAME", op::SAME),
         ("op::NOT", op::NOT),
         ("op::BYTE_CHECK", op::BYTE_CHECK),
+        ("op::TO_INT", op::TO_INT),
         ("op::NEW", op::NEW),
         ("op::NEW_ARRAY", op::NEW_ARRAY),
         ("op::BR", op::BR),

@@ -1,0 +1,167 @@
+program main=Bad
+options depth=10000
+grace-time=5000
+grace=100
+handles=1024
+init-memory=67108864
+init-steps=100000000
+memory=16777216
+seed=os
+shared-memory=268435456
+socket-buffer=65536
+steps=1000000
+strict-steps=false
+tasks=4096
+total-memory=1073741824
+
+types
+  0 char
+  1 refarray 0
+  2 int
+  3 bool
+  4 refarray 1
+  5 taparray 0
+  6 fixed(36,0)
+  7 fixed(1,0)
+  8 File
+constants
+  0 int 0
+  1 int 1
+  2 int -1
+  3 bool false
+  4 bool true
+  5 int 32
+  6 int 9
+  7 int 10
+  8 int 13
+  9 text "a negative sleep was accepted"
+  10 text "sleep refused"
+  11 text "a negative sleepRounds was accepted"
+  12 text "sleepRounds refused"
+  13 text "still the same round"
+  14 text "a refusal crossed a boundary"
+module std (elided: see conformance__std.ir)
+module Bad
+  proc Bad::start params=0 result=- places=0 defers=0
+    slot 0 : 6 owns
+    slot 1 : 6 owns
+    slot 2 : 2
+    slot 3 : 8
+    slot 4 : 1 owns
+    slot 5 : 8
+    slot 6 : 1 owns
+    slot 7 : 2
+    slot 8 : 8
+    slot 9 : 1 owns
+    slot 10 : 8
+    slot 11 : 1 owns
+    slot 12 : 6 owns
+    slot 13 : 3
+    slot 14 : 8
+    slot 15 : 1 owns
+    slot 16 : 8
+    slot 17 : 1 owns
+    region 0
+      catch ::NegativeSize -> L2
+    region 1
+      catch ::NegativeSize -> L4
+    site 0 "round()"
+    site 1 "at := round()"
+    site 2 "sleep(_1)"
+    site 3 "writeLine(\"a negative sleep was accepted\")"
+    site 4 "\"a negative sleep was accepted\""
+    site 5 "writeLine(\"sleep refused\")"
+    site 6 "\"sleep refused\""
+    site 7 "sleepRounds(_1)"
+    site 8 "writeLine(\"a negative sleepRounds was accepted\")"
+    site 9 "\"a negative sleepRounds was accepted\""
+    site 10 "writeLine(\"sleepRounds refused\")"
+    site 11 "\"sleepRounds refused\""
+    site 12 "round() = at"
+    site 13 "writeLine(\"still the same round\")"
+    site 14 "\"still the same round\""
+    site 15 "writeLine(\"a refusal crossed a boundary\")"
+    site 16 "\"a refusal crossed a boundary\""
+    L0:
+      charge 1 entry
+      charge 1 stmt
+      charge 1 task
+      s1 = call std::round() @0
+      chargedyn release s0
+      release s0 @0
+      move s0 s1
+      chargedyn release s1
+      release s1 @1
+      tryenter 0
+      charge 1 stmt
+      load s2 k2
+      call std::sleep(s2) @2
+      charge 1 stmt
+      s3 = call std::stdout() @3
+      charge 3 copy
+      newtext s4 k9 @4
+      call std::writeLine(s3, s4) @3
+      chargedyn release s4
+      release s4 @3
+      tryleave 0
+      br L1
+    L2:
+      charge 1 stmt
+      s5 = call std::stdout() @5
+      charge 2 copy
+      newtext s6 k10 @6
+      call std::writeLine(s5, s6) @5
+      chargedyn release s6
+      release s6 @5
+      br L1
+    L1:
+      tryenter 1
+      charge 1 stmt
+      load s7 k2
+      call std::sleepRounds(s7) @7
+      charge 1 stmt
+      s8 = call std::stdout() @8
+      charge 4 copy
+      newtext s9 k11 @9
+      call std::writeLine(s8, s9) @8
+      chargedyn release s9
+      release s9 @8
+      tryleave 1
+      br L3
+    L4:
+      charge 1 stmt
+      s10 = call std::stdout() @10
+      charge 3 copy
+      newtext s11 k12 @11
+      call std::writeLine(s10, s11) @10
+      chargedyn release s11
+      release s11 @10
+      br L3
+    L3:
+      charge 1 cond
+      charge 1 task
+      s12 = call std::round() @0
+      eq s13 s12 s0
+      chargedyn release s12
+      release s12 @12
+      brif s13 L6 L7
+    L6:
+      charge 1 stmt
+      s14 = call std::stdout() @13
+      charge 3 copy
+      newtext s15 k13 @14
+      call std::writeLine(s14, s15) @13
+      chargedyn release s15
+      release s15 @13
+      br L5
+    L7:
+      charge 1 stmt
+      s16 = call std::stdout() @15
+      charge 3 copy
+      newtext s17 k14 @16
+      call std::writeLine(s16, s17) @15
+      chargedyn release s17
+      release s17 @15
+      br L5
+    L5:
+      ret

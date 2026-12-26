@@ -397,8 +397,8 @@ is what makes "alongside" checkable.
       `--init-steps`/`--init-memory`/`--shared-memory`, init failure before round 1 [4.2].
       The region's copy is the *only* walk that carries a visited map: [4.2] requires
       sharing and cycles to survive where a message's reachable set is a tree. `Net`,
-      `sleep` and `sleepRounds` are not in the `BadContext` guard because they do not
-      exist yet.
+      `Net` is not in the `BadContext` guard because it does not exist yet; `sleep` and
+      `sleepRounds` are in it now.
 - [ ] An initializer's heap is given back when its pseudo-task ends [4.2]. The live count
       is reset for the next initializer but the objects are not freed: an initializer's own
       graph is unreachable once its result is sealed, and nothing walks it. Given back at
@@ -412,8 +412,20 @@ is what makes "alongside" checkable.
       queue is drained at the boundary, but a queue holds roots and the descriptor of each
       message's type is the *receiver's* code's, so the objects cannot be walked from there.
       Also given back at process exit.
-- [ ] `now()` sampled once per round; `sleep`; `round()`; `sleepRounds`; the waiting rules [9.6]
-- [ ] `random(n)` per the pinned algorithm, per task, from seed + task number (D12)
+- [x] `now()` sampled once per round; `sleep`; `round()`; `sleepRounds`; the waiting rules
+      [9.6]. The clock is read at step 10 and once before round 1, and nowhere else a
+      program can see. Both sleeps park and loop, so each is an interruption point. The one
+      wait on the clock is step 9's, and only when every live task is blocked with a sleeper
+      due and nobody in `sleepRounds` (abi SS12.6).
+- [x] `random(n)` per the pinned algorithm, per task, from seed + task number (D12). The
+      stream is seeded lazily, on the first draw, because the task number it is a function
+      of is assigned at a boundary and the state exists from the `spawn`. Initializers draw
+      from pseudo-task 0's stream, held apart from the initial task's.
+- [ ] "The clock value of each round and the seed are outside events and are recorded for
+      replay (8.7)" [9.6]. Both are sampled in one place each, which is what makes recording
+      them possible, but nothing records them: the log is Phase 7's. `round()` is explicitly
+      *not* recorded -- "It is derived from the run" -- and neither is the expiry of a grace
+      budget [8.7], which is the same gap from the backstop slice.
 - [ ] Property test: same program, many runs, randomized thread scheduling, identical output
 - [ ] Property test: `--strict-steps` with a sweep of `--steps` values gives identical results (D14)
 - [ ] **M3: all task, view, store/client, shared-data and echo-server examples pass**

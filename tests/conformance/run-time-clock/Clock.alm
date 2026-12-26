@@ -1,0 +1,81 @@
+# [9.6]: `now()` is "the time as an `int` of milliseconds since 1970-01-01 00:00 UTC,
+# sampled once at the start of each round, so every task sees the same value in a round",
+# and `sleep(ms)` "blocks the task until the first round that starts at or after
+# `now() + ms`".
+
+type Reading is record
+  at: int;
+end;
+
+# Burn enough wall time for a clock read per call to move. Nothing here blocks or crosses a
+# boundary: the budget is raised by the manifest so the whole loop runs in one round, which
+# is the point -- the reading may not change inside a round however long the round lasts.
+proc busy()
+var i: int;
+var sum: int;
+begin
+  i := 0;
+  sum := 0;
+  while i < 4000000 do
+    sum := sum + i;
+    i := i + 1;
+  end;
+  if sum < 0 then
+    writeLine("unreachable");
+  end;
+end;
+
+# A worker that reports the round's reading to its parent, so that two tasks can be
+# compared. The reading travels as a message, because that is how one task's value reaches
+# another [8.2].
+proc sampler(mail: mailbox of Reading)
+var r: ref Reading;
+begin
+  r := new(Reading);
+  r.at := now();
+  send(mail, r);
+end;
+
+proc start(queue: inbox of Reading)
+var mine: ref Reading;
+var theirs: ref Reading;
+var before: int;
+var after: int;
+begin
+  # "sampled once at the start of each round": two readings in one round, with several
+  # milliseconds of work between them.
+  before := now();
+  busy();
+  after := now();
+  if before = after then
+    writeLine("one reading a round");
+  else
+    writeLine(concat("the reading moved inside a round by ", intStr(after - before)));
+  end;
+
+  # "so every task sees the same value in a round": and two tasks agree on it. The `sync`
+  # is not decoration -- "The new task starts in the round after the one in which it was
+  # spawned" [8.1], so without it the child's reading would be a later round's than the
+  # parent's and the two would be allowed to differ. After the `sync` both tasks run in the
+  # same round, and that is the round each reads.
+  void spawn(sampler, self(queue));
+  sync();
+  mine := new(Reading);
+  mine.at := now();
+  await(queue, theirs);
+  if mine.at = theirs.at then
+    writeLine("one reading for both tasks");
+  else
+    writeLine("the tasks disagreed");
+  end;
+
+  # "blocks the task until the first round that starts at or after `now() + ms`".
+  before := now();
+  sleep(200);
+  after := now();
+  if after - before >= 200 then
+    writeLine("sleep waited");
+  else
+    writeLine(concat("sleep returned early by ", intStr(200 - (after - before))));
+  end;
+end;

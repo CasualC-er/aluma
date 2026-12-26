@@ -123,6 +123,15 @@ pub const IN_RUNTIME: &[InRuntime] = &[
     p("wrapSub", 2, true),
     p("wrapMul", 2, true),
     p("gcd", 2, true),
+    // [9.6] Time and randomness. `now` and `round` take nothing; `sleep`, `sleepRounds`
+    // and `random` take one argument each. `round` answers a `Round` and `now` an `int`,
+    // which is why one is a reference result and the other a word -- abi §5 passes both as
+    // a pointer to the caller's place, so the signature does not distinguish them.
+    p("now", 0, true),
+    p("sleep", 1, false),
+    p("round", 0, true),
+    p("sleepRounds", 1, false),
+    p("random", 1, true),
     // [9.3] Files and bytes.
     p("open", 2, true),
     p("close", 1, false),

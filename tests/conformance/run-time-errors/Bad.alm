@@ -1,0 +1,27 @@
+# [9.6]: "A negative `ms` raises `NegativeSize`" for `sleep`, and "A negative `n` raises
+# `NegativeSize`" for `sleepRounds`.
+
+proc start()
+var at: fixed(36, 0);
+begin
+  at := round();
+  try
+    sleep(_1);
+    writeLine("a negative sleep was accepted");
+  catch NegativeSize do
+    writeLine("sleep refused");
+  end;
+  try
+    sleepRounds(_1);
+    writeLine("a negative sleepRounds was accepted");
+  catch NegativeSize do
+    writeLine("sleepRounds refused");
+  end;
+  # Neither refusal crossed a boundary: a call that raises before it parks is a call that
+  # did not park. A runtime that parked first and checked after would show up here.
+  if round() = at then
+    writeLine("still the same round");
+  else
+    writeLine("a refusal crossed a boundary");
+  end;
+end;

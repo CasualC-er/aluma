@@ -264,6 +264,13 @@ pub mod sym {
     pub const DEC_FITS: &str = "alm_dec_fits";
     /// `(ptr a) -> i64` — the scale of a stored decimal.
     pub const DEC_SCALE: &str = "alm_dec_scale";
+    /// `(ptr out, ptr a) -> i32` — a scale-0 decimal as an `int` word, or `Overflow`.
+    ///
+    /// [7.4]: "a `fixed` is assigned to an `int` under the assignment rule above", and
+    /// "Too many integer digits raises `Overflow`". The *fractional* digits are gone
+    /// before this: a rescale to scale 0 is what loses them, and it is a rounding step,
+    /// so `LostPrecision` is raised there and not here.
+    pub const DEC_TO_INT: &str = "alm_dec_to_int";
 
     /// `() -> i64` — this task's own inbox word (§12.4).
     ///
@@ -291,7 +298,7 @@ pub mod sym {
     pub const EXCEPTION_COUNT: &str = "alm_exception_count";
 
     /// Every symbol generated code calls, for the tests and for `almbe`'s preamble.
-    pub const ALL: [&str; 24] = [
+    pub const ALL: [&str; 25] = [
         TASK,
         INBOX,
         ENTER,
@@ -316,6 +323,7 @@ pub mod sym {
         DEC_RESCALE,
         DEC_FITS,
         DEC_SCALE,
+        DEC_TO_INT,
     ];
 }
 

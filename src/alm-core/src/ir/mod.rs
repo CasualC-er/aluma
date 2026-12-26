@@ -736,6 +736,24 @@ pub enum Instr {
         rounded: bool,
         site: Site,
     },
+    /// A scale-0 `fixed` into an `int` word, or `Overflow` [7.4].
+    ///
+    /// "There are no conversion procedures. An `int` mixes with `fixed` values as a
+    /// scale-0 `fixed`, and a `fixed` is assigned to an `int` under the assignment rule
+    /// above." The other direction is `Dec`, which makes a decimal out of a word; this is
+    /// the way back, and the two together are what "no conversion procedures" rests on --
+    /// the conversion is in the assignment, so it has to be an instruction.
+    ///
+    /// Takes a **scale-0** source. A `fixed` of any other scale reaches an `int` through a
+    /// `Rescale` to scale 0 first, because losing the fractional digits is a rounding step
+    /// [7.4] and `Rescale` is the instruction that charges and checks one. Splitting it
+    /// this way is what keeps `rounded` meaning one thing: the rescale reads it, and this
+    /// instruction has nothing left to round.
+    ToInt {
+        dst: Place,
+        src: Place,
+        site: Site,
+    },
     Compare {
         op: CmpOp,
         dst: Place,
@@ -1512,6 +1530,12 @@ pub fn instr_text(i: &Instr) -> String {
             place_text(*src),
             mode.map_or("-", RoundMode::name),
             if *rounded { "rounded" } else { "exact" },
+            site.0
+        ),
+        Instr::ToInt { dst, src, site } => format!(
+            "toint {} {} @{}",
+            place_text(*dst),
+            place_text(*src),
             site.0
         ),
         Instr::Compare {

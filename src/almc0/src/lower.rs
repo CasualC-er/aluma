@@ -501,8 +501,16 @@ impl Lowering<'_, '_> {
             Typed::Nil => wanted,
             Typed::Number(v) => match (v.num, wanted) {
                 (Num::Int, _) => Some(self.ir_types.intern(ir::IrType::Int)),
-                (Num::Fixed { .. }, Some(w)) => Some(w),
-                (Num::Fixed { scale }, None) => {
+                // The destination's type, but only when it is one a `fixed` can live in:
+                // it is where the precision comes from, and [7.4] gives an intermediate
+                // none of its own. An `int` destination is not one -- "a `fixed` is
+                // assigned to an `int` under the assignment rule" [7.4], which converts at
+                // the assignment, so the expression is still a `fixed` here. Taking the
+                // `int` made `f + 0` with an `int` destination emit *integer* arithmetic
+                // over two decimal objects, which `clang` caught as
+                // `llvm.sadd.with.overflow.ptr`.
+                (Num::Fixed { .. }, Some(w)) if self.ir_types.is_decimal(w) => Some(w),
+                (Num::Fixed { scale }, _) => {
                     // No target to borrow a precision from. [7.4] gives intermediates no
                     // bound, so the widest the options allow is the only honest answer.
                     Some(self.ir_types.intern(ir::IrType::Fixed {
@@ -1131,12 +1139,36 @@ impl Body<'_, '_, '_> {
         // raised, unless the statement says `rounded`" [7.4]. Emitted only where the
         // scales differ: at an equal scale there is nothing to round and no digit to
         // lose, so a rescale would be a charge and a check for no event.
+        // "a `fixed` is assigned to an `int` under the assignment rule above" [7.4]: the
+        // destination holds a word and the source is a decimal in the heap (abi §11.1), so
+        // the write is a conversion and not a store. Worked out before the rescale,
+        // because it decides what the rescale's destination type is: a rescale of a
+        // `fixed` answers a `fixed`, whatever the assignment ends in.
+        let to_int = matches!(
+            self.low.ir_types.get(self.low.ir_types.underlying(ty)),
+            ir::IrType::Int
+        ) && self.type_of_place(from).is_some_and(|had| {
+            matches!(
+                self.low.ir_types.get(self.low.ir_types.underlying(had)),
+                ir::IrType::Fixed { .. }
+            )
+        });
         let from = if rescale
             && let (Some(into), Some(have)) = (self.scale_of(ty), self.place_scale(from))
             && into != have
         {
             let site = self.site(at);
-            let tmp = self.temp(ty);
+            // At scale 0 into an `int`: a `fixed(p, 0)` of the source's own precision, not
+            // the destination's type. `self.temp(ty)` with `ty` an `int` gave the rescale a
+            // word to write a decimal into, which is a type error the IR cannot state and
+            // `clang` reported as a pointer where an `i64` belonged.
+            let holds = if to_int {
+                let had = self.type_of_place(from).unwrap_or(ty);
+                self.rescaled(had, Some(into))
+            } else {
+                ty
+            };
+            let tmp = self.temp(holds);
             self.push(ir::Instr::Rescale {
                 dst: tmp,
                 src: from,
@@ -1149,6 +1181,19 @@ impl Body<'_, '_, '_> {
         } else {
             from
         };
+        if to_int {
+            // "Too many integer digits raises `Overflow`" [7.4], which the instruction
+            // checks: an `int` is a checked 64-bit integer [7.3], so a value that does not
+            // fit in one has too many digits for it. The fractional digits are already
+            // gone -- the rescale above is the rounding step that loses them.
+            let site = self.site(at);
+            self.push(ir::Instr::ToInt {
+                dst: place,
+                src: from,
+                site,
+            });
+            return;
+        }
         let site = self.site(at);
         let owns = self.low.ir_types.owns_storage(ty);
         if owns {
@@ -2297,10 +2342,40 @@ impl Body<'_, '_, '_> {
         if name == "self" || name == "link" {
             return Some(self.own_or_link(call, name, want));
         }
+        // `round()` [9.6]. The other four of [9.6] are ordinary library calls on the
+        // general path; this one is here because [8.4] charges it a step of its own, and
+        // because its result is a `Round` -- a `fixed(36, 0)` -- whose type the context
+        // holds rather than the call.
+        if name == "round" {
+            return Some(self.round(call));
+        }
         if !NUMERIC.contains(&name) {
             return None;
         }
         Some(self.numeric(call, name, want))
+    }
+
+    /// `round()` [9.6]: "the number of the current round as a `Round`".
+    ///
+    /// The charge sits in front of the call, where ir §3.8 puts one, and the result is a
+    /// reference to a decimal object like every other `fixed` result (abi §5).
+    fn round(&mut self, call: &Call) -> Option<ir::Place> {
+        let site = self.site(call.span);
+        if !call.args.is_empty() {
+            self.low.gave_up(call.span, "a `round` with arguments");
+            return None;
+        }
+        let ty = self.round_type();
+        self.charge(steps::Event::TaskOperation);
+        self.library_call("round", &[], ty, site)
+    }
+
+    /// `Round` and `Version`, which [9.6] and [8.12] both make `fixed(36, 0)`.
+    fn round_type(&mut self) -> ir::TypeId {
+        self.low.ir_types.intern(ir::IrType::Fixed {
+            precision: 36,
+            scale: 0,
+        })
     }
 
     /// `self(queue)` and `link(h)` [8.2], [8.10]: the task's own queue, or a child's.
@@ -2580,17 +2655,14 @@ impl Body<'_, '_, '_> {
                 }
             },
             "ended" => self.low.ir_types.intern(ir::IrType::Bool),
-            // `version` and `awaitChange` answer a `Version`, which is a `fixed(36, 0)`.
-            _ => match want {
-                Some(ty) => ty,
-                None => {
-                    self.low.gave_up(
-                        call.span,
-                        &format!("a `{name}` whose result has no type to be stored at"),
-                    );
-                    return None;
-                }
-            },
+            // `version` and `awaitChange` answer a `Version`, which is a `fixed(36, 0)`
+            // [8.12] -- the type the *call* answers, not the type the destination wants.
+            // Reading it from the context instead wrote a decimal object's address into an
+            // `int` variable for `n := version(v)`, silently: the ABI hands a `fixed` back
+            // through a pointer (abi §5, §11.1), and nothing but the type told the two
+            // apart. With the real type here, [7.4]'s conversion happens where it belongs,
+            // at the assignment.
+            _ => self.round_type(),
         };
         let symbol = if name == "ended" { "view$ended" } else { name };
         self.library_call(symbol, &args, ty, site)
@@ -2985,6 +3057,94 @@ impl Body<'_, '_, '_> {
         }
         let want = self.low.expr_ty(e, None);
         self.value(e, want)
+    }
+
+    /// Convert a number between the two representations, when that is what a place needs.
+    ///
+    /// `None` when neither direction applies, which leaves the caller's own handling of a
+    /// type mismatch -- taps, borrows and copies -- alone.
+    ///
+    /// Not charged: [8.4] has no row for a conversion, because it is not an operation the
+    /// program wrote. The rescale a non-zero scale needs *is* charged, by the instruction
+    /// itself, because losing a digit is a rounding step [7.4].
+    fn convert_number(
+        &mut self,
+        place: ir::Place,
+        want: ir::TypeId,
+        got: ir::TypeId,
+        at: Span,
+    ) -> Option<ir::Place> {
+        let want_kind = self
+            .low
+            .ir_types
+            .get(self.low.ir_types.underlying(want))
+            .clone();
+        let got_kind = self
+            .low
+            .ir_types
+            .get(self.low.ir_types.underlying(got))
+            .clone();
+        let site = self.site(at);
+        match (&want_kind, &got_kind) {
+            // A `fixed` into an `int`: rescale to 0 if there is a fraction to lose, which
+            // is the rounding step, and then take the coefficient as a word.
+            (ir::IrType::Int, ir::IrType::Fixed { scale, .. }) => {
+                let scale = *scale;
+                let src = if scale == 0 {
+                    place
+                } else {
+                    let holds = self.rescaled(got, Some(0));
+                    let tmp = self.temp(holds);
+                    self.push(ir::Instr::Rescale {
+                        dst: tmp,
+                        src: place,
+                        scale: 0,
+                        mode: None,
+                        rounded: self.rounded,
+                        site,
+                    });
+                    tmp
+                };
+                let out = self.temp(want);
+                self.push(ir::Instr::ToInt {
+                    dst: out,
+                    src,
+                    site,
+                });
+                Some(out)
+            }
+            // An `int` into a `fixed`: the coefficient at scale 0, which is what
+            // `fromUnits(n, 0)` is -- the same procedure `fixed_arg` uses, so there is one
+            // conversion in the compiler and not two.
+            (ir::IrType::Fixed { scale, .. }, ir::IrType::Int) => {
+                let scale = *scale;
+                let at_zero = self.low.ir_types.intern(ir::IrType::Fixed {
+                    precision: 1,
+                    scale: 0,
+                });
+                let zero = self.int_const(0)?;
+                let made = self.emitted("fixed$fromUnits", &[place, zero], at_zero, site)?;
+                if scale == 0 {
+                    return Some(made);
+                }
+                // The temporary the callee aliases has the *parameter's* type [7.2], and a
+                // `fixed`'s scale is part of it: `scaleOf(x)` inside the callee must answer
+                // what the parameter declares, not what the argument happened to be. From
+                // scale 0 upwards nothing is lost -- "fills in zeros when `k` is larger"
+                // [7.4] -- so this rescale can raise nothing.
+                let tmp = self.temp(want);
+                self.push(ir::Instr::Rescale {
+                    dst: tmp,
+                    src: made,
+                    scale,
+                    mode: None,
+                    rounded: self.rounded,
+                    site,
+                });
+                Some(tmp)
+            }
+            _ => None,
+        }
     }
 
     /// Does this destination hold a `fixed`, so that an `int` must be converted [7.4]?
@@ -3440,6 +3600,20 @@ impl Body<'_, '_, '_> {
             // argument goes into a temporary of the parameter's type, which is then what
             // the callee aliases. Without this the callee would be handed an owning
             // slot where it expects a tap.
+            // [7.4]: "An argument that is a variable must have exactly the type of its
+            // parameter (7.2). Any other argument follows the assignment rule." So a
+            // `fixed` expression given to an `int` parameter converts, and an `int`
+            // expression given to a `fixed` one does too -- in both directions a word and a
+            // heap decimal are different representations (abi §11.1), and a `Copy` between
+            // them is a type error the IR cannot state. `clang` caught both:
+            // `alm_dec_copy(ptr %32)` on an `i64`, and integer arithmetic on two pointers.
+            if let (Some(w), Some(got)) = (want, self.type_of_place(place))
+                && w != got
+                && let Some(converted) = self.convert_number(place, w, got, a.span)
+            {
+                args.push(converted);
+                continue;
+            }
             if let (Some(w), Some(got)) = (want, self.type_of_place(place))
                 && w != got
             {

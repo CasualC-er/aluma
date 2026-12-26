@@ -304,6 +304,7 @@ the amendment exists to preserve.
 | `alm_dec_rescale` | `(ptr out, ptr a, i64 scale, i64 mode, i64 rounded) -> i32` | `rescale` [7.4] |
 | `alm_dec_fits` | `(ptr a, i64 precision, i64 scale) -> i32` | the range check at an assignment |
 | `alm_dec_scale` | `(ptr a) -> i64` | the scale of a stored decimal |
+| `alm_dec_to_int` | `(ptr out, ptr a) -> i32` | a scale-0 decimal as an `int` word, or `Overflow` [7.4] |
 
 **Bit 2, teardown**, is written by generated code and read by the runtime, which is the
 opposite direction from the other two. It is set around the whole deferred-call sequence of
@@ -869,6 +870,49 @@ task can reach it", and a reader keeps one alive by holding an ordinary referenc
 which nothing counts — releasing a read-only object is a no-op, so the runtime is never
 told when the last reader has dropped its reference. The *charging* of [8.12] is exact; only
 the reclamation is late.
+
+### 12.6 Time and randomness [9.6]
+
+| Symbol | Arguments after `%out` | Result |
+|---|---|---|
+| `alm.std.now` | — | `int`, the round's clock reading in milliseconds |
+| `alm.std.round` | — | `Round`, a `fixed(36, 0)`; 0 in a `share` initializer |
+| `alm.std.sleep` | `ms` | nothing; `NegativeSize`, `BadContext`, plus whatever the park delivers |
+| `alm.std.sleepRounds` | `n` | nothing; `NegativeSize`, `BadContext`, plus whatever the park delivers |
+| `alm.std.random` | `n` | `int` with `0 <= r < n`; `NegativeSize` |
+
+`sleep` and `sleepRounds` take `%out` and ignore it, as every result-less library procedure
+in this section does (§5): the emitter passes `ptr null` and the runtime names the parameter
+and does not read it.
+
+**The clock is read once a round, by the boundary.** [9.6] makes `now()` "sampled once at
+the start of each round, so every task sees the same value in a round", so the runtime reads
+the operating system's clock at step 10 and once before round 1, and `alm.std.now` answers
+what was stored. Nothing else in the runtime reads the clock for a program to see — the
+grace budget of [8.11] is the one other wall-clock quantity, and it measures a wait rather
+than answering one.
+
+**Both sleeps park and loop.** A park is an interruption point, so a `Closed`, an owed
+exception or a child's failure can leave either call instead of the sleep finishing; the
+loop is re-entered only when the park delivered nothing. `sleep` holds a *deadline*, not a
+remaining time, because the clock advances a round at a time: a task that asked to wake at a
+reading wakes at the first round whose sample has reached it.
+
+**A round waits for the clock in exactly one place.** Step 9, "expiries of timers", and only
+when every live task is blocked, at least one of them in `sleep`, and none in `sleepRounds`
+— [9.6]: "A round does not wait for time to pass unless every task is blocked and a sleeper
+is the next thing due", and "A task in `sleepRounds` does not wait for time". The wait is
+made with the boundary's lock held, which is where [8.3] puts a step that blocks on the
+outside world: every task is parked, so nothing of the program runs while the process
+sleeps.
+
+**One stream per task, seeded lazily.** ADR-012 pins SplitMix64 and the seeding
+`seed + task * 0x9E3779B97F4A7C15`. The state lives in the task's own `TaskState`, seeded on
+the first draw rather than when the state is made: [8.1] numbers a task "at the boundary at
+the end of the round in which tasks are created", and the number is what the stream is a
+function of. `share` initializers draw from pseudo-task 0's stream, which is held apart from
+the initial task's — they run on the initial task's thread, and a shared position would make
+one program's draws depend on whether the other place drew first.
 
 ## 13. Type descriptors
 
