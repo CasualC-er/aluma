@@ -1591,6 +1591,17 @@ fn apply_cancels() {
             entry.status_mut().cancelled = true;
         }
     }
+    // "An interrupt or terminate signal ... is applied at step 7 of the boundary at which
+    // it takes effect, as a `cancel` of the initial task" [8.11]. Literally a cancel of
+    // slot 0 and nothing else: the closure below marks the tree, the waves make each task
+    // closing in turn, and `Closed` reaches every one of them at its next interruption
+    // point. A signal has no path of its own through the shutdown, which is the point --
+    // the one [8.11] describes is already here, and a second one would be a second order.
+    if crate::signal::pending().is_some()
+        && let Some(initial) = table.first_mut()
+    {
+        initial.status_mut().cancelled = true;
+    }
     close_the_marked_set();
     become_closing();
 }

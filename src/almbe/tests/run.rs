@@ -193,7 +193,7 @@ fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<O
     // under test, and without a deadline it is a failure of the *gate*: a mutation of
     // the budget refresh turned `run-out-of-steps-caught` into an endless loop and the
     // whole suite simply stopped, with no output and nothing naming the case.
-    wait_or_kill(&mut child, Duration::from_secs(20))?;
+    wait_or_kill(&mut child, Duration::from_secs(20), &m.signals)?;
     let finished = child
         .wait_with_output()
         .map_err(|e| Trouble::Failed(format!("waiting: {e}")))?;
@@ -205,18 +205,68 @@ fn build_and_run_at(m: &almtest::Manifest, work: &Path, level: &str) -> Result<O
     })
 }
 
-/// Wait for a child, killing it if it outlives the deadline.
+/// Send one signal to a running program, for a manifest's `signal` key.
+///
+/// Through `kill(1)` and not `kill(2)`: `almbe` forbids unsafe code, so the crate cannot
+/// declare the C function the way `almrt` declares `signal`. The gate already runs `clang`
+/// from the path, so one more tool from it is the cost of keeping that lint, and the lint
+/// is worth more than this -- `almbe` emits text and spawns a compiler, and nothing in it
+/// should ever need a raw pointer.
+fn send_signal(pid: i32, number: i32) -> Result<(), Trouble> {
+    let name = match number {
+        2 => "INT",
+        15 => "TERM",
+        // `Manifest` accepts those two and nothing else, so this is unreachable from a
+        // manifest; it is here because a number with no name is not a signal to send.
+        other => return Err(Trouble::Failed(format!("signal {other} has no name"))),
+    };
+    let out = Command::new("kill")
+        .arg("-s")
+        .arg(name)
+        .arg(pid.to_string())
+        .output()
+        .map_err(|e| Trouble::Failed(format!("kill: {e}")))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(Trouble::Failed(format!(
+        "could not send {name} to the program: {}",
+        String::from_utf8_lossy(&out.stderr).trim()
+    )))
+}
+
+/// Wait for a child, sending it the manifest's signals on the way, and killing it if it
+/// outlives the deadline.
 ///
 /// Polled rather than blocked on, because `std` has no timed wait. The interval is short
 /// enough that a program which finishes normally is not measurably delayed and long
 /// enough that the poll costs nothing against a 20-second deadline.
-fn wait_or_kill(child: &mut std::process::Child, limit: Duration) -> Result<(), Trouble> {
-    let deadline = Instant::now() + limit;
+///
+/// The signals are sent from this loop rather than from a thread of their own, and that is
+/// not a simplification: the loop is the one place that knows the child is still running. A
+/// thread sleeping on a deadline could wake after the child had exited and signal a pid the
+/// system had given to something else.
+fn wait_or_kill(
+    child: &mut std::process::Child,
+    limit: Duration,
+    signals: &[almtest::manifest::Signal],
+) -> Result<(), Trouble> {
+    let started = Instant::now();
+    let deadline = started + limit;
+    let pid = i32::try_from(child.id()).unwrap_or(-1);
+    let mut sent = vec![false; signals.len()];
     loop {
         match child.try_wait() {
             Ok(Some(_)) => return Ok(()),
             Ok(None) => {}
             Err(e) => return Err(Trouble::Failed(format!("waiting: {e}"))),
+        }
+        // After `try_wait` said the child is still there, so the pid is still its own.
+        for (i, s) in signals.iter().enumerate() {
+            if !sent[i] && started.elapsed() >= Duration::from_millis(s.after_ms) {
+                sent[i] = true;
+                send_signal(pid, s.number)?;
+            }
         }
         if Instant::now() >= deadline {
             let _ = child.kill();

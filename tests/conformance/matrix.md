@@ -631,7 +631,13 @@ byte, for the fixpoint test and the `almc0`-vs-`almc` differential to mean anyth
 | the `uncaught` and `failed` report forms | — | todo |
 | exit statuses 0, the `int` form, 1 for uncaught [9.1] | `tests/conformance/run-exit-status`, `tests/conformance/run-exit-overflow`, `tests/conformance/run-report` | tested |
 | a returned status outside 0 to 255 is the `return` raising `Overflow`, not a truncation to the low byte [9.1] | `tests/conformance/run-exit-overflow` | tested |
-| exit statuses 130 and 143, for the signals of [8.11] | — | todo |
+| exit statuses 130 and 143, for the signals of [8.11] | `tests/conformance/run-signal-closes`, `tests/conformance/run-signal-twice`, `almrt::signal::the_two_statuses_are_the_ones_the_section_names` | tested |
+| a signal is "applied at step 7 of the boundary at which it takes effect, as a `cancel` of the initial task"; the tree then closes by [8.11]'s ordinary procedure | `tests/conformance/run-signal-closes` | tested |
+| a `Closed` that leaves the *initial* task's body "counts as a normal end, and is not a failure" [8.11 step 6]: no report, and not status 1 | `tests/conformance/run-signal-closes` (the empty `[stderr]`) | tested |
+| "A second signal ends the program at once with the same status, without running any deferred call" [8.11] | `tests/conformance/run-signal-twice` (`INT` then `TERM`, status 130) | tested |
+| the backstop applies to the initial task, where the stop is the process exit [8.11], [5.1] | `tests/conformance/run-signal-backstop` | tested |
+| a signal is "recorded with its round" for replay [8.11], [8.7] | — | todo |
+| a signal arriving while a task is blocked in a read is applied at that boundary [8.3 step 9] | — | todo |
 | `now()` is "sampled once at the start of each round, so every task sees the same value in a round" [9.6] | `tests/conformance/run-time-clock` | tested |
 | `sleep(ms)` "blocks the task until the first round that starts at or after `now() + ms`"; `sleep(0)` is `sync()`; a negative `ms` raises `NegativeSize` [9.6] | `tests/conformance/run-time-clock`, `tests/conformance/run-time-errors` | tested |
 | `round()` answers a `Round`, "the first round is 1", and 0 in a `share` initializer [9.6] | `tests/conformance/run-time-rounds`, `tests/conformance/run-time-initializer` | tested |

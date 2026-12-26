@@ -1,0 +1,26 @@
+# [8.11]: "A second signal ends the program at once with the same status, without running
+# any deferred call."
+#
+# The clean-up here blocks for longer than the gap between the two signals, so the second
+# arrives while it is running. "An interruption point inside a deferred call never raises
+# `Closed`, so clean-up can block" -- which is why the sleep below is not cut short by the
+# first signal, and why a second one is the only thing that can stop it.
+
+proc cleanup()
+begin
+  writeLine("clean-up starts");
+  sleep(10000);
+  writeLine("clean-up finished");
+end;
+
+proc start()
+var i: int;
+begin
+  defer cleanup();
+  writeLine("waiting");
+  i := 0;
+  while i < 400 do
+    sleep(50);
+    i := i + 1;
+  end;
+end;

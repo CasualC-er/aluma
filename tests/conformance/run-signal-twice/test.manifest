@@ -1,0 +1,21 @@
+# name: a second signal ends the program at once
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Twice.alm
+# "without running any deferred call" -- and the clean-up here is one that was already
+# running and had not finished. "clean-up finished" is the line that must not appear: the
+# sleep inside it is ten seconds, so a program that printed it had let the clean-up complete
+# and the second signal had done nothing.
+#
+# "with the same status": 130, the *first* signal's. The second is a `TERM`, whose own
+# status would be 143, so a runtime that recomputed the status from whichever signal arrived
+# last fails here. Two `INT`s would have let that through, which is why the handler reads the
+# first status back rather than computing it from the number it was handed.
+signal = INT after 500, TERM after 1500
+exit = 130
+
+[stdout]
+waiting
+clean-up starts
+
+[stderr]

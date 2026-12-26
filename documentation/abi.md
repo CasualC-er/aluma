@@ -914,6 +914,42 @@ function of. `share` initializers draw from pseudo-task 0's stream, which is hel
 the initial task's — they run on the initial task's thread, and a shared position would make
 one program's draws depend on whether the other place drew first.
 
+### 12.7 Signals [8.11]
+
+No symbol of its own: a signal is not something a program calls. The runtime installs a
+handler for `SIGINT` (2) and `SIGTERM` (15) in `main`, before the `share` initializers, and
+that handler does two atomic stores and returns.
+
+Everything else is step 7's. [8.11]: "An interrupt or terminate signal is an outside event
+... applied at step 7 of the boundary at which it takes effect, as a `cancel` of the initial
+task." So the step sets `cancelled` on slot 0 and nothing more; the closure marks the tree,
+the waves make each task closing in turn, and `Closed` reaches every one of them at its next
+interruption point. A signal has no path through the shutdown of its own.
+
+**The status.** 128 + the signal number, which is "130 or 143", returned by `main` ahead of
+whatever `start` returned. A `Closed` that leaves `start`'s body is a normal end, not a
+failure (step 6), so it is neither reported nor status 1 — `main` applies the rule that
+`finish_task` applies to every other task, and for the same reason it has to: the initial
+task does not go through `finish_task`.
+
+**A second signal** ends the process from the handler itself, with `_exit` and the *first*
+signal's status, so that "without running any deferred call" is true of a clean-up that was
+already running. `_exit` and not `exit`: the latter runs the C runtime's handlers.
+
+**The backstop's one task that cannot be abandoned.** Stopping a task is a thread that never
+runs again (§12.4), but slot 0's thread is the process's own, so for the initial task the
+stop *is* the exit, with the signal's status and nothing else run. Only when a signal made it
+closing: the other way is the ordinary one, "When the initial task finishes, it is marked",
+and then its body has returned and its thread is waiting for children that have backstops of
+their own.
+
+**What a signal does not yet interrupt.** A task blocked in a read is blocked in the
+operating system, not at the gate — §12.3's reads cross a boundary and then block in place —
+so a signal arriving then is not applied until the read returns. [8.3] step 9 wants an
+outside event to take effect at a boundary, and the reads that complete there are Phase 7's.
+Until then, a second signal is the way out of a program waiting on input, which is the
+behaviour a shell user expects anyway.
+
 ## 13. Type descriptors
 
 `almrt` allocates and releases objects it did not compile, so `almbe` emits a **type

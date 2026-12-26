@@ -24,6 +24,7 @@ mod message;
 mod report;
 mod sched;
 mod share;
+mod signal;
 mod stdlib;
 mod text;
 mod time;
@@ -1110,13 +1111,20 @@ pub(crate) fn run_the_backstop() {
         if entry.ended || !entry.status.closing {
             continue;
         }
-        // Slot 0 is the initial task, whose thread is the process's own. The stop is a
-        // thread that never runs again, and abandoning that one abandons the program: there
-        // would be no thread left to return an exit status. [8.11] does apply the backstop
-        // to it -- the initial task is a task -- but what the stop has to *do* for it is
-        // exit the process with 130 or 143, which is the signal slice's, and a signal is
-        // the only thing that can make it closing in the first place.
-        if slot == 0 {
+        // Slot 0 is the initial task, whose thread is the process's own. The stop cannot be
+        // a thread that never runs again, the way it is for every other task: abandoning
+        // that one leaves nobody to return an exit status. [8.11] does apply the backstop to
+        // it -- the initial task is a task -- and what the stop *does* for it is end the
+        // process with the signal's status.
+        //
+        // Only when a signal is what made it closing. The other way slot 0 becomes closing
+        // is the ordinary one: "When the initial task finishes, it is marked", and then its
+        // body has already returned and its thread is in the teardown waiting for children
+        // that have backstops of their own. Counting rounds against *that* would stop the
+        // program for taking too long to exit, which is the opposite of what the counter is
+        // for. With a signal there is a body still running, and "A loop with no interruption
+        // point is stopped by the counter alone" is reachable at slot 0 like anywhere else.
+        if slot == 0 && signal::status().is_none() {
             continue;
         }
         let Some(state) = entry.state.as_deref_mut() else {
@@ -1129,6 +1137,13 @@ pub(crate) fn run_the_backstop() {
         }
     }
     for slot in stop {
+        if slot == 0 {
+            // Last, because it does not return: any other task the same boundary stopped is
+            // stopped first. Nothing of those matters to the status, but the order is the
+            // one [8.11] states for every other wave and there is no reason to invert it
+            // here.
+            signal::stop_the_program();
+        }
         stop_task(slot);
     }
 }
@@ -1937,6 +1952,10 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // staticlib may or may not get linked in, and a silently empty argument list is the
     // worst available failure here.
     stdlib::keep_arguments(argc, argv);
+    // Asked for before anything of the program runs, including the `share` initializers: a
+    // signal during one of those is still a signal, and the handler's whole job is to store
+    // two words, which is safe whatever is running.
+    signal::install();
 
     // The limits are the task's own, set when the task was made: `state()` creates the
     // initial task's entry on first use and `TaskState::new` reads the options there, so
@@ -1976,6 +1995,17 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // the next boundary cancels everything this program started, those tasks become closing
     // a wave later, and each raises `Closed` at its next interruption point. A worker
     // looping on `await` has no other way to stop.
+    // [8.11] step 6: "A task ended by `Closed` leaving its body counts as a normal end, and
+    // is not a failure." The initial task is a task, and under a signal this is the usual
+    // way it ends -- `Closed` is raised at an interruption point, the frames unwind, and it
+    // leaves the body. Read before the teardown, because `inflight` belongs to whatever ran
+    // last and the clean-up below runs after this.
+    //
+    // `finish_task` applies the same rule to every other task. Two places because the
+    // initial task does not go through it: its body is `start`, called from here, and what
+    // `finish_task` does at the end of a spawned body, `main` does in the lines below.
+    let closed = status != abi::status::OK && i64::from(task().inflight) == closed_exception();
+    let status = if closed { abi::status::OK } else { status };
     mark_finished();
     sched::wait_until_no_tasks();
     // "A task's files are closed, in the order opened, when the task ends" [9.3] -- and
@@ -1991,6 +2021,13 @@ pub extern "C" fn main(argc: i32, argv: *const *const u8) -> i32 {
     // with nobody watching is not silent.
     if any_failure_undelivered() {
         return 1;
+    }
+    // "When the program ends because of a signal, its status is 130 or 143" [8.11]. After
+    // the shutdown and ahead of what `start` returned: a signalled program ran its clean-up
+    // in [8.11]'s order and may well have returned a status on the way out, and the signal
+    // is what the program ended *because of*.
+    if let Some(status) = signal::status() {
+        return status;
     }
     // [9.1]: "A `proc` form exits with status 0, and an `int` form exits with the value
     // it returns, which must be in 0 to 255". The range is checked at the `return`, so

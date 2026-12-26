@@ -1,0 +1,30 @@
+# name: the backstop stops a signalled initial task that never reaches an interruption point
+# source: documentation/language_reference.md:8.11
+mode = run
+main = Spin.alm
+# The one hole the backstop slice left open, and the reason it was left for this one: the
+# backstop skipped slot 0, because stopping a task is a thread that never runs again and
+# that one is the process's. What the stop has to do for the initial task is exit with the
+# signal's status, which needed a signal to exist.
+#
+# `--grace 5` and a small `--steps` so the counter reaches its limit in a fraction of a
+# second rather than at the default's hundred boundaries of a million steps each. Both are
+# part of the program's identity [8.4], so they belong in the manifest and not in a
+# timeout.
+#
+# "this must not run" is the assertion: [5.1] says a task stopped by the backstop runs none
+# of its deferred calls, and this one is the outermost of the initial task -- the very last
+# thing an ordinary end would run.
+#
+# The backstop still skips slot 0 when no signal arrived, and that is not an exception to
+# [8.11] but the other half of it: the initial task is also marked when it *finishes*, and
+# then its body has returned and its thread is waiting for children that have backstops of
+# their own. Counting rounds against that would stop a program for taking too long to exit.
+options = --grace 5 --steps 100000
+signal = INT after 500
+exit = 130
+
+[stdout]
+spinning
+
+[stderr]

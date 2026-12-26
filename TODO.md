@@ -377,11 +377,25 @@ is what makes "alongside" checkable.
       cancels everything the program started and each task raises `Closed` at its next
       interruption point. A worker looping on `await` has no other way to stop. The grace
       backstop, for a task that ignores the closing state, is still open above.
-- [ ] Signals as boundary events: cancel of the initial task, status 130/143, second signal
-      immediate [8.11, 9.6]. It also owns the one hole the backstop leaves: the backstop skips
-      slot 0, because stopping a task is a thread that never runs again and that one is the
-      process's own. What the stop has to do for the initial task is exit with 130 or 143, and
-      a signal is the only thing that can make it closing.
+- [x] Signals as boundary events: cancel of the initial task, status 130/143, second signal
+      immediate [8.11, 9.6]. The handler stores two words and returns; step 7 turns the first
+      into a `cancel` of slot 0 and the tree closes by [8.11]'s ordinary procedure, so a
+      signal has no path through the shutdown of its own. A second signal `_exit`s from the
+      handler with the *first* one's status. `main` now applies step 6's rule -- a `Closed`
+      leaving the body is a normal end -- which `finish_task` already applied to every other
+      task, and the initial task does not go through it.
+      It also closes the hole the backstop left: slot 0's thread is the process's own, so for
+      the initial task the stop is the exit itself, taken only when a signal is what made it
+      closing. A finished initial task is still skipped, and that is the rule rather than an
+      exception: its body has returned and it is waiting for children with backstops of their
+      own (abi SS12.7).
+- [ ] A signal reaches a task blocked in a read at that boundary [8.3 step 9]. Reads cross a
+      boundary and then block in the operating system, so a signal arriving while a program
+      waits on input is not applied until the read returns; a second signal is the way out
+      meanwhile. The same gap as "reads block in place", and the same fix: reads that complete
+      at the boundary, which is Phase 7's.
+- [ ] A signal is "recorded with its round" for replay [8.11], [8.7]. One more outside event
+      with nothing to record it, like the clock and the seed.
 - [x] Views: `newView`, `publish` (snapshot, last-in-round wins, visible at the boundary), `latest`, `version`, `awaitChange`, `ended(v)` [8.12]
 - [x] Version immutability; `ReadOnly` on writes through a version reference [8.12].
       Every object of a version carries `READ_ONLY_HANDLE` (-2) in its prefix, and the
